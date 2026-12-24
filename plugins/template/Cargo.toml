@@ -1,0 +1,16 @@
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+buoy = { path = "../library" }
+
+[profile.release]
+opt-level = 3
+
+[workspace]

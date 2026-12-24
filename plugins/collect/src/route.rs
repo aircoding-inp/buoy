@@ -1,0 +1,580 @@
+//! Leads from place to place: finishes one district before the next, in a short order that is made anew as the player moves,
+//! and does not jump to and fro between two places. Nothing here draws or stores.
+use crate::data::{Data, Spot};
+use crate::plan;
+use std::rc::Rc;
+
+// Metres.
+const ARRIVE: f64 = 8.0;
+const LEAVE: f64 = 13.0;
+const NEAR: f64 = 20.0;
+const NO_LONGER_NEAR: f64 = 28.0;
+/// A new order takes the place of the one that leads to the present target only if it saves so much.
+const SAVES: f64 = 15.6;
+const MOVED: f64 = 4.7;
+const PLAN_MS: u64 = 1000;
+/// Who walks so much further away from the target, in another district, goes on in that one.
+const WALKED_OFF: f64 = 98.0;
+/// What he covers in a second, generously.
+const SPEED: f64 = 10.0;
+/// Away from the target the key means another place only if that is so much nearer.
+const CLEARLY: f64 = 4.7;
+/// Differences in height below this are not worth telling.
+const LEVEL: f64 = 3.0;
+const PHOTO_MS: u64 = 8000;
+const NOTICE_MS: u64 = 3000;
+/// So long after another place was collected by mistake and taken back the key means the target.
+const MEANT_MS: u64 = 10_000;
+/// Who has done so many of a kind knows how.
+const LEARNED: usize = 2;
+/// How often a new order, and one that only follows the player, is disturbed to find a better one.
+const KICKS: [usize; 2] = [150, 15];
+
+/// What the player has collected, put off and switched off, for each place.
+#[derive(Default)]
+pub struct Marked { pub got: Vec<bool>, pub later: Vec<bool>, pub off: Vec<bool> }
+impl Marked {
+    pub fn left(&self, i: usize) -> bool { !self.got[i] && !self.off[i] }
+    fn open(&self, i: usize) -> bool { self.left(i) && !self.later[i] }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Photo { Brief, Near, Key }
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Undone { Collected { places: Vec<usize>, later: Vec<usize> }, PutOff(usize) }
+struct Step { place: usize, target: Option<usize>, here: Option<Spot>, undone: Undone }
+
+/// A mark on a chart.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mark { pub x: f64, pub y: f64, pub what: What }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What { Next(usize), Stop(usize), Way }
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct View {
+    pub target: usize,
+    pub arrived: bool,
+    /// An entrance to pass first.
+    pub gate: Option<usize>,
+    /// Floors further down, within the same place.
+    pub floors: i32,
+    pub metres: f64,
+    /// Clockwise from where the player looks.
+    pub turn: f64,
+    /// Higher than the last place that was collected.
+    pub climb: Option<i32>,
+    pub left: usize,
+    pub tips: Vec<String>,
+    pub photo: Option<String>,
+    pub notice: Option<String>,
+}
+
+pub struct Route {
+    d: Rc<Data>,
+    pub area: Option<usize>,
+    pub order: Vec<usize>,
+    history: Vec<Step>,
+    pub here: Option<Spot>,
+    here_ms: u64,
+    turn: f64,
+    fresh: bool,
+    pub arrived: bool,
+    /// The way leads through an entrance; then `near` and `photo` are about that.
+    through: bool,
+    near: Option<u64>,
+    photo_until: u64,
+    /// What the player wants of the photo.
+    photo: Option<bool>,
+    notice: Option<(u64, String)>,
+    meant: Option<(u64, Spot)>,
+    from: Option<usize>,
+    closest: f64,
+    planned: Option<(u64, Spot)>,
+}
+
+impl Route {
+    pub fn new(d: Rc<Data>) -> Route {
+        Route { d, area: None, order: vec![], history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+    }
+    fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
+    pub fn target(&self) -> Option<usize> { self.order.first().copied() }
+    fn gate(&self) -> Option<usize> { self.d.gate_to(self.here.as_ref()?, self.target()?) }
+
+    fn begin_leg(&mut self) {
+        (self.arrived, self.through, self.near, self.photo, self.meant, self.closest, self.planned) = (false, false, None, None, None, f64::INFINITY, None);
+    }
+
+    /// Takes in where the player is, if that is known, and what is open; plans anew if that changes the best order.
+    pub fn tick(&mut self, now: u64, pose: Option<(Spot, f64)>, m: &Marked) {
+        let d = self.d.clone();
+        self.fresh = pose.is_some();
+        if let Some((spot, turn)) = pose {
+            // Up in the street it can be a long way round to another entrance. That is not walking off.
+            if self.came_up(&spot, now) { self.closest = f64::INFINITY; }
+            (self.here, self.here_ms, self.turn) = (Some(spot), now, turn);
+        }
+        let Some(here) = self.here else { return };
+        self.meant = self.meant.filter(|(until, at)| now < *until && d.away(&here, at) <= ARRIVE);
+        self.notice = self.notice.take().filter(|n| now < n.0);
+
+        // What a puzzle unlocks is no stop of its own until the puzzle is done.
+        let open: Vec<bool> = (0..d.places.len()).map(|i| m.open(i) && !d.places[i].opened_by.is_some_and(|p| m.left(p))).collect();
+        let before = self.target();
+        self.order.retain(|&i| open[i]);
+        if self.target() != before { self.begin_leg(); }
+
+        let area = self.choose_area(&here, &open);
+        let new = area != self.area;
+        self.area = area;
+        if new || area.is_none() { self.order.clear(); self.begin_leg(); }
+        let Some(area) = area else { return };
+        let pool: Vec<usize> = (0..open.len()).filter(|&i| open[i] && d.places[i].area == area).collect();
+
+        self.arrive(&here, now);
+        let moved = self.planned.is_none_or(|(at, from)| now.saturating_sub(at) >= PLAN_MS && d.away(&here, &from) >= MOVED);
+        if pool.len() != self.order.len() || moved && !self.arrived {
+            self.plan(&here, &pool, KICKS[!new as usize]);
+            self.planned = Some((now, here));
+            self.arrive(&here, now);
+        }
+        if let Some(t) = self.target() { self.closest = self.closest.min(d.walk_to(&here, t)); }
+    }
+
+    /// He has just walked out of the place below ground that the target is in.
+    fn came_up(&self, spot: &Spot, now: u64) -> bool {
+        let (Some(before), Some(t)) = (self.here, self.target()) else { return false };
+        let on_foot = (NO_LONGER_NEAR + SPEED * now.saturating_sub(self.here_ms) as f64 / 1000.0).min(WALKED_OFF);
+        let below = self.d.group(self.at(t));
+        self.d.group(&before) == below && self.d.group(spot) != below && before.flat(spot) <= on_foot
+    }
+
+    fn choose_area(&self, here: &Spot, open: &[bool]) -> Option<usize> {
+        let d = &self.d;
+        let has = |a: &usize| (0..open.len()).any(|i| open[i] && d.places[i].area == *a);
+        let around = d.area_at(here).filter(has);
+        if let Some(now) = self.area.filter(has) {
+            let off = self.target().is_some_and(|t| around.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF);
+            if !off { return Some(now); }
+        }
+        around.or_else(|| (0..open.len()).filter(|&i| open[i]).map(|i| (d.walk_to(here, i), d.places[i].area)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1))
+    }
+
+    fn short(&self, from: &Spot, stops: &[usize], kicks: usize) -> Vec<usize> {
+        let n = stops.len() + 1;
+        let mut cost = vec![0.0; n * n];
+        for a in 0..n {
+            for b in a + 1..n {
+                let c = self.d.walk_to(if a == 0 { from } else { self.at(stops[a - 1]) }, stops[b - 1]);
+                (cost[a * n + b], cost[b * n + a]) = (c, c);
+            }
+        }
+        plan::order(&cost, n, kicks).into_iter().map(|i| stops[i - 1]).collect()
+    }
+    pub fn long(&self, from: &Spot, order: &[usize]) -> f64 {
+        let mut at = *from;
+        order.iter().map(|&i| { let c = self.d.walk_to(&at, i); at = *self.at(i); c }).sum()
+    }
+
+    fn plan(&mut self, here: &Spot, pool: &[usize], kicks: usize) {
+        let new = self.short(here, pool, kicks);
+        let Some(t) = self.target() else { self.order = new; return };
+        if new.first() == Some(&t) { self.order = new; return; }
+        // The best order that still begins with the present target.
+        let others: Vec<usize> = pool.iter().copied().filter(|&i| i != t).collect();
+        let mut keep = vec![t];
+        keep.extend(self.short(self.at(t), &others, kicks));
+        if !self.arrived && self.long(here, &keep) - self.long(here, &new) > SAVES { self.order = new; self.begin_leg(); } else { self.order = keep; }
+    }
+
+    fn arrive(&mut self, here: &Spot, now: u64) {
+        let Some(t) = self.target() else { return };
+        let gate = self.d.gate_to(here, t);
+        if self.through != gate.is_some() { (self.through, self.near, self.photo) = (gate.is_some(), None, None); }
+        // An entrance is near only from outside: from inside it looks different.
+        let away = self.d.away(here, gate.map_or(self.at(t), |g| &self.d.entrances[g].at));
+        self.arrived = gate.is_none() && away <= if self.arrived { LEAVE } else { ARRIVE };
+        let near = away <= if self.near.is_some() { NO_LONGER_NEAR } else { NEAR };
+        if near && self.near.is_none() { self.photo_until = now + PHOTO_MS; }
+        self.near = near.then(|| self.near.unwrap_or(now));
+    }
+
+    /// What the key means: the target or, away from it, the place he stands at.
+    fn meant(&self, m: &Marked) -> Option<usize> {
+        let (d, target) = (&self.d, self.target());
+        let Some(here) = self.here.filter(|_| self.fresh) else { return target };
+        let away = |i: usize| d.away(&here, self.at(i));
+        if self.meant.is_some() || target.is_some_and(|t| away(t) <= ARRIVE) { return target; }
+        let reach = target.map_or(ARRIVE, |t| (away(t) - CLEARLY).min(ARRIVE));
+        (0..d.places.len()).filter(|&i| m.left(i) && away(i) <= reach).min_by(|&a, &b| away(a).total_cmp(&away(b)))
+            // At a chest that has opened, what unlocks it is done too.
+            .map(|i| d.places[i].opened_by.filter(|&p| m.left(p)).unwrap_or(i)).or(target)
+    }
+
+    /// The places that are collected now: the one that is meant, and what it unlocks if that is part of the same stop.
+    pub fn collect(&mut self, now: u64, m: &Marked) -> Vec<usize> {
+        let Some(place) = self.meant(m) else { return vec![] };
+        let d = self.d.clone();
+        let here = self.here.filter(|_| self.fresh);
+        let beside = |i: usize| [Some(*self.at(place)), here].iter().flatten().any(|s| d.away(s, self.at(i)) <= ARRIVE);
+        let mut places = vec![place];
+        places.extend(d.places[place].opens.iter().copied().filter(|&i| beside(i)));
+        places.retain(|&i| !m.got[i]);
+        let later = places.iter().copied().filter(|&i| m.later[i]).collect();
+        let target = self.target();
+        // Told if he may not have meant it: another place, or a target that is still far off.
+        if target != Some(place) || !self.here.is_some_and(|h| d.away(&h, self.at(place)) <= LEAVE) { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); }
+        if target == Some(place) { self.begin_leg(); } else { self.planned = None; }
+        self.order.retain(|&i| i != place);
+        self.history.push(Step { place, target, here: self.here, undone: Undone::Collected { places: places.clone(), later } });
+        self.from = Some(place);
+        places
+    }
+
+    pub fn put_off(&mut self) -> Option<usize> {
+        let place = self.target()?;
+        self.order.remove(0);
+        self.begin_leg();
+        self.history.push(Step { place, target: Some(place), here: self.here, undone: Undone::PutOff(place) });
+        Some(place)
+    }
+
+    /// Takes back the last of both. If the route led to that place, it does so again.
+    pub fn undo(&mut self, now: u64) -> Option<Undone> {
+        let Step { place, target, here: then, undone } = self.history.pop()?;
+        let d = self.d.clone();
+        let meant = self.meant;
+        self.from = None;
+        self.notice = Some((now + NOTICE_MS, format!("已撤回「{}」", d.places[place].name)));
+        if target == Some(place) {
+            self.area = Some(d.places[place].area);
+            self.order.retain(|&i| i != place && Some(d.places[i].area) == self.area);
+            self.order.insert(0, place);
+            self.begin_leg();
+        } else {
+            let leads = self.target();
+            // What it had unlocked is shut again, and the route leads where it did before.
+            self.order.retain(|&i| d.places[i].opened_by != Some(place));
+            if let Some(at) = self.order.iter().position(|&i| Some(i) == target) { self.order[..=at].rotate_right(1); }
+            if self.target() != leads { self.begin_leg(); }
+            if self.area == Some(d.places[place].area) { self.order.push(place); }
+            self.meant = then.filter(|t| self.here.is_some_and(|h| d.away(&h, t) <= ARRIVE)).map(|t| (now + MEANT_MS, t)).or(meant);
+        }
+        // Counts as planned just now, or the target might change at once.
+        self.planned = self.here.map(|h| (0, h));
+        Some(undone)
+    }
+
+    fn photo_open(&self, now: u64, mode: Photo) -> bool {
+        self.photo.unwrap_or(match mode { Photo::Brief => self.near.is_some() && now < self.photo_until, Photo::Near => self.near.is_some(), Photo::Key => false })
+    }
+    pub fn turn_photo(&mut self, now: u64, mode: Photo) { self.photo = Some(!self.photo_open(now, mode)); }
+    /// The picture has only just come: its time begins now.
+    pub fn photo_came(&mut self, now: u64) { if now < self.photo_until { self.photo_until = now + PHOTO_MS; } }
+    /// Pictures that may be needed soon: of the entrance ahead and of the next places.
+    pub fn photos(&self, count: usize) -> Vec<String> {
+        let gate = self.gate().map(|g| &self.d.entrances[g].photo);
+        gate.into_iter().chain(self.order.iter().take(count).map(|&i| &self.d.places[i].photo)).filter(|p| !p.is_empty()).cloned().collect()
+    }
+
+    /// The next moment at which something changes by itself.
+    pub fn next_change(&self, now: u64) -> Option<u64> {
+        [self.near.map(|_| self.photo_until), self.notice.as_ref().map(|n| n.0)].into_iter().flatten().filter(|t| *t > now).min()
+    }
+
+    pub fn view(&self, now: u64, mode: Photo, m: &Marked) -> Option<View> {
+        let d = &self.d;
+        let (here, target) = (self.here?, self.target()?);
+        let p = &d.places[target];
+        let gate = d.gate_to(&here, target);
+        let goal = gate.map_or(&p.at, |g| &d.entrances[g].at);
+        let mut tips = vec![];
+        let mut photo = &p.photo;
+        // Who asks for the photo also asks how it is done.
+        let asked = self.photo == Some(true);
+        match gate {
+            None => {
+                tips.push(&p.way);
+                if self.near.is_some() || asked {
+                    tips.push(&p.tip);
+                    let done = (0..d.places.len()).filter(|&i| m.got[i] && d.places[i].skill == p.skill).count();
+                    if asked || done < LEARNED { tips.extend(d.skills.get(&p.skill)); }
+                }
+            }
+            Some(g) => {
+                let e = &d.entrances[g];
+                photo = &e.photo;
+                // From inside he sees the exit.
+                if d.group(&here) == d.group(&e.at) { tips.push(&e.way); if self.near.is_some() { tips.push(&e.tip); } }
+            }
+        }
+        Some(View {
+            target, arrived: self.arrived, gate, floors: d.floors(&here, &p.at).unwrap_or(0), metres: here.flat(goal),
+            turn: ((goal.x - here.x).atan2(here.y - goal.y).to_degrees() - self.turn).rem_euclid(360.0),
+            climb: self.from.and_then(|f| Some((p.at.z? - self.at(f).z?).round() as i32)).filter(|c| c.abs() as f64 >= LEVEL),
+            left: self.order.len(),
+            tips: tips.into_iter().filter(|t| !t.is_empty()).cloned().collect(),
+            photo: (self.photo_open(now, mode) && !photo.is_empty()).then(|| photo.clone()),
+            notice: self.notice.as_ref().filter(|n| now < n.0).map(|n| n.1.clone()),
+        })
+    }
+
+    /// The next stops and the entrances on the way, for each chart, in the order in which he comes by.
+    pub fn marks(&self, most: usize) -> Vec<Vec<Mark>> {
+        let d = &self.d;
+        let mut all: Vec<Vec<Mark>> = d.charts.iter().map(|_| vec![]).collect();
+        let Some(here) = self.here else { return all };
+        let mut put = |on: &Spot, at: &Spot, what: What| for c in on.charts() {
+            let m = Mark { x: at.x, y: at.y, what };
+            if all[c].last() != Some(&m) { all[c].push(m); }
+        };
+        let mut at = here;
+        for (n, &i) in self.order.iter().take(most).enumerate() {
+            let p = self.at(i);
+            // Out of one and into another: no way passes more than two.
+            for _ in 0..2 {
+                let Some(g) = d.gate_to(&at, i) else { break };
+                let out = d.behind(g, &at, p);
+                let e = &d.entrances[g].at;
+                put(&at, e, What::Way);
+                put(&out, e, What::Way);
+                at = out;
+            }
+            let what = if n == 0 { What::Next(i) } else { What::Stop(i) };
+            put(p, p, what);
+            // On another floor he sees the spot below or above it.
+            if n == 0 && d.floors(&here, p).is_some_and(|f| f != 0) { put(&here, p, what); }
+            at = *p;
+        }
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buoy::json::{Value, json};
+
+    /// A town of two districts, a sewer with two floors below it, and two ways down: at (40, 40) and (360, 360).
+    fn town(places: &[Value]) -> Player {
+        let square = |x: f64| json!([[x, 0], [x + 400.0, 0], [x + 400.0, 400], [x, 400]]);
+        let all: Vec<Value> = places.iter().map(|p| {
+            let mut o = json!({ "kind": "chest", "area": "A", "chart": "street", "photo": format!("{}.jpg", p["id"].as_str().unwrap()) });
+            for (k, v) in p.as_object().unwrap() { o[k] = v.clone(); }
+            o
+        }).collect();
+        let d = Data::read(&json!({
+            "charts": [{ "id": "street" }, { "id": "b1", "floor": "B1", "area": "S" }, { "id": "b2", "floor": "B2", "area": "S" }],
+            "kinds": [{ "id": "chest", "name": "箱" }], "skills": { "lock": "撬" },
+            "areas": [{ "id": "A", "shape": square(0.0) }, { "id": "B", "shape": square(400.0) }, { "id": "S", "in": "A" }],
+            "entrances": [{ "id": "E1", "chart": "street", "x": 40, "y": 40, "to": "S", "photo": "E1.jpg", "way": "院子里", "tip": "移开井盖" }, { "id": "E2", "chart": "street", "x": 360, "y": 360, "to": "S" }],
+            "places": all,
+        })).unwrap();
+        let n = places.len();
+        let d = Rc::new(d);
+        Player { r: Route::new(d.clone()), m: Marked { got: vec![false; n], later: vec![false; n], off: vec![false; n] }, d, now: 0 }
+    }
+    fn at(id: &str, x: f64, y: f64) -> Value { json!({ "id": id, "x": x, "y": y }) }
+    fn with(mut p: Value, more: Value) -> Value { for (k, v) in more.as_object().unwrap() { p[k] = v.clone(); } p }
+    fn below(id: &str, x: f64, y: f64, floor: &str) -> Value { with(at(id, x, y), json!({ "chart": floor, "area": "S" })) }
+
+    struct Player { r: Route, m: Marked, d: Rc<Data>, now: u64 }
+    impl Player {
+        fn go(&mut self, chart: &str, x: f64, y: f64) -> &mut Self {
+            self.now += 2000;
+            let here = Spot { x, y, z: None, chart: self.d.chart(chart).unwrap(), or: 0 };
+            self.r.tick(self.now, Some((here, 0.0)), &self.m);
+            self
+        }
+        fn at(&mut self, x: f64, y: f64) -> &mut Self { self.go("street", x, y) }
+        fn stay(&mut self) { let h = self.r.here.unwrap(); let c = self.d.charts[h.chart].id.clone(); self.now -= 1990; self.go(&c, h.x, h.y); }
+        fn collect(&mut self) -> Vec<String> {
+            let all = self.r.collect(self.now, &self.m);
+            for &i in &all { (self.m.got[i], self.m.later[i]) = (true, false); }
+            self.stay();
+            all.iter().map(|&i| self.d.places[i].id.clone()).collect()
+        }
+        fn put_off(&mut self) { if let Some(i) = self.r.put_off() { self.m.later[i] = true; } self.stay(); }
+        fn undo(&mut self) -> bool {
+            let u = self.r.undo(self.now);
+            match &u { Some(Undone::Collected { places, later }) => { for &i in places { self.m.got[i] = false; } for &i in later { self.m.later[i] = true; } } Some(Undone::PutOff(i)) => self.m.later[*i] = false, None => {} }
+            self.stay();
+            u.is_some()
+        }
+        fn target(&self) -> &str { self.r.target().map_or("", |i| &self.d.places[i].id) }
+        fn view(&self) -> View { self.r.view(self.now, Photo::Near, &self.m).unwrap() }
+        fn marks(&self, chart: &str) -> Vec<(f64, f64, bool)> { self.r.marks(9)[self.d.chart(chart).unwrap()].iter().map(|m| (m.x, m.y, m.what == What::Way)).collect() }
+    }
+
+    #[test]
+    fn the_arrow_turns_with_the_player() {
+        let mut p = town(&[at("a", 200.0, 100.0)]);
+        p.at(100.0, 100.0);
+        assert_eq!((p.view().turn, p.view().metres), (90.0, 100.0));
+        p.r.tick(p.now, Some((Spot { x: 200.0, y: 200.0, ..Spot::default() }, 90.0)), &p.m);
+        assert_eq!(p.view().turn, 270.0);
+    }
+
+    #[test]
+    fn collecting_putting_off_and_taking_back() {
+        let mut p = town(&[at("a", 40.0, 200.0), at("b", 80.0, 200.0), at("c", 120.0, 200.0)]);
+        p.at(39.0, 200.0);
+        assert_eq!(p.collect(), ["a"]);
+        assert_eq!(p.target(), "b");
+        p.put_off();
+        assert_eq!(p.target(), "c");
+        assert!(p.undo());
+        assert_eq!(p.target(), "b");
+        assert!(p.undo());
+        assert_eq!(p.target(), "a");
+        assert!(!p.undo());
+        for id in ["a", "b", "c"] { let i = p.r.target().unwrap(); assert_eq!(p.target(), id); let s = p.d.places[i].at; p.at(s.x, s.y); p.collect(); }
+        assert!(p.r.target().is_none() && p.r.area.is_none());
+        assert!(p.undo() && p.target() == "c", "also when all was done");
+    }
+
+    #[test]
+    fn the_key_takes_what_lies_at_his_feet() {
+        let mut p = town(&[at("a", 40.0, 200.0), at("b", 140.0, 200.0)]);
+        p.at(40.0, 160.0);
+        assert_eq!(p.target(), "a");
+        p.at(136.0, 200.0);
+        // He has only passed by; the route may still lead to the other.
+        p.r.order = vec![0, 1];
+        assert_eq!(p.collect(), ["b"]);
+        assert!(p.view().notice.unwrap().contains('箱') && p.target() == "a");
+        // He meant the target after all.
+        assert!(p.undo());
+        p.r.order = vec![0, 1];
+        p.r.meant = Some((p.now + 5000, p.r.here.unwrap()));
+        assert_eq!(p.collect(), ["a"]);
+    }
+
+    #[test]
+    fn a_puzzle_and_its_chest() {
+        let lock = |far: f64| town(&[with(at("p", 40.0, 200.0), json!({ "opens": ["c"] })), at("c", 40.0 + far, 200.0), at("z", 300.0, 200.0)]);
+        let mut p = lock(4.0);
+        p.at(39.0, 200.0);
+        assert_eq!((p.target(), p.view().left), ("p", 2), "the chest is no stop of its own");
+        assert_eq!(p.collect(), ["p", "c"], "side by side they are one stop");
+        let mut p = lock(30.0);
+        p.at(39.0, 200.0);
+        assert_eq!(p.collect(), ["p"]);
+        assert_eq!(p.target(), "c", "further off it is the next one");
+        assert!(p.undo());
+        assert_eq!((p.target(), p.view().left), ("p", 2), "and is shut again");
+        // Standing at the open chest the key means both.
+        let mut p = lock(30.0);
+        p.at(69.0, 200.0);
+        assert_eq!(p.collect(), ["p", "c"]);
+    }
+
+    #[test]
+    fn it_does_not_waver_but_follows_a_real_detour() {
+        let mut p = town(&[at("a", 100.0, 200.0), at("b", 200.0, 200.0)]);
+        p.at(148.0, 200.0);
+        let first = p.target().to_string();
+        for i in 0..10 { p.at(if i % 2 == 0 { 153.0 } else { 147.0 }, 200.0); assert_eq!(p.target(), first); }
+        let other = if first == "a" { ("b", 190.0) } else { ("a", 110.0) };
+        p.at(other.1, 200.0);
+        assert_eq!(p.target(), other.0);
+    }
+
+    #[test]
+    fn one_district_after_the_other() {
+        let mut p = town(&[at("a", 380.0, 200.0), at("b", 40.0, 200.0), with(at("n", 410.0, 200.0), json!({ "area": "B" }))]);
+        p.at(370.0, 200.0);
+        p.at(379.0, 200.0).collect();
+        assert_eq!(p.target(), "b", "though the other district is nearer");
+        p.at(405.0, 200.0);
+        assert_eq!(p.target(), "b", "a few steps across do not count");
+        p.at(700.0, 200.0);
+        assert_eq!(p.target(), "n", "going far away does");
+    }
+
+    #[test]
+    fn down_into_a_sewer_and_up_again() {
+        let mut p = town(&[below("s", 80.0, 60.0, "b2"), below("t", 120.0, 60.0, "b1")]);
+        p.at(200.0, 40.0);
+        let v = p.view();
+        assert_eq!((v.gate, v.metres, v.turn, v.photo), (Some(0), 160.0, 270.0, None));
+        assert_eq!(v.tips, ["院子里"]);
+        p.at(50.0, 40.0);
+        assert_eq!((p.view().photo.as_deref(), p.view().tips.len(), p.view().arrived), (Some("E1.jpg"), 2, false));
+        assert_eq!(p.marks("street"), [(40.0, 40.0, true)]);
+        assert!(p.marks("b1").contains(&(120.0, 60.0, false)));
+        // Below, one floor too high.
+        p.go("b1", 78.0, 60.0);
+        p.r.order = vec![0, 1];
+        let v = p.view();
+        assert_eq!((v.gate, v.floors, v.arrived, v.photo), (None, 1, false, None), "the photo is of the floor below");
+        assert!(p.marks("b1").contains(&(80.0, 60.0, false)), "he sees below him what he looks for");
+        p.go("b2", 78.0, 60.0);
+        assert!(p.view().arrived);
+        p.collect();
+        assert_eq!((p.target(), p.view().floors), ("t", -1));
+        p.go("b1", 119.0, 60.0).collect();
+        assert!(p.r.target().is_none());
+
+        // Out again, by the exit that is on the way.
+        let mut p = town(&[at("a", 380.0, 380.0)]);
+        p.go("b1", 200.0, 200.0);
+        assert_eq!((p.view().gate, p.view().tips.len()), (Some(1), 0));
+    }
+
+    #[test]
+    fn floors_that_look_alike_are_one() {
+        let mut p = town(&[with(below("s", 80.0, 60.0, "b2"), json!({ "or": ["b1"] }))]);
+        p.go("b1", 78.0, 60.0);
+        assert!(p.view().arrived && p.view().floors == 0);
+        assert_eq!(p.marks("b1"), p.marks("b2"));
+        assert_eq!(p.collect(), ["s"]);
+    }
+
+    #[test]
+    fn the_entrance_that_is_known_to_lead_there() {
+        let mut p = town(&[with(below("s", 80.0, 60.0, "b1"), json!({ "by": "E2" })), at("a", 45.0, 60.0)]);
+        p.m.off[1] = true;
+        p.at(40.0, 60.0);
+        assert_eq!(p.view().gate, Some(1));
+        // Up in the street it is far to the right entrance; the sewer is still his district.
+        p.m.off[1] = false;
+        p.go("b1", 45.0, 45.0);
+        assert_eq!(p.target(), "s");
+        p.at(45.0, 45.0);
+        assert_eq!((p.target(), p.view().gate), ("s", Some(1)));
+    }
+
+    #[test]
+    fn the_photo_and_how_it_is_done() {
+        let same = json!({ "skill": "lock", "way": "上楼" });
+        let mut p = town(&[with(at("a", 100.0, 200.0), same.clone()), with(at("b", 200.0, 200.0), same.clone()), with(at("c", 300.0, 200.0), same)]);
+        p.at(60.0, 200.0);
+        assert_eq!((p.view().tips, p.view().photo), (vec!["上楼".to_string()], None));
+        p.at(85.0, 200.0);
+        let photo = |p: &Player, more: u64, mode| p.r.view(p.now + more, mode, &p.m).unwrap().photo.is_some();
+        assert!(photo(&p, 7000, Photo::Brief) && !photo(&p, 9000, Photo::Brief) && photo(&p, 9000, Photo::Near) && !photo(&p, 0, Photo::Key));
+        assert_eq!(p.view().tips, ["上楼", "撬"]);
+        p.r.turn_photo(p.now, Photo::Near);
+        assert!(!photo(&p, 0, Photo::Near));
+        p.at(75.0, 200.0);
+        assert!(!photo(&p, 0, Photo::Near), "a step back changes nothing");
+        p.at(99.0, 200.0).collect();
+        p.at(199.0, 200.0).collect();
+        p.at(290.0, 200.0);
+        assert_eq!(p.view().tips, ["上楼"], "learned");
+        p.r.turn_photo(p.now, Photo::Key);
+        assert_eq!(p.view().tips, ["上楼", "撬"], "who asks is told again");
+    }
+
+    #[test]
+    fn height_is_told_from_the_last_place() {
+        let mut p = town(&[with(at("a", 100.0, 200.0), json!({ "z": 10 })), with(at("b", 120.0, 200.0), json!({ "z": 22.4 })), with(at("c", 150.0, 200.0), json!({ "z": 23 }))]);
+        p.at(99.0, 200.0);
+        assert_eq!(p.view().climb, None);
+        p.collect();
+        assert_eq!(p.view().climb, Some(12));
+        p.at(120.0, 200.0).collect();
+        assert_eq!(p.view().climb, None, "level with it");
+    }
+}

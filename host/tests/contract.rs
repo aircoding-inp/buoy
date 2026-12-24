@@ -1,0 +1,1268 @@
+//! The contract, sentence by sentence.
+mod bench;
+use bench::*;
+use buoy::contract::{Area, Corner};
+use buoy::files::Net;
+use buoy::host::Host;
+use buoy::hub::{Game, Me, Options, Order};
+use buoy::manifest::Manifest;
+use buoy::overlay::{Mark, Marks, Panel, Piece};
+use buoy::words::For;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+
+const A: Area = Area { origin: Corner::TopLeft, x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
+
+/// A game whose whole picture is one grey that a test can change.
+fn grey() -> (Screen, Arc<AtomicU32>) {
+    let g = Arc::new(AtomicU32::new(50));
+    let c = g.clone();
+    (Screen::new((1920, 1080), Box::new(move |_, _| [c.load(Relaxed) as u8; 3])), g)
+}
+fn toml(id: &str, more: &str) -> String { format!("id = \"{id}\"\nname = \"x\"\nversion = \"1\"\ninterface = \"0.3\"\n{more}\n") }
+fn place(n: f64) -> serde_json::Value { json!({ "chart": "surface", "floor": "", "or": [], "x": n, "y": 0.0, "turn": 0.0, "sure": 1.0 }) }
+fn image_panel(id: &str, file: &str) -> Arc<Panel> { Arc::new(Panel { id: id.into(), at: A, movable: false, pieces: vec![Piece::Image(file.into(), "photo")] }) }
+fn text_panel(id: &str, t: &str) -> Arc<Panel> { Arc::new(Panel { id: id.into(), at: A, movable: false, pieces: vec![Piece::Text(t.into(), "text")] }) }
+
+struct Set { b: Bench, grey: Arc<AtomicU32>, _state: Folder, dir: Folder }
+fn set(name: &str) -> Set {
+    let state = Folder::new(&format!("state-{name}"));
+    let (s, grey) = grey();
+    let b = Bench::new(&state, s, For::Developer, Some(BEGIN));
+    Set { b, grey, _state: state, dir: Folder::new(name) }
+}
+impl Set {
+    fn puppet(&mut self, id: &str, more: &str) -> Me { let d = self.dir.0.clone(); self.b.host.puppet(&toml(id, more), &d).unwrap() }
+}
+
+// ------------------------------------------------------------------------------------------------------ waking and sleeping
+
+#[test]
+fn first_waking_later_ones_and_falling_asleep() {
+    let mut s = set("wake");
+    let pub_ = s.puppet("pub", "gives = [\"position@1\", \"items@1\"]");
+    s.b.open("g:walking", true);
+    s.b.open("g:hud", true);
+    s.b.fact("pub", "position@1", Some(place(1.0)));
+    s.b.fact("pub", "items@1", Some(json!({ "whole": false, "items": [] })));
+    s.b.fact("pub", "items@1", None);
+    let p = s.puppet("p", "needs = [\"position@1\", \"items@1\"]\nawake-on = [\"*:walking\"]\n[[key]]\nid = \"k\"\nname = \"k\"\ndefault = \"F9\"\n[[setting]]\nid = \"s\"\nname = \"s\"\ndefault = 1");
+    s.b.host.hub().show("p", text_panel("x", "x"));
+    s.b.told("p");
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["game  front", "screen g:hud open", "screen g:walking open", "fact position@1 new"], "at first it hears what is so");
+    // Several changes, then asleep by a closing screen: that one still arrives.
+    s.b.open("g:walking", false);
+    assert!(s.b.host.hub().scene().panels.iter().all(|x| x.0 != "p"), "hidden");
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["screen g:walking closed"]);
+    // Asleep: nothing of the world, but what the player does in the program. Keys go to the game.
+    s.b.fact("pub", "position@1", None);
+    s.b.open("g:bag", true);
+    s.b.open("g:bag", false);
+    s.b.open("g:map", true);
+    s.b.host.hub().set_setting("p", "s", "2").unwrap();
+    s.b.host.hub().page("p", "area", "{}").unwrap();
+    s.b.host.hub().key("p", "k").unwrap();
+    s.b.host.step(300);
+    assert_eq!(s.b.told("p"), ["setting s 2", "page area {}"]);
+    assert!(s.b.host.hub().keys().is_empty());
+    s.b.screen.game(Game::Covered);
+    s.b.host.step(300);
+    s.b.host.hub().key("p", "k").unwrap();
+    s.b.host.step(300);
+    assert!(s.b.told("p").is_empty(), "no key while the game is not in front");
+    s.b.screen.0.lock().unwrap().size = (1280, 720);
+    s.b.screen.game(Game::Front);
+    s.b.open("g:walking", true);
+    s.b.host.hub().set_screen("g:walking", true);
+    s.b.host.step(300);
+    assert_eq!(s.b.told("p"), ["game  size", "screen g:map open", "screen g:walking open", "fact position@1 gone"], "what has changed since");
+    s.b.screen.game(Game::Gone);
+    s.b.host.step(300);
+    assert_eq!(s.b.told("p"), ["game  gone", "screen g:hud closed", "screen g:map closed", "screen g:walking closed"], "it ends with all its screens");
+    let _ = (pub_, p);
+}
+
+#[test]
+fn timers_pause_and_ids_replace() {
+    let mut s = set("timers");
+    let p = s.puppet("p", "");
+    s.b.host.hub().after(&p, "early", 200); // before the first waking
+    s.b.screen.game(Game::Covered);
+    s.b.host.step(1000);
+    assert!(s.b.told("p").is_empty());
+    s.b.screen.game(Game::Front);
+    s.b.host.step(190);
+    assert_eq!(s.b.told("p"), ["game  front"]);
+    s.b.host.step(20);
+    assert_eq!(s.b.told("p"), ["timer early"]);
+    s.b.host.hub().after(&p, "t", 500);
+    s.b.host.step(200);
+    s.b.host.hub().set_game(Game::Covered, (1920, 1080));
+    s.b.screen.game(Game::Covered);
+    s.b.host.step(5000);
+    assert_eq!(s.b.told("p"), ["game  covered"]);
+    s.b.screen.game(Game::Front);
+    s.b.host.hub().set_game(Game::Front, (1920, 1080));
+    s.b.host.step(290);
+    assert_eq!(s.b.told("p"), ["game  front"]);
+    s.b.host.step(20);
+    assert_eq!(s.b.told("p"), ["timer t"]);
+    let mut h = s.b.host.hub();
+    h.after(&p, "a", 100); h.after(&p, "a", 300); h.after(&p, "b", 100); h.cancel(&p, "b"); h.cancel(&p, "never there");
+    drop(h);
+    s.b.host.step(200);
+    assert!(s.b.told("p").is_empty());
+    s.b.host.step(200);
+    assert_eq!(s.b.told("p"), ["timer a"]);
+}
+
+/// "a fact that was gone in between, also while the plugin slept, is told as `gone` and then `new`"
+#[test]
+fn a_loss_is_heard() {
+    let mut s = set("loss");
+    s.puppet("pub", "gives = [\"position@1\"]");
+    s.puppet("p", "needs = [\"position@1\"]\nawake-on = [\"g:walking\"]");
+    let new = |s: &Set, n: Option<f64>| s.b.fact("pub", "position@1", n.map(place));
+    s.b.open("g:walking", true);
+    new(&s, Some(1.0));
+    s.b.host.step(10);
+    s.b.told("p");
+    for n in [Some(2.0), None, Some(3.0), Some(4.0)] { new(&s, n); }
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 gone", "fact position@1 new"], "handed over together");
+    for n in [Some(5.0), None] { new(&s, n); }
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 gone"]);
+    new(&s, Some(6.0));
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 new"]);
+    s.b.open("g:walking", false);
+    s.b.host.step(10);
+    for n in [None, Some(7.0)] { new(&s, n); }
+    s.b.host.step(10);
+    s.b.open("g:walking", true);
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["screen g:walking closed", "screen g:walking open", "fact position@1 gone", "fact position@1 new"], "lost while it slept");
+}
+
+// ---------------------------------------------------------------------------------------------------------------- searches
+
+#[test]
+fn answers_belong_to_their_screen_and_waking() {
+    let mut s = set("search");
+    let p = s.puppet("p", "awake-on = [\"g:walking\", \"g:map\"]");
+    let ask = |s: &Set, id: &str| s.b.host.hub().ask(&p, id, "", true, Box::new(|| Ok(vec![])));
+    ask(&s, "in start");
+    s.b.open("g:walking", true);
+    s.b.host.step(1000);
+    assert!(!s.b.told("p").iter().any(|t| t.starts_with("found")), "after waking, none asked before");
+    ask(&s, "a");
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["found a"]);
+    ask(&s, "b"); // running when the screen closes, the plugin stays awake
+    s.b.host.step(5);
+    s.b.open("g:map", true);
+    s.b.open("g:walking", false);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:map open", "screen g:walking closed"]);
+    assert!(s.b.host.hub().answer(&p, "b").is_err());
+    ask(&s, "c"); // running while a window covers the game
+    s.b.host.step(5);
+    s.b.screen.game(Game::Covered);
+    s.b.host.hub().set_game(Game::Covered, (1920, 1080));
+    s.b.host.step(5);
+    s.b.screen.game(Game::Front);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["game  covered", "game  front"]);
+}
+
+/// While a plugin is busy, a `found` replaces a waiting one of the same id; what it then reads is the newer answer.
+#[test]
+fn a_search_and_its_replacement() {
+    let mut s = set("merge");
+    let p = s.puppet("p", "");
+    s.b.host.step(10);
+    s.b.told("p");
+    let mut h = s.b.host.hub();
+    let at = |score: f32| -> buoy::hub::Work { Box::new(move || Ok(vec![buoy::atlas::Place { sheet: 0, x: 0.0, y: 0.0, scale: 1.0, turn: 0.0, score, runner_up: 0.0 }])) };
+    h.ask(&p, "a", "", true, at(0.1));
+    let first = h.job().unwrap(); // a thread has taken it
+    h.ask(&p, "a", "", true, at(0.2));
+    for j in [first, h.job().unwrap()] { let r = (j.work)(); h.found(&j.me, &j.id, j.asked, r); }
+    drop(h);
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["found a"]);
+    assert_eq!(s.b.host.hub().answer(&p, "a").unwrap()[0].score, 0.2);
+}
+
+/// Who asks again and again keeps its place among those that wait.
+#[test]
+fn a_replaced_search_keeps_its_turn() {
+    let mut s = set("turn");
+    let p = s.puppet("p", "");
+    s.b.host.step(10);
+    let mut h = s.b.host.hub();
+    for id in ["a", "b", "a"] { h.ask(&p, id, "", false, Box::new(|| Ok(vec![]))); }
+    assert_eq!([h.job().unwrap().id, h.job().unwrap().id], ["a", "b"]);
+    assert!(h.job().is_none());
+}
+
+/// "Kept until the next answer of that id, or until 16 newer ones have come".
+#[test]
+fn numbered_searches_are_not_kept_for_ever() {
+    let mut s = set("numbered");
+    let p = s.puppet("p", "");
+    s.b.host.step(10);
+    for i in 0..500 { s.b.host.hub().ask(&p, &i.to_string(), "", true, Box::new(|| Ok(vec![]))); s.b.host.step(25); }
+    let mut h = s.b.host.hub();
+    let kept = (0..500).filter(|i| h.answer(&p, &i.to_string()).is_ok()).count();
+    assert!(kept == 16 && h.answer(&p, "499").is_ok(), "{kept} of 500 answers are still kept");
+}
+
+// ----------------------------------------------------------------------------------------------------------------- watches
+
+#[test]
+fn watches() {
+    let mut s = set("watch");
+    let p = s.puppet("p", "");
+    s.b.host.hub().watch(&p, "w", A, 100, 0.0, 0);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["game  front", "changed w"], "the first look, then nothing");
+    s.grey.store(60, Relaxed); // differs by exactly 10
+    s.b.host.step(300);
+    assert!(s.b.told("p").is_empty());
+    s.grey.store(61, Relaxed); // by 11 from the last reported one
+    s.b.host.step(300);
+    assert_eq!(s.b.told("p"), ["changed w"]);
+    s.b.host.hub().watch(&p, "w", A, 100, 0.0, 0); // set again: a first look again
+    s.b.host.step(300);
+    assert_eq!(s.b.told("p"), ["changed w"]);
+    s.b.screen.game(Game::Covered);
+    s.b.host.step(500);
+    s.b.screen.game(Game::Front);
+    s.b.host.step(500);
+    assert_eq!(s.b.told("p"), ["game  covered", "game  front", "changed w"], "after each waking");
+    // At rest for as long as asked, the first time too.
+    s.b.host.hub().unwatch(&p, "w");
+    s.b.host.hub().watch(&p, "still", A, 100, 0.0, 300);
+    s.b.host.step(250);
+    assert!(s.b.told("p").is_empty());
+    s.b.host.step(250);
+    assert_eq!(s.b.told("p"), ["changed still"]);
+    for i in 0..10 { s.grey.store(100 + i * 15, Relaxed); s.b.host.step(100); }
+    assert!(s.b.told("p").is_empty(), "not while it moves");
+    s.b.host.step(500);
+    assert_eq!(s.b.told("p"), ["changed still"]);
+}
+
+/// Set again or removed while a change is queued.
+#[test]
+fn a_queued_change_goes_with_its_watch() {
+    let mut s = set("queued");
+    let p = s.puppet("p", "");
+    s.b.host.step(10);
+    s.b.told("p");
+    s.b.host.hub().watch(&p, "w", A, 100, 0.0, 0);
+    let mut h = s.b.host.hub();
+    h.now += 100;
+    let picture = |w: &buoy::hub::Want| { let at = w.at; buoy::picture::Shot { of: Arc::new(buoy::picture::Picture { at, px: vec![9; (at.w * at.h * 4) as usize] }), at } };
+    let w = h.wants();
+    assert_eq!(w.len(), 1);
+    let all = w.into_iter().map(|w| { let p = buoy::hub::Copies::default().of(&w, picture(&w)); (w, Some(p)) }).collect();
+    h.looked(all);
+    h.unwatch(&p, "w");
+    h.watch(&p, "w", A, 100, 0.0, 0);
+    h.now += 100;
+    let late = h.wants();
+    h.watch(&p, "w", A, 100, 0.0, 0); // while the picture for the old one is being taken
+    let all = late.into_iter().map(|w| { let p = buoy::hub::Copies::default().of(&w, picture(&w)); (w, Some(p)) }).collect();
+    h.looked(all);
+    drop(h);
+    let id = "p".to_string();
+    assert!(!s.b.host.hub().deliver(&id), "nothing is left to tell");
+}
+
+/// "Looks are at least `every-ms` apart."
+#[test]
+fn looks_are_at_least_every_ms_apart() {
+    let mut s = set("apart");
+    let p = s.puppet("p", "");
+    s.b.host.step(150);
+    s.b.host.hub().watch(&p, "w", A, 1000, 0.0, 0);
+    s.b.host.step(1500);
+    let at: Vec<u64> = s.b.screen.0.lock().unwrap().taken.iter().map(|t| t.0 - BEGIN).collect();
+    assert!(at.windows(2).all(|w| w[1] - w[0] >= 1000), "looks at {at:?} ms");
+}
+
+/// All screens come from one picture, and in none of the two was the plugin's screen missing.
+#[test]
+fn changing_from_map_to_walking_does_not_put_to_sleep() {
+    let mut s = set("change");
+    let which = two_screens(&mut s);
+    let p = s.puppet("p", "awake-on = [\"g:walking\", \"g:map\"]");
+    s.b.host.hub().watch(&p, "quiet", Area { x: 1.0, ..A }, 100, 0.0, 0); // where nothing ever changes
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["game  front", "screen g:walking open", "changed quiet"]);
+    which.store(1, Relaxed);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:walking closed", "screen g:map open"], "one way");
+    which.store(0, Relaxed);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:map closed", "screen g:walking open"], "and back");
+}
+
+// ------------------------------------------------------------------------------------------------------------------- facts
+
+#[test]
+fn facts() {
+    let mut s = set("facts");
+    let me = s.puppet("pub", "gives = [\"position@1\", \"items@1\"]");
+    let p = s.puppet("p", "needs = [\"position@1\"]");
+    s.b.host.step(10);
+    s.b.told("p");
+    s.b.fact("pub", "position@1", Some(place(1.0)));
+    s.b.host.step(10);
+    s.b.fact("pub", "position@1", Some(place(1.0)));
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 new", "fact position@1 new"], "at every publish");
+    s.b.fact("pub", "position@1", None);
+    s.b.fact("pub", "position@1", None);
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 gone"]);
+    s.b.fact("pub", "position@1", Some(place(1.0)));
+    s.b.host.hub().publish("pub", "items@1", Some(json!({ "whole": true, "items": [] }).to_string()), true).unwrap();
+    s.b.host.step(10);
+    s.b.told("p");
+    s.b.host.hub().stop("pub", "test");
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["fact position@1 gone"], "the publisher has stopped");
+    assert!(s.b.read("items@1").is_some(), "kept");
+    s.b.host.step(3000);
+    // Without a proper end: what was written by then must be enough.
+    let disk = Folder::new("disk-then");
+    disk.put("facts.bin", &std::fs::read(s._state.0.join("facts.bin")).unwrap());
+    let (again, _) = grey();
+    let mut b = Bench::new(&disk, again, For::Developer, Some(BEGIN + 86_400_000));
+    let q = b.host.puppet(&toml("q", "needs = [\"items@1\"]"), &s.dir.0).unwrap();
+    b.host.step(10);
+    assert_eq!(b.told("q"), ["game  front", "fact items@1 new"], "yesterday's fact");
+    assert!(b.host.hub().facts["items@1"].at < BEGIN + 1000, "with the time it was published at");
+    let _ = (me, p, q);
+}
+
+/// "Each fact of a game has one publisher; if two plugins offer it, the player chooses."
+#[test]
+fn what_the_wrong_publisher_said_goes_when_the_chosen_one_comes() {
+    let mut s = set("two");
+    s.b.host.hub().options.chosen.insert("position@1".into(), "b".into());
+    s.puppet("a", "gives = [\"position@1\"]");
+    s.b.fact("a", "position@1", Some(place(1.0)));
+    s.puppet("b", "gives = [\"position@1\"]");
+    assert_eq!(s.b.host.hub().publish("a", "position@1", Some(place(2.0).to_string()), false), Err("\"position@1\" is given by \"b\"".into()));
+    let back = s.b.host.hub().publish("a", "position@1", None, false);
+    s.b.host.step(60_000);
+    assert_eq!(s.b.read("position@1"), None, "a can neither renew nor take it back ({back:?}), b has said nothing");
+}
+
+/// A plugin that waits for ever for its own needs holds back one that runs.
+#[test]
+fn a_publisher_that_never_starts_does_not_block_another() {
+    let mut s = set("waiting");
+    let (send, _orders) = std::sync::mpsc::channel::<Order>();
+    let m = Manifest::read(&toml("a", "needs = [\"items@1\"]\ngives = [\"position@1\"]"), For::Developer).unwrap();
+    let dir = s.dir.0.clone();
+    s.b.host.hub().load(m, dir, 99, Some(send)).unwrap();
+    s.puppet("b", "gives = [\"position@1\"]");
+    let r = s.b.host.hub().publish("b", "position@1", Some(place(1.0).to_string()), false);
+    assert_eq!(r, Ok(()), "a waits for items@1, which nobody gives");
+}
+
+/// "So the order in which plugins start does not matter", also when a fact was kept.
+#[test]
+fn a_kept_fact_and_the_files_of_its_publisher() {
+    let mut s = set("kept");
+    let places = json!({ "file": "places.json", "version": "1" }).to_string();
+    let me = s.puppet("silver", "gives = [\"places@1\"]");
+    s.b.host.hub().slot(&me).unwrap().store.set("places.json", Some(b"{}")).unwrap();
+    s.b.host.hub().publish("silver", "places@1", Some(places), true).unwrap();
+    let Set { b, _state: state, dir, .. } = s;
+    drop(b);
+    // The next day "collect" is loaded before "silver", and starts at once because the fact was kept.
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN + 86_400_000));
+    b.host.puppet(&toml("collect", "needs = [\"places@1\"]"), &dir.0).unwrap();
+    b.host.step(100);
+    assert!(b.told("collect").contains(&"fact places@1 new".to_string()));
+    let early = b.host.hub().ask_file("collect", "places.json").err().map(|e| e.why());
+    b.host.puppet(&toml("silver", "gives = [\"places@1\"]"), &dir.0).unwrap();
+    b.host.step(60_000);
+    assert!(b.host.hub().ask_file("collect", "places.json").is_ok(), "now it is there");
+    assert!(!b.told("collect").is_empty(), "its file was \"{}\"; now it is there, and collect hears nothing", early.unwrap());
+}
+
+/// "then it outlasts restarts, written within a few seconds of the last change"
+#[test]
+fn a_kept_fact_is_written_after_a_failure() {
+    let mut s = set("disk");
+    let me = s.puppet("pub", "gives = [\"items@1\"]");
+    // The disk refuses for a moment.
+    for f in ["facts.new", "pub/store.new"] { std::fs::create_dir_all(s._state.0.join(f)).unwrap(); }
+    s.b.host.hub().publish("pub", "items@1", Some(json!({ "whole": true, "items": [] }).to_string()), true).unwrap();
+    s.b.host.hub().slot(&me).unwrap().store.set("n", Some(b"1")).unwrap();
+    s.b.host.hub().note_unwritten();
+    s.b.host.step(3000);
+    assert_eq!(s.b.host.hub().reports.len(), 2);
+    for f in ["facts.new", "pub/store.new"] { std::fs::remove_dir(s._state.0.join(f)).unwrap(); }
+    s.b.host.step(20_000);
+    let Set { b, _state: state, .. } = s;
+    drop(b);
+    let b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    assert!(state.0.join("pub/store.bin").exists(), "the store is written as soon as it goes again");
+    assert!(b.read("items@1").is_some(), "the kept fact is not");
+}
+
+// ------------------------------------------------------------------------------------------------------------------- files
+
+const SOURCE: &str = "[[data]]\nid = \"d\"\nfrom = \"https://example.org/d\"\nlist = \"files.txt\"\n";
+
+#[test]
+fn where_files_are_looked_for() {
+    let mut s = set("files");
+    let city = Folder::new("city");
+    city.put("icons/a.png", b"city");
+    city.put("icons/b.png", b"city");
+    let me = s.b.host.puppet(&toml("city", "gives = [\"places@1\"]"), &city.0).unwrap();
+    s.b.host.hub().slot(&me).unwrap().store.set("made", Some(b"city")).unwrap();
+    s.dir.put("icons/a.png", b"own");
+    let p = s.puppet("p", "needs = [\"places@1\"]");
+    let read = |s: &Set, n: &str| s.b.host.hub().ask_file("p", n).map_err(|e| e.why()).and_then(|w| w.read());
+    assert_eq!(read(&s, "icons/a.png").unwrap(), b"own");
+    assert!(read(&s, "icons/b.png").is_err(), "the fact is not there yet");
+    s.b.fact("city", "places@1", Some(json!({ "file": "x", "version": "1" })));
+    assert_eq!(read(&s, "icons/b.png").unwrap(), b"city");
+    assert_eq!(read(&s, "made").unwrap(), b"city");
+    s.b.host.hub().slot(&p).unwrap().store.set("made", Some(b"own")).unwrap();
+    assert_eq!(read(&s, "made").unwrap(), b"own");
+    s.b.fact("city", "places@1", None);
+    assert!(read(&s, "icons/b.png").is_err());
+    assert!(s.b.web.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn panels_do_not_wait_for_images() {
+    let mut s = set("panels");
+    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n");
+    let p = s.puppet("silver", SOURCE); // the bench has agreed for "silver"
+    s.b.host.step(10);
+    let on = |s: &Set| s.b.panels().iter().map(|p| p.to_string().split(": ").nth(1).unwrap_or("").to_string()).collect::<Vec<_>>();
+    let at = |s: &Set, name: &str| s.b.host.hub().scene().pictures.get(&("silver".to_string(), name.to_string())).map(|p| p.0);
+    s.b.host.hub().show("silver", text_panel("a", "old"));
+    s.b.told("silver");
+    s.b.host.hub().show("silver", image_panel("a", "1.jpg"));
+    assert_eq!(on(&s), ["photo [1.jpg]"], "at once; whoever draws it leaves out what is not there");
+    assert_eq!(at(&s, "1.jpg"), None);
+    let drawn = s.b.host.hub().drawn;
+    s.b.host.step(4000);
+    let first = at(&s, "1.jpg");
+    assert!(first.is_some() && s.b.host.hub().drawn > drawn);
+    assert!(s.b.told("silver").is_empty(), "the plugin need not know");
+    s.b.host.hub().show("silver", image_panel("a", "3.jpg"));
+    assert!(s.b.host.hub().reports.iter().any(|r| r.plugin == "silver" && r.text.starts_with("panel a: no file \"3.jpg\"")));
+    assert_eq!(at(&s, "1.jpg"), None, "nothing shows it any more");
+    // One the plugin makes itself, and makes anew.
+    let make = |s: &Set, name: &str, to: &[u8]| { let mut h = s.b.host.hub(); h.slot(&p).unwrap().store.set(name, Some(to)).unwrap(); let before = h.drawn; h.made(name); h.drawn > before };
+    assert!(make(&s, "3.jpg", b"one"));
+    let one = at(&s, "3.jpg");
+    assert!(one.is_some() && !make(&s, "3.jpg", b"one") && !make(&s, "other", b"two") && at(&s, "3.jpg") == one);
+    assert!(make(&s, "3.jpg", b"two") && at(&s, "3.jpg") > one);
+    // What is fetched for something else changes nothing here.
+    let drawn = |s: &Set| s.b.host.hub().drawn;
+    let (before, two) = (drawn(&s), at(&s, "3.jpg"));
+    assert!(s.b.host.hub().ask_file("silver", "2.jpg").is_err());
+    s.b.host.step(4000);
+    assert_eq!(s.b.told("silver"), ["file 2.jpg here"]);
+    assert_eq!((drawn(&s), at(&s, "3.jpg")), (before, two));
+    s.b.host.hub().hide(&p, "a");
+    assert!(on(&s).is_empty() && s.b.host.hub().scene().pictures.is_empty());
+    let marks = |image: &str, n: usize| Marks { chart: "c".into(), path: false, items: (0..n).map(|_| Mark { x: 0.0, y: 0.0, image: image.into(), look: "stop" }).collect() };
+    s.b.host.hub().marks(&p, "m", marks("", 2));
+    assert_eq!(s.b.marks_on("c").len(), 2);
+    s.b.host.hub().marks(&p, "m", marks("", 0));
+    assert_eq!(s.b.marks_on("c").len(), 0);
+}
+
+/// The game's plugin has the picture, and says nothing while a menu is open.
+#[test]
+fn a_picture_that_lies_with_a_publisher() {
+    let mut s = set("lies");
+    let city = Folder::new("lies-city");
+    city.put("a.png", b"a");
+    s.b.host.puppet(&toml("city", "gives = [\"position@1\"]"), &city.0).unwrap();
+    s.puppet("p", "needs = [\"position@1\"]\nawake-on = [\"g:walking\"]");
+    s.b.open("g:walking", true);
+    s.b.host.hub().show("p", image_panel("a", "a.png"));
+    let at = |s: &Set| s.b.host.hub().scene().pictures.values().map(|p| p.0).collect::<Vec<_>>();
+    assert!(at(&s).is_empty());
+    s.b.fact("city", "position@1", Some(place(1.0)));
+    let first = at(&s);
+    assert_eq!(first.len(), 1);
+    s.b.fact("city", "position@1", None);
+    s.b.open("g:walking", false);
+    s.b.open("g:walking", true);
+    assert_eq!(at(&s), first);
+    // Its plugin is loaded again: the picture may be another one now.
+    s.b.host.puppet(&toml("city", "gives = [\"position@1\"]"), &city.0).unwrap();
+    assert!(at(&s).len() == 1 && at(&s) > first);
+}
+
+/// What is read when this picture is drawn.
+fn seen(h: &Host, plugin: &str, name: &str) -> Option<Vec<u8>> { h.hub().scene().pictures.get(&(plugin.to_string(), name.to_string())).map(|p| p.1.read().unwrap()) }
+/// As `store.set` does.
+fn make(h: &Host, me: &Me, name: &str, to: Option<&[u8]>) { let mut h = h.hub(); h.slot(me).unwrap().store.set(name, to).unwrap(); h.made(name); }
+fn items() -> serde_json::Value { json!({ "whole": false, "items": [] }) }
+
+/// "Made anew with `store.set`, it is drawn anew", "left out while the file is not there": also when it lies with another plugin.
+#[test]
+fn a_picture_that_becomes_another_one() {
+    let mut s = set("another");
+    let (a, b, q) = (Folder::new("a"), Folder::new("b"), Folder::new("q"));
+    let p = s.b.host.puppet(&toml("a", "gives = [\"items@1\"]"), &a.0).unwrap();
+    s.b.host.puppet(&toml("q", "needs = [\"items@1\"]"), &q.0).unwrap();
+    make(&s.b.host, &p, "i.png", Some(b"one"));
+    s.b.fact("a", "items@1", Some(items()));
+    s.b.host.hub().show("q", image_panel("a", "i.png"));
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"one");
+    // While the publisher says nothing it stays; made anew meanwhile, it comes with the fact.
+    s.b.fact("a", "items@1", None);
+    make(&s.b.host, &p, "i.png", Some(b"two"));
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"one");
+    s.b.fact("a", "items@1", Some(items()));
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"two");
+    make(&s.b.host, &p, "i.png", None);
+    assert_eq!(seen(&s.b.host, "q", "i.png"), None);
+    // Loaded again it makes it before it publishes, now without a break in between.
+    make(&s.b.host, &p, "i.png", Some(b"three"));
+    let p = s.b.host.puppet(&toml("a", "gives = [\"items@1\"]"), &a.0).unwrap();
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"three");
+    make(&s.b.host, &p, "i.png", Some(b"four"));
+    s.b.fact("a", "items@1", Some(items()));
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"four");
+    // It is gone for good, and another plugin gives the fact.
+    s.b.host.remove("a");
+    assert_eq!(seen(&s.b.host, "q", "i.png"), None);
+    assert!(s.b.host.hub().reports.iter().any(|r| r.plugin == "q" && r.text.starts_with("no file \"i.png\"")));
+    b.put("i.png", b"of b");
+    s.b.host.puppet(&toml("b", "gives = [\"items@1\"]"), &b.0).unwrap();
+    s.b.fact("b", "items@1", Some(items()));
+    assert_eq!(seen(&s.b.host, "q", "i.png").unwrap(), b"of b");
+}
+/// The new version of a plugin has a picture on its list and no longer in its folder.
+#[test]
+fn a_picture_that_moves_to_the_network() {
+    let mut s = set("moves");
+    let q = Folder::new("q");
+    s.dir.put("a.png", b"one");
+    s.puppet("silver", "gives = [\"items@1\"]");
+    s.b.host.puppet(&toml("q", "needs = [\"items@1\"]"), &q.0).unwrap();
+    s.b.fact("silver", "items@1", Some(items()));
+    s.b.host.hub().show("q", image_panel("a", "a.png"));
+    assert_eq!(seen(&s.b.host, "q", "a.png").unwrap(), b"one");
+    std::fs::remove_file(s.dir.0.join("a.png")).unwrap();
+    s.dir.put("files.txt", b"a.png\tp/a.bin\n");
+    s.puppet("silver", &format!("gives = [\"items@1\"]\n{SOURCE}"));
+    s.b.fact("silver", "items@1", Some(items()));
+    s.b.host.step(5_000);
+    assert_eq!(seen(&s.b.host, "q", "a.png").unwrap(), [1]);
+    // A slip that only the list shows is told to the author.
+    std::fs::remove_file(s.dir.0.join("files.txt")).unwrap();
+    s.b.host.hub().show("q", image_panel("a", "photos/typo.jpg"));
+    s.puppet("silver", &format!("gives = [\"items@1\"]\n{SOURCE}"));
+    s.b.fact("silver", "items@1", Some(items()));
+    s.b.host.step(60_000);
+    assert!(s.b.host.hub().reports.iter().any(|r| r.plugin == "q" && r.text.starts_with("no file \"photos/typo.jpg\"")));
+}
+/// A kept fact of a plugin that is no longer there is taken over by another one.
+#[test]
+fn a_picture_with_a_kept_fact() {
+    let state = Folder::new("state-kept-fact");
+    let (a, b, q) = (Folder::new("a"), Folder::new("b"), Folder::new("q"));
+    b.put("i.png", b"of b");
+    {
+        let mut s = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+        s.host.puppet(&toml("a", "gives = [\"items@1\"]"), &a.0).unwrap();
+        s.host.hub().publish("a", "items@1", Some(items().to_string()), true).unwrap();
+    }
+    let mut s = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    s.host.puppet(&toml("b", "gives = [\"items@1\"]"), &b.0).unwrap();
+    s.host.puppet(&toml("q", "needs = [\"items@1\"]"), &q.0).unwrap();
+    s.host.hub().show("q", image_panel("a", "i.png"));
+    assert_eq!(seen(&s.host, "q", "i.png"), None);
+    s.host.hub().publish("b", "items@1", Some(items().to_string()), true).unwrap();
+    assert_eq!(seen(&s.host, "q", "i.png").unwrap(), b"of b");
+}
+/// Whoever waits for a file hears of it once, whatever becomes of the plugin that has it.
+#[test]
+fn waiting_for_a_file_of_a_plugin_that_ends() {
+    let mut s = set("ends");
+    let q = Folder::new("q");
+    let all = ["1.jpg", "2.jpg", "3.jpg"];
+    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n3.jpg\tp/3.jpg\n");
+    let silver = format!("gives = [\"items@1\"]\n{SOURCE}");
+    s.puppet("silver", &silver);
+    s.b.host.puppet(&toml("q", "needs = [\"items@1\"]"), &q.0).unwrap();
+    s.b.fact("silver", "items@1", Some(items()));
+    s.b.host.step(10);
+    let files = |s: &mut Set| { let mut all: Vec<String> = s.b.told("q").into_iter().filter(|t| t.starts_with("file")).collect(); all.sort(); all };
+    for n in all { assert!(s.b.host.hub().ask_file("q", n).is_err()); }
+    // Loaded again in the middle of it.
+    s.puppet("silver", &silver);
+    s.b.host.step(5_000);
+    let early = files(&mut s);
+    s.b.fact("silver", "items@1", Some(items()));
+    s.b.host.step(5_000);
+    assert_eq!([early, files(&mut s)].concat().into_iter().collect::<BTreeSet<_>>(), all.map(|n| format!("file {n} here")).into());
+    // And gone for good.
+    std::fs::remove_dir_all(s._state.0.join("silver")).unwrap();
+    s.puppet("silver", &silver);
+    s.b.fact("silver", "items@1", Some(items()));
+    for n in all { assert!(s.b.host.hub().ask_file("q", n).is_err()); }
+    s.b.told("q");
+    s.b.host.remove("silver");
+    s.b.host.step(60_000);
+    assert_eq!(files(&mut s), all.map(|n| format!("file {n} failed")));
+}
+/// The publisher's list could not be had at first, and the reader has a source of its own that the player has not agreed to.
+#[test]
+fn a_list_that_failed_once() {
+    #[derive(Clone)]
+    struct Late(Arc<Mutex<(bool, u32)>>);
+    impl Net for Late { fn get(&self, url: &str) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
+    let (state, p, q) = (Folder::new("state-late"), Folder::new("p"), Folder::new("q"));
+    let net = Late(Arc::new(Mutex::new((false, 0))));
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), chosen: Default::default(), game: None };
+    let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
+    host.puppet(&toml("p", &format!("gives = [\"items@1\"]\n{SOURCE}")), &p.0).unwrap();
+    host.puppet(&toml("q", &format!("needs = [\"items@1\"]\n{SOURCE}")), &q.0).unwrap();
+    host.hub().publish("p", "items@1", Some(items().to_string()), false).unwrap();
+    host.hub().show("q", image_panel("a", "1.jpg"));
+    host.step(5_000);
+    assert_eq!((net.0.lock().unwrap().1, seen(&host, "q", "1.jpg")), (1, None));
+    net.0.lock().unwrap().0 = true;
+    host.step(60_000);
+    assert_eq!((net.0.lock().unwrap().1, seen(&host, "q", "1.jpg")), (3, Some(vec![7])));
+}
+
+#[test]
+fn a_key_that_another_program_holds() {
+    let mut s = set("taken");
+    s.puppet("p", "[[key]]\nid = \"k\"\nname = \"k\"\ndefault = \"F9\"\n[[key]]\nid = \"l\"\nname = \"l\"\ndefault = \"F10\"");
+    s.b.host.step(10);
+    assert_eq!(s.b.host.hub().keys().len(), 2);
+    let key = |k: &str| Piece::Key(k.into(), k.into());
+    let t = |t: &str| Piece::Text(t.into(), "note");
+    let mut p = (*text_panel("a", "x")).clone();
+    p.pieces = vec![t("one"), Piece::Row("plain"), key("k"), t("fold"), t("two"), key("l"), t("more"), Piece::End];
+    s.b.host.hub().show("p", Arc::new(p));
+    let on = |s: &Set| s.b.panels()[0].texts().map(String::from).collect::<Vec<_>>();
+    assert_eq!(on(&s), ["one", "fold", "two", "more"]);
+    s.b.host.hub().taken(BTreeSet::from([("p".to_string(), "k".to_string())]));
+    assert_eq!(on(&s), ["one", "two", "more"]);
+    s.b.host.hub().taken(BTreeSet::new());
+    assert_eq!(on(&s).len(), 4);
+}
+
+/// Where paths begin: with the large map open nobody says where the player is, and he has not moved.
+#[test]
+fn where_the_player_was_last() {
+    let mut s = set("last");
+    s.puppet("pub", "gives = [\"position@1\"]");
+    s.b.host.step(10);
+    let player = |s: &Set| s.b.host.hub().scene().player.map(|p| p.1);
+    s.b.fact("pub", "position@1", Some(place(7.0)));
+    assert_eq!(player(&s), Some(7.0));
+    s.b.fact("pub", "position@1", None);
+    assert_eq!(player(&s), Some(7.0));
+    s.b.screen.game(Game::Gone);
+    s.b.host.step(1000);
+    assert_eq!(player(&s), None);
+}
+
+/// Here the player agrees after the panel was shown.
+#[test]
+fn a_panel_shown_before_the_player_agrees() {
+    let mut s = set("agree");
+    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
+    s.puppet("p", SOURCE);
+    s.b.host.step(10);
+    s.b.host.hub().show("p", image_panel("photo", "1.jpg"));
+    s.b.host.step(1000);
+    assert!(s.b.web.0.lock().unwrap().is_empty());
+    s.b.host.hub().agree("p");
+    s.b.host.step(120_000);
+    assert!(s.b.host.hub().file("p", "1.jpg").is_ok(), "two minutes after the player agreed; asked of the network: {:?}", s.b.web.0.lock().unwrap());
+}
+
+/// A network that is away for a while.
+#[derive(Clone)]
+struct Flaky(Arc<AtomicBool>, Arc<Mutex<Vec<String>>>);
+impl Net for Flaky { fn get(&self, url: &str) -> Result<Vec<u8>, String> { self.1.lock().unwrap().push(url.into()); if self.0.load(Relaxed) { Ok(vec![1]) } else { Err("no network".into()) } } }
+
+#[test]
+fn a_panel_whose_image_failed_once() {
+    let (state, dir) = (Folder::new("state-flaky"), Folder::new("flaky"));
+    dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
+    let net = Flaky(Arc::new(false.into()), Arc::default());
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), chosen: BTreeMap::new(), game: None };
+    let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
+    host.puppet(&toml("p", SOURCE), &dir.0).unwrap();
+    host.step(10);
+    host.hub().show("p", image_panel("photo", "1.jpg"));
+    host.step(100_000);
+    let tried = net.1.lock().unwrap().len();
+    assert!((3..=5).contains(&tried), "about every half minute: {tried}");
+    net.0.store(true, Relaxed);
+    host.step(40_000);
+    assert!(host.hub().file("p", "1.jpg").is_ok(), "asked for: {:?}", net.1.lock().unwrap());
+    let done = net.1.lock().unwrap().len();
+    host.step(100_000);
+    assert_eq!(net.1.lock().unwrap().len(), done);
+}
+
+#[test]
+fn what_is_on_the_screen_is_fetched_first() {
+    let mut s = set("first");
+    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n3.jpg\tp/3.jpg\n4.jpg\tp/4.jpg\n");
+    s.puppet("silver", SOURCE);
+    s.b.host.step(10);
+    for n in ["1.jpg", "2.jpg", "3.jpg", "4.jpg"] { assert!(s.b.host.hub().ask_file("silver", n).is_err()); }
+    s.b.host.hub().show("silver", image_panel("photo", "3.jpg"));
+    s.b.host.step(20_000);
+    let asked: Vec<String> = s.b.web.0.lock().unwrap().iter().map(|u| u.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(asked, ["3.jpg", "1.jpg", "2.jpg", "4.jpg"]);
+}
+
+/// A plugin's own source, to which the player has not agreed, hides the files of the fact's publisher.
+#[test]
+fn an_own_source_without_consent_hides_the_publishers_files() {
+    let mut s = set("own");
+    let city = Folder::new("city2");
+    city.put("files.txt", b"photos/007.jpg\tp/7.jpg\n");
+    s.b.host.puppet(&toml("silver", &format!("gives = [\"places@1\"]\n{SOURCE}")), &city.0).unwrap(); // agreed
+    s.b.fact("silver", "places@1", Some(json!({ "file": "x", "version": "1" })));
+    s.puppet("p", &format!("needs = [\"places@1\"]\n{SOURCE}")); // not agreed, its list is not here
+    let why = s.b.host.hub().ask_file("p", "photos/007.jpg").err().map(|e| e.why());
+    s.b.host.step(60_000);
+    assert_eq!(*s.b.web.0.lock().unwrap(), ["https://example.org/d/p/7.jpg"], "silver's list has it and the player has agreed to silver; p is told {why:?}");
+}
+
+/// "a `file` event tells when it is there", also when that happens while `start` still runs.
+#[test]
+fn a_file_that_comes_during_start() {
+    let s = set("during");
+    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
+    let (send, orders) = std::sync::mpsc::channel::<Order>();
+    let m = Manifest::read(&toml("silver", SOURCE), For::Developer).unwrap();
+    let mut h = s.b.host.hub();
+    h.set_game(Game::Front, (1920, 1080));
+    let me = h.load(m, s.dir.0.clone(), 99, Some(send)).unwrap();
+    h.deliver("silver");
+    assert!(matches!(orders.recv().unwrap(), Order::Start { .. }));
+    // Inside `start`:
+    assert!(h.ask_file("silver", "1.jpg").is_err());
+    let far = h.fetch().unwrap();
+    buoy::files::put(&far.to, b"x").unwrap();
+    h.fetched(&far, Ok(()));
+    h.set_setting("silver", "none", "").unwrap_err();
+    h.done(&me, Ok(()), 1.0, 0); // `start` returns
+    h.deliver("silver");
+    let Order::Handle { events, .. } = orders.recv().unwrap() else { panic!() };
+    let all: Vec<String> = events.iter().map(|e| e.to_string()).collect();
+    assert!(all.iter().any(|e| e == "file 1.jpg here"), "{all:?}");
+}
+
+/// A plugin has to recognise its screens before anything is fetched.
+#[test]
+fn a_screens_file_is_in_the_plugins_folder() {
+    let mut s = set("lookfile");
+    s.dir.put("files.txt", b"looks/bag.png\tp/bag.png\n");
+    let dir = s.dir.0.clone();
+    let r = s.b.host.puppet(&toml("silver", &format!("{SOURCE}[[screen]]\ngame = \"g\"\nid = \"bag\"\nlooks = [{{ at = [\"top\", 0.0, 0.0, 0.1, 0.1], file = \"looks/bag.png\", score = 0.8 }}]")), &dir);
+    assert!(r.unwrap_err().contains("no file \"looks/bag.png\" in the plugin's folder"));
+}
+
+// ------------------------------------------------------------------------------------------------------------- plugin.toml
+
+/// They become names of folders, and Windows does not tell Bag from bag.
+#[test]
+fn ids_have_no_capitals() {
+    let s = set("case");
+    let dir = s.dir.0.clone();
+    let mut b = s.b;
+    assert!(b.host.puppet(&toml("Bag", ""), &dir).unwrap_err().contains("letters a to z"));
+}
+
+#[test]
+fn a_plugin_that_could_not_be_loaded_leaves_nothing() {
+    let mut s = set("half");
+    s.dir.put("a.png", &png(2, 2, &[0, 255, 0, 255]));
+    let look = |id: &str| format!("[[screen]]\ngame = \"g\"\nid = \"{id}\"\nlooks = [{{ at = [\"top\", 0.0, 0.0, 0.1, 0.1], file = \"{id}.png\", score = 0.8 }}]\n");
+    let dir = s.dir.0.clone();
+    for _ in 0..3 { s.b.host.puppet(&toml("p", &(look("a") + &look("b"))), &dir).unwrap_err(); }
+    assert_eq!(s.b.host.hub().screens().map(|s| s.0.to_string()).collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+#[test]
+fn two_games_keep_apart() {
+    let dir = Folder::new("two-games");
+    let states = [Folder::new("one-game"), Folder::new("other-game")];
+    for (i, st) in states.iter().enumerate() {
+        let mut b = Bench::new(st, grey().0, For::Player, Some(BEGIN));
+        let me = b.host.puppet(&toml("p", "gives = [\"items@1\"]"), &dir.0).unwrap();
+        assert!(b.host.hub().slot(&me).unwrap().store.get("k").is_none() && b.read("items@1").is_none(), "{i}");
+        b.host.hub().slot(&me).unwrap().store.set("k", Some(b"v")).unwrap();
+        b.host.hub().publish("p", "items@1", Some("{}".into()), true).unwrap();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- with a real plugin
+
+fn unruly() -> &'static Folder { static F: OnceLock<Folder> = OnceLock::new(); F.get_or_init(|| plugin("unruly")) }
+/// The plugin under another name, with its setting.
+/// The machine code of "unruly", made once: a state without it takes a quarter of a second longer, and some tests need hundreds.
+fn made(state: &Folder, id: &str) {
+    static CODE: OnceLock<Vec<u8>> = OnceLock::new();
+    let code = CODE.get_or_init(|| {
+        let first = Folder::new("made");
+        let engine = buoy::plugin::engine().unwrap();
+        let kept = first.0.join("compiled.bin");
+        buoy::plugin::compiled(&engine, &std::fs::read(unruly().0.join("plugin.wasm")).unwrap(), &kept).unwrap();
+        std::fs::read(kept).unwrap()
+    });
+    state.put(&format!("{id}/compiled.bin"), code);
+}
+fn act(b: &Bench, state: &Folder, id: &str, act: &str, change: impl Fn(String) -> String) -> Folder {
+    let f = Folder::new(&format!("{id}-copy"));
+    f.put("plugin.wasm", &std::fs::read(unruly().0.join("plugin.wasm")).unwrap());
+    f.put("plugin.toml", change(std::fs::read_to_string(unruly().0.join("plugin.toml")).unwrap().replacen("\"unruly\"", &format!("\"{id}\""), 1)).as_bytes());
+    state.put(&format!("{id}/settings.json"), format!("{{\"act\":\"{act}\"}}").as_bytes());
+    made(state, id);
+    let _ = b;
+    f
+}
+fn logs(b: &Bench, id: &str) -> Vec<String> { b.trace.lock().unwrap().iter().filter_map(|l| { let (who, what) = l[10..].split_once(' ')?; (who == id).then(|| what.trim().strip_prefix("log ").map(str::to_string)).flatten() }).collect() }
+
+/// "in a replay … or the same recording gives different results"
+#[test]
+fn the_same_start_gives_the_same() {
+    unruly();
+    for (reads, gives) in [("a", "b"), ("b", "a")] {
+        let mut all: BTreeMap<String, u32> = BTreeMap::new();
+        for _ in 0..60 {
+            let state = Folder::new("race");
+            let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+            let read = act(&b, &state, reads, "read at start", |t| t.replace("needs = []", "needs = [\"places@1\"]").replace("gives = [\"items@1\"]", "gives = []"));
+            let give = act(&b, &state, gives, "publish at start", |t| t.replace("items@1", "places@1"));
+            b.host.add(&read.0).unwrap();
+            b.host.add(&give.0).unwrap();
+            b.host.step(200);
+            *all.entry(logs(&b, reads).join(" ")).or_default() += 1;
+        }
+        println!("{reads} reads in `start` what {gives} publishes in `start`: {all:?}");
+        if (reads, gives) == ("b", "a") { assert_eq!(all.len(), 1, "{all:?}"); }
+    }
+}
+
+/// The game is in front and 1920 x 1080 from the first moment on.
+#[test]
+fn the_size_in_start() {
+    let mut all: BTreeMap<String, u32> = BTreeMap::new();
+    for _ in 0..20 {
+        let state = Folder::new("size");
+        let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+        let f = ["a", "b"].map(|id| act(&b, &state, id, "size at start", |t| if id == "b" { t.replace("items@1", "places@1") } else { t }));
+        for f in &f { b.host.add(&f.0).unwrap(); }
+        b.host.step(500);
+        for id in ["a", "b"] { *all.entry(format!("{id}: {}", logs(&b, id).join(" "))).or_default() += 1; }
+        assert_eq!(b.told("a"), ["game  front"], "no `size` comes later");
+    }
+    assert!(all.len() == 2 && all.keys().all(|k| k.contains("(1.7777778, 1.0)")), "{all:#?}");
+}
+
+/// A name asked for with `sheets.open` when it was not there yet gives a `file` event.
+#[test]
+fn every_sheet_asked_for_is_fetched() {
+    let state = Folder::new("sheets");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "silver", "sheets", |t| t + SOURCE);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.told("silver");
+    b.key("silver", "act");
+    b.host.step(60_000);
+    let mut told = b.told("silver");
+    told.sort();
+    assert_eq!(told, ["file photos/001.jpg here", "file photos/002.jpg here", "key act"], "{:?}", b.web.0.lock().unwrap());
+}
+
+/// "`show` closes those still open."
+#[test]
+fn a_panel_used_again_after_show() {
+    let state = Folder::new("reuse");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "a", "reuse", |t| t);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.key("a", "act");
+    assert_eq!(b.stopped("a"), None);
+    let p = b.panels()[0].to_string();
+    assert!(p.ends_with("row.plain( text \"one\" ) text \"two\""), "{p}");
+}
+
+/// What one plugin watches must not count as another's memory.
+#[test]
+fn small_frames_beside_a_plugin_that_watches_everything() {
+    for others in [false, true] {
+        let state = Folder::new("hold");
+        let screen = Screen::new((3840, 2160), Box::new(|_, _| [90; 3]));
+        let mut b = Bench::new(&state, screen, For::Player, Some(BEGIN));
+        let f = act(&b, &state, "small", "hold", |t| t);
+        let g = act(&b, &state, "large", "watch all", |t| t.replace("items@1", "places@1"));
+        if others { b.host.add(&g.0).unwrap(); }
+        b.host.add(&f.0).unwrap();
+        b.host.step(500);
+        assert_eq!(b.stopped("small"), None, "four frames of 108 x 432 pixels; {}another plugin watches the whole picture: {:?}", if others { "" } else { "not " }, logs(&b, "small"));
+    }
+}
+
+/// "an area inside the watched one is cut from the very picture …; any other is taken anew"
+#[test]
+fn an_area_a_pixel_larger_than_the_watched_one() {
+    let state = Folder::new("edge");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "a", "edge", |t| t);
+    b.host.add(&f.0).unwrap();
+    b.host.step(500);
+    assert_eq!(logs(&b, "a"), ["218x218: corner 50, next 50"], "the whole picture is a grey of 50");
+}
+
+#[test]
+fn unknown_words_for_player_and_developer() {
+    for (who, ok) in [(For::Player, true), (For::Developer, false)] {
+        let state = Folder::new("words");
+        let mut b = Bench::new(&state, grey().0, who, Some(BEGIN));
+        assert_eq!(b.host.puppet(&toml("x", "needs = [\"weather@1\"]"), &state.0).is_ok(), ok);
+        let f = act(&b, &state, "a", "word", |t| t);
+        b.host.add(&f.0).unwrap();
+        b.host.step(10);
+        b.key("a", "act");
+        assert_eq!(b.stopped("a").is_none(), ok, "{:?}", b.stopped("a"));
+    }
+}
+
+#[test]
+fn the_text_for_an_empty_part() {
+    let state = Folder::new("empty");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "a", "empty cut", |t| t);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.key("a", "act");
+    let why = b.stopped("a").unwrap();
+    assert!(why.contains("is empty or reaches out"), "{why}");
+}
+
+// ------------------------------------------------------------------------------------------------------------------- more
+
+/// Two screens told apart by a pattern in the corner; the rest of the picture is grey, another grey on each.
+fn two_screens(s: &mut Set) -> Arc<AtomicU32> {
+    let which = Arc::new(AtomicU32::new(0));
+    let w = which.clone();
+    let state = Folder::new("two-screens");
+    s.b = Bench::new(&state, Screen::new((1920, 1080), Box::new(move |x, y| { let k = w.load(Relaxed); if x < 200 { if (y / 20 + x / 20 * k) % 2 == 0 { [250; 3] } else { [0; 3] } } else if x < 1000 { [77 + 90 * k as u8; 3] } else { [77; 3] } })), For::Developer, Some(BEGIN));
+    s._state = state;
+    let look = |k: u32| png(108, 108, &(0..108 * 108u32).map(|i| if ((i / 108) / 20 + (i % 108) / 20 * k) % 2 == 0 { 250 } else { 0 }).collect::<Vec<u8>>());
+    s.dir.put("walking.png", &look(0));
+    s.dir.put("map.png", &look(1));
+    s.puppet("game", &their_looks());
+    which
+}
+fn their_looks() -> String { ["walking", "map"].map(|id| format!("[[screen]]\ngame = \"g\"\nid = \"{id}\"\nlooks = [{{ at = [\"top-left\", 0.0, 0.0, 0.1, 0.1], file = \"{id}.png\", score = 0.9 }}]\n")).concat() }
+
+/// "Asleep means: no events, no looks", and it is so "whenever … no screen of `awake-on` is open".
+#[test]
+fn no_change_is_told_from_a_picture_of_another_screen() {
+    let mut s = set("late");
+    let which = two_screens(&mut s);
+    let p = s.puppet("p", "awake-on = [\"g:walking\"]");
+    s.b.host.hub().watch(&p, "minimap", Area { x: 1.0, ..A }, 100, 0.0, 0);
+    s.b.host.step(1150); // the screens are looked at every 300 ms: next at 1200, together with the watch
+    s.b.told("p");
+    which.store(1, Relaxed);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:walking closed", "screen g:map open"], "one picture showed both: that the map is open, and the change");
+}
+
+/// The game was closed on the walking screen and is started again: it shows something else.
+#[test]
+fn no_change_is_told_when_the_game_comes_back_on_another_screen() {
+    let mut s = set("back");
+    let which = two_screens(&mut s);
+    let p = s.puppet("p", "awake-on = [\"g:walking\"]");
+    s.b.host.hub().watch(&p, "minimap", Area { x: 1.0, ..A }, 100, 0.0, 0);
+    s.b.host.step(1000);
+    s.b.screen.game(Game::Gone);
+    s.b.host.step(1000);
+    s.b.told("p");
+    which.store(1, Relaxed);
+    s.b.screen.game(Game::Front);
+    s.b.host.step(1000);
+    let told = s.b.told("p");
+    assert!(!told.iter().any(|t| t.starts_with("changed")), "{told:?}");
+}
+
+/// A screen that some other plugin describes closes while this one's screen stays open.
+#[test]
+fn an_answer_survives_the_closing_of_a_strangers_screen() {
+    let mut s = set("stranger");
+    let p = s.puppet("p", "awake-on = [\"g:walking\"]");
+    s.b.open("g:walking", true);
+    s.b.open("g:hint", true);
+    s.b.host.step(100);
+    s.b.told("p");
+    s.b.host.hub().ask(&p, "a", "", true, Box::new(|| Ok(vec![])));
+    s.b.host.step(5);
+    s.b.open("g:hint", false);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:hint closed", "found a"]);
+}
+
+/// "if several come together, from the newest that holds it"
+#[test]
+fn two_changes_of_different_moments_handed_over_together() {
+    let state = Folder::new("moments");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "p", "two watches", |t| t);
+    b.host.add(&f.0).unwrap();
+    b.host.step(1000);
+    let before = logs(&b, "p").len();
+    // As when the plugin was busy for a while: a changed at one moment, b at a later one.
+    {
+        let mut h = b.host.hub();
+        for (n, grey) in [(0usize, 120u8), (1, 220)] {
+            h.now += 200;
+            let all: Vec<_> = h.wants().into_iter().enumerate().filter(|(i, _)| *i == n).map(|(_, w)| { let at = w.at; let p = buoy::hub::Copies::default().of(&w, buoy::picture::Shot { of: Arc::new(buoy::picture::Picture { at, px: vec![grey; (at.w * at.h * 4) as usize] }), at }); (w, Some(p)) }).collect();
+            assert_eq!(all.len(), 1);
+            h.looked(all);
+        }
+        assert!(h.deliver("p"));
+    }
+    let t = std::time::Instant::now();
+    while logs(&b, "p").len() < before + 2 && t.elapsed().as_secs() < 5 { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert_eq!(logs(&b, "p")[before..before + 2], ["a sees 220", "b sees 220"]);
+}
+
+/// `file`: "a name asked for when it was not there yet, with … `store.prepare`": here or failed.
+#[test]
+fn prepare_soon_after_a_failure() {
+    let state = Folder::new("prepare");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "silver", "prepare", |t| t + SOURCE);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.told("silver");
+    b.key("silver", "act");
+    b.host.step(10_000);
+    assert_eq!(b.told("silver"), ["key act", "file missing.bin failed"]);
+    b.key("silver", "act");
+    b.host.step(120_000);
+    assert_eq!(b.told("silver"), ["key act", "file missing.bin failed"], "asked again ten seconds later, waited two minutes; reports: {:?}", b.host.hub().reports.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    // Every other way of asking hears of it too, and only after another try.
+    let tries = |b: &Bench| b.web.0.lock().unwrap().iter().filter(|u| u.ends_with("missing.bin")).count();
+    b.key("silver", "act");
+    b.host.step(10_000);
+    let before = tries(&b);
+    b.told("silver");
+    assert!(b.host.hub().ask_file("silver", "missing.bin").is_err());
+    b.host.step(5_000);
+    assert_eq!((b.told("silver"), tries(&b)), (vec![], before), "it is too early");
+    b.host.step(30_000);
+    assert_eq!((b.told("silver"), tries(&b)), (vec!["file missing.bin failed".to_string()], before + 1));
+    b.host.step(120_000);
+    assert_eq!((b.told("silver"), tries(&b)), (vec![], before + 1), "nobody waits for it any more");
+}
+
+/// "… in the lists of its data sources …; then in the same places of the publishers"
+#[test]
+fn the_own_list_comes_before_the_publishers_folder() {
+    let mut s = set("order");
+    let city = Folder::new("city3");
+    city.put("icons/a.png", b"city");
+    s.b.host.puppet(&toml("city", "gives = [\"places@1\"]"), &city.0).unwrap();
+    s.b.fact("city", "places@1", Some(json!({ "file": "x", "version": "1" })));
+    s.dir.put("files.txt", b"icons/a.png\tp/a.png\n");
+    s.puppet("silver", &format!("needs = [\"places@1\"]\n{SOURCE}")); // agreed
+    let got = s.b.host.hub().ask_file("silver", "icons/a.png").map_err(|e| e.why()).and_then(|w| w.read()).map(|b| String::from_utf8(b).unwrap());
+    s.b.host.step(60_000);
+    assert_eq!(*s.b.web.0.lock().unwrap(), ["https://example.org/d/p/a.png"], "got {got:?}");
+}
+
+/// "It runs for the game the player has chosen."
+#[test]
+fn screens_of_other_games_are_not_looked_for() {
+    let mut s = set("games");
+    // A chess board of four fields, in the corner that both screens look at.
+    let board = Screen::new((1920, 1080), Box::new(|x, y| if (x / 54 + y / 54) % 2 == 0 { [0; 3] } else { [250; 3] }));
+    let state = Folder::new("silver-only");
+    s.b = Bench::new(&state, board, For::Developer, Some(BEGIN));
+    s._state = state;
+    s.b.host.hub().options.game = Some("silver".into());
+    let look = "looks = [{ at = [\"top-left\", 0.0, 0.0, 0.1, 0.1], file = \"g.png\", score = 0.9 }]";
+    s.dir.put("g.png", &png(2, 2, &[0, 250, 250, 0]));
+    s.puppet("p", &format!("[[screen]]\ngame = \"g\"\nid = \"walking\"\n{look}\n[[screen]]\ngame = \"silver\"\nid = \"bag\"\n{look}"));
+    s.puppet("silver", "[game]\nid = \"silver\"\nwindow = { class = \"UnrealWindow\", title = [\"SilverPalace\"] }");
+    s.b.host.step(1000);
+    let open = s.b.host.hub().open.clone();
+    assert_eq!(open.iter().collect::<Vec<_>>(), ["silver:bag"], "the game is silver");
+}
+
+/// What an author reads.
+#[test]
+fn texts() {
+    let mut s = set("texts");
+    let dir = s.dir.0.clone();
+    s.dir.put("a.png", b"no picture");
+    let screen = |at: &str, more: &str| format!("[[screen]]\n{more}id = \"bag\"\nlooks = [{{ at = {at}, file = \"a.png\", score = 0.8 }}]");
+    for (t, wants) in [
+        (toml("p", "").replace("name = \"x\"\n", ""), "name"), (toml("p", "").replace("0.3", "0.3.1"), "0.3.1"), (toml("p", "").replace("0.3", "1.0"), "made for interface 1.0"),
+        (toml("p", "gives = [\"position\"]"), "position@1"), (toml("p", "awake-on = []"), "never be awake"),
+        (toml("p", &screen("[\"upper\", 0.0, 0.0, 0.1, 0.1]", "game = \"g\"\n")), "top-left"), (toml("p", &screen("[\"top\", 0.0, 0.0, 0.1, 0.1]", "")), "of which `game`"),
+        (toml("p", &screen("[\"top\", 0.0, 0.0, 0.1, 0.1]", "game = \"g\"\n")), "a.png"), (toml("p", "[[setting]]\nid = \"a\"\nname = \"a\"\ndefault = [1]"), "true, false, a number or a text"),
+        (toml("p", "[[key]]\nid = \"a\"\nname = \"a\""), "default"), (toml("我", ""), "letters a to z"),
+    ] { let e = s.b.host.puppet(&t, &dir).unwrap_err(); assert!(e.contains(wants), "{t}\n{e}"); }
+    let r = Folder::new("nothing");
+    assert!(s.b.host.add(&r.0).unwrap_err().contains("plugin.toml"));
+    r.put("plugin.toml", toml("p", "").as_bytes());
+    assert!(s.b.host.add(&r.0).unwrap_err().contains("plugin.wasm"));
+    r.put("plugin.wasm", b"\0asm\x01\0\0\0");
+    assert!(s.b.host.add(&r.0).unwrap_err().contains("buoy-dev build"));
+    // Names that nothing answers to.
+    let p = s.puppet("p", "awake-on = [\"g:walkin\"]");
+    s.b.host.hub().marks(&p, "m", Marks { chart: "nowhere".into(), path: false, items: vec![Mark { x: 0.0, y: 0.0, image: String::new(), look: "stop" }] });
+    s.b.open("g:walking", true);
+    let t = s.b.host.summary();
+    assert!(t.contains("unknown screen \"g:walkin\". Known: g:walking") && t.contains("chart \"nowhere\": no view has shown it"), "{t}");
+}
+
+/// What does not fit or is not seen, and when what was open.
+#[test]
+fn drawings_an_author_should_look_at() {
+    let state = Folder::new("misfits");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "a", "misfits", |t| t);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.key("a", "act");
+    b.key("a", "act");
+    b.open("g:bag", true);
+    b.host.step(1000);
+    b.open("g:bag", false);
+    assert_eq!(b.stopped("a"), None);
+    let t = b.host.summary();
+    for wants in ["panel narrow: a `title` is wider", "panel low: it is too high for its area and drawn at", "panel full: it has more than fits", "panel away: its area top-right 0.100", "is outside the picture", "view v: its area", "reaches out of the picture", "g:bag was open: "] { assert!(t.contains(wants), "{wants}\n{t}"); }
+    assert!(!t.contains("panel fine") && t.matches("panel narrow").count() == 1, "{t}");
+}
+
+/// For trying things out: what a script says holds against the picture.
+#[test]
+fn a_screen_that_stays_as_it_was_set() {
+    let mut s = set("fixed");
+    two_screens(&mut s);
+    s.puppet("p", "awake-on = [\"*:walking\", \"*:map\"]");
+    s.b.host.step(1000);
+    s.b.told("p");
+    let fix = |s: &Set, name: &str, open| { s.b.host.hub().fix_screen(name, open); };
+    fix(&s, "g:map", Some(true));
+    fix(&s, "g:walking", Some(false));
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:map open", "screen g:walking closed"]);
+    // Also when the game ends and begins, and when whoever describes it is loaded again.
+    s.b.screen.game(Game::Gone);
+    s.b.host.step(1000);
+    s.b.screen.game(Game::Front);
+    s.b.host.step(1000);
+    s.puppet("game", &their_looks());
+    s.b.host.step(1000);
+    assert_eq!(s.b.host.hub().open.iter().collect::<Vec<_>>(), ["g:map"]);
+    s.b.told("p");
+    // One that nobody describes.
+    fix(&s, "g:bag", Some(true));
+    assert!(s.b.host.hub().open.contains("g:bag"));
+    fix(&s, "g:bag", None);
+    assert!(!s.b.host.hub().open.contains("g:bag"));
+    s.b.host.step(1000);
+    s.b.told("p");
+    fix(&s, "g:map", None);
+    fix(&s, "g:walking", None);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:map closed", "screen g:walking open"]);
+}
+
+/// "it can be described several times, also by several plugins: one match is enough"
+#[test]
+fn a_screen_described_twice_by_one_plugin() {
+    let mut s = set("twice");
+    let which = two_screens(&mut s);
+    let def = |file: &str| format!("[[screen]]\ngame = \"g\"\nid = \"either\"\nlooks = [{{ at = [\"top-left\", 0.0, 0.0, 0.1, 0.1], file = \"{file}\", score = 0.9 }}]\n");
+    s.puppet("both", &(def("walking.png") + &def("map.png")));
+    s.puppet("p", "awake-on = [\"g:either\"]");
+    s.b.host.step(1000);
+    assert!(s.b.told("p").contains(&"screen g:either open".to_string()));
+    which.store(1, Relaxed);
+    s.b.host.step(1000);
+    assert_eq!(s.b.told("p"), ["screen g:walking closed", "screen g:map open"], "the other description takes over without a gap");
+}
+
+#[test]
+fn a_setting_with_choices() {
+    let mut s = set("choices");
+    s._state.put("p/settings.json", br#"{"s":"gone"}"#);
+    s.puppet("p", "[[setting]]\nid = \"s\"\nname = \"s\"\ndefault = \"a\"\nchoices = [[\"a\", \"甲\"], [\"b\", \"乙\"]]");
+    s.b.host.step(10);
+    s.b.told("p");
+    assert!(s.b.host.hub().set_setting("p", "s", "c").unwrap_err().contains("Known: a, b"));
+    assert!(s.b.host.hub().set_setting("p", "t", "a").unwrap_err().contains("Known: s"));
+    s.b.host.hub().set_setting("p", "s", "b").unwrap();
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["setting s b"]);
+    assert_eq!(std::fs::read_to_string(s._state.0.join("p/settings.json")).unwrap().split_whitespace().collect::<String>(), r#"{"s":"b"}"#);
+}
+
+/// A game's plugin says how all drawings look, also those of others.
+#[test]
+fn the_skin_of_the_game() {
+    let mut s = set("skin");
+    let game = |more: &str| format!("[game]\nid = \"g\"\nwindow = {{ class = \"c\", title = [\"t\"] }}\n{more}");
+    let dir = s.dir.0.clone();
+    assert!(s.b.host.puppet(&toml("g", &game("skin = \"skin.toml\"")), &dir).unwrap_err().contains("skin.toml"));
+    s.dir.put("skin.toml", b"[icon]\nsise = 30");
+    assert!(s.b.host.puppet(&toml("g", &game("skin = \"skin.toml\"")), &dir).unwrap_err().contains("Known: size"));
+    let size = |s: &Set| s.b.host.hub().scene().skin.icon.size;
+    s.puppet("g", &game(""));
+    assert_eq!(size(&s), 24.0);
+    s.dir.put("skin.toml", b"[icon]\nsize = 30");
+    let before = s.b.host.hub().scene().serial;
+    s.puppet("g", &game("skin = \"skin.toml\""));
+    assert!(size(&s) == 30.0 && s.b.host.hub().scene().serial > before);
+}
+
+/// Settings that cannot be read do not keep the plugin away.
+#[test]
+fn damaged_settings() {
+    let mut s = set("damaged");
+    s._state.put("p/settings.json", b"{");
+    s.puppet("p", "[[setting]]\nid = \"s\"\nname = \"s\"\ndefault = 1");
+    assert!(s.b.host.hub().reports.iter().any(|r| r.text.contains("settings.json")));
+}

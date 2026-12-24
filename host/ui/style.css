@@ -1,0 +1,113 @@
+/* A game brings its colours and fonts as variables, see [window] in interface/skin.toml:
+   --ink --hi --shade --sky --ground --title --number --text. --u is the unit in which everything grows with the window. */
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#20282f}
+button{font:inherit;color:inherit;background:none;border:0;text-align:inherit;cursor:pointer;white-space:nowrap}
+i,em{font-style:normal}
+#win{position:absolute;inset:0;overflow:hidden;color:#fff;user-select:none;font-family:"Microsoft YaHei UI",sans-serif;--ease:cubic-bezier(.2,.7,.1,1);--dur:.55s}
+/* a part in the look of its game; in a .skin everything has its place */
+.skin,.look{color:var(--ink);font-family:var(--text);font-weight:600}
+.num{font-family:var(--number);font-weight:400;font-variant-numeric:lining-nums}
+#ui,#ui>*,.skin>*{position:absolute}#ui,.skin{inset:0}#ui{isolation:isolate}
+
+/* the last picture of each game, all on one horizon */
+.panel{position:absolute;top:0;bottom:0;overflow:hidden;transition:left var(--dur) var(--ease),width var(--dur) var(--ease);background:linear-gradient(color-mix(in srgb,var(--sky) 70%,#000),var(--sky) 43.9%,var(--ground) 44%,color-mix(in srgb,var(--ground) 80%,#000))}
+.panel img{position:absolute;max-width:none;transition:left var(--dur) var(--ease),filter .4s;pointer-events:none}
+.panel svg{position:absolute;inset:0;width:100%;height:100%}
+.panel::after{content:"";position:absolute;inset:0 0 0 auto;width:1px;background:#000;opacity:.55}
+.panel:last-child::after{display:none}
+.panel.hov{filter:brightness(1.15)}
+#burn{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.instant,.instant *{transition:none!important;animation-duration:.01s!important;animation-delay:0s!important}
+
+/* the marks: line, mast, ring, arrow */
+.hz{height:1px;left:0;right:0;pointer-events:none;background:linear-gradient(90deg,transparent,var(--ink) 4%,var(--ink) 96%,transparent);opacity:.7}
+.big{line-height:1;white-space:nowrap;pointer-events:none}
+.mast{display:block;width:0}
+.mast .v{position:absolute;writing-mode:vertical-rl;text-orientation:upright;line-height:1.15;white-space:nowrap;letter-spacing:.06em;font-size:max(14px,calc(var(--u)*17px))}
+.mast .n{position:absolute;line-height:1;white-space:nowrap;font-weight:700}
+.mast svg,.ring{position:absolute;overflow:visible;pointer-events:none}
+.mast .p{stroke:var(--ink);stroke-opacity:.75}.mast .p2{stroke:var(--hi)}.mast .k{fill:var(--ink)}
+.mast:hover .p{stroke-opacity:1;stroke-width:2}.mast.on{color:var(--hi)}.mast.on .p{stroke:var(--hi);stroke-opacity:1}.mast.on .k{fill:var(--hi)}
+.mast .hit{position:absolute}.mast .q{opacity:0;transition:opacity .15s;text-shadow:0 0 5px #000c,0 0 2px #000}.mast:hover .q,.mast:focus-visible .q{opacity:1}
+.ring .r1{fill:none;stroke:var(--ink);stroke-opacity:.5;stroke-width:1}.on>.ring .r1,.on>.pic .r1{stroke:var(--hi);stroke-opacity:1;stroke-width:2}
+.ring .r2{fill:var(--shade);fill-opacity:.28}.on>.ring .r2,.on>.pic .r2{fill:var(--hi);fill-opacity:.2}
+.kind{display:block;text-align:center}.kind .ic{display:block;margin:0 auto;position:relative;z-index:1;object-fit:contain;transition:transform .25s var(--ease),opacity .2s,filter .2s}
+.kind .lb{display:block;position:relative;line-height:1.35}
+.kind:hover .ic{transform:translateY(-5px)}.kind:active .ic{transform:translateY(0)}
+.kind:not(.on) .ic{opacity:.5;filter:saturate(.3)}.kind:not(.on):hover .ic{opacity:.85}
+.kind:not(.on) .lb,.kind.line:not(.on){color:color-mix(in srgb,var(--ink) 88%,#000)}.kind.none{opacity:.5}
+.kind.line{display:flex;align-items:center;gap:calc(var(--u)*8px);text-align:left}.kind.line .pic{position:relative;flex:none;display:block}.kind.line:hover .ic{transform:translateY(-3px)}
+.kind .left{font-size:.95em;font-family:var(--text);font-weight:700;margin-left:.45em}
+.go{display:block}.go svg{position:absolute;overflow:visible}
+.go .lb{position:absolute;line-height:1;white-space:nowrap}.go .sub{position:absolute;white-space:nowrap;line-height:1}
+.go .slab{transition:transform .35s var(--ease)}.go:hover .slab{transform:translateY(-6px)}.go:active .slab{transform:translateY(3px)}
+@keyframes float{0%,100%{translate:0 0}50%{translate:0 -5px}}
+.live .slab{animation:float 2.4s ease-in-out infinite}
+@keyframes rise{from{clip-path:inset(0 -140px 0 -60px)}to{clip-path:inset(-420px -140px -420px -60px)}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.in .mast{animation:rise .7s var(--ease) backwards;animation-delay:calc(var(--i)*28ms)}
+.in .big,.in .f{animation:fade .5s ease both}
+:focus{outline:none}:focus-visible{outline:2px solid var(--hi,#fff);outline-offset:5px;border-radius:1px}
+.mast:focus-visible,#enter:focus-visible{outline:none}.mast:focus-visible .v,.plus:focus-visible .hit{outline:2px solid var(--hi);outline-offset:4px}
+.idle *{animation-play-state:paused!important}
+
+/* title bar */
+#top{position:absolute;left:0;right:0;top:0;height:44px;app-region:drag}#top button{app-region:no-drag}
+#top>*{position:absolute}#top svg{display:block;stroke:currentColor;fill:none}
+#back,#cfg{font-family:var(--text);top:5px;height:34px;padding:0 12px;font-size:max(15px,calc(var(--u)*16px))}
+#back{left:calc(var(--m) - 12px);display:flex;align-items:center;gap:10px}
+#back svg{transition:transform .2s}#back:hover svg{transform:translateX(-3px)}#back:hover,#cfg:hover{color:var(--hi)}
+#back i{padding-left:12px;margin-left:2px;border-left:1px solid currentColor;line-height:1;opacity:.8}
+#mark{left:var(--m);top:12px;display:flex;align-items:center;gap:9px;font:600 max(15px,calc(var(--u)*16px))/1 "Microsoft YaHei UI",sans-serif;letter-spacing:.14em;color:#fff;pointer-events:none}
+#cfg{right:108px}
+#free{left:50%;top:8px;height:28px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:0 12px;background:#ffd25e;color:#1b1508;font-size:14px;line-height:1;white-space:nowrap;pointer-events:none}
+.wb{top:0;width:46px;height:44px;display:grid;place-items:center;color:#fff}.wb span{display:grid;place-items:center;width:20px;height:20px}.wb:hover{background:#ffffff2b}#x:hover{background:#c42b1c}
+#x{right:0}#mi{right:46px}
+
+/* choosing a game */
+.skin.still{pointer-events:none}.skin.still>button{pointer-events:auto}
+.pick .mast .v{font-family:var(--title);font-weight:800;letter-spacing:.02em}
+.stat{font-size:max(15px,calc(var(--u)*18px));line-height:1.2;white-space:nowrap;pointer-events:none}
+.stat b{font:400 1.5em/1 var(--number);font-variant-numeric:lining-nums;margin-right:.3em}
+
+/* functions of a game */
+.fn .v{font-family:var(--title);font-weight:800;letter-spacing:.02em}.fn:hover .v{color:var(--hi)}
+.fn .n b{font:400 1em/1 var(--number);font-variant-numeric:lining-nums;margin-right:.18em}.fn .n i{font-size:.5em;font-weight:600}
+.free{opacity:.5}.free:hover{opacity:1}.plus{opacity:.8}.plus:hover,.plus:focus-visible{opacity:1;color:var(--hi)}
+
+/* choice */
+.tabs{display:flex;align-items:baseline;gap:calc(var(--u)*34px)}.tab{position:relative;padding-bottom:calc(var(--u)*9px)}.tab:not(.on){opacity:.72}.tab:hover{opacity:1}
+.tab.none:not(.on){opacity:.45}.tab .part{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--hi);display:none}.tab.on .part{display:block}
+.gname{font-family:var(--title);font-weight:800;line-height:1.1;font-size:calc(var(--u)*30px)}
+.tabs .all{margin-left:auto;font-size:max(14px,calc(var(--u)*16px));padding:6px 0 6px 10px}.tabs .all+.all{margin-left:0}.all:hover,#count:hover{color:var(--hi)}
+.rec{display:flex;align-items:center;gap:calc(var(--u)*12px)}.rec img{flex:none;object-fit:contain}.rec span:first-of-type{flex:0 0 30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rec .q2{flex:1}.rec button{margin-left:calc(var(--u)*16px);padding:6px 0 6px 10px}.rec button:hover{color:var(--hi)}
+.scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--ink) 45%,transparent) transparent}
+
+/* what is drawn in the game: above the horizon the panels, solid ground below */
+.desk{left:0;right:0;bottom:0;background:color-mix(in srgb,var(--shade) 88%,#fff);border-top:1px solid color-mix(in srgb,var(--ink) 62%,transparent)}
+.col{font-size:max(14px,calc(var(--u)*16px))}.row{display:flex;align-items:center;justify-content:space-between;width:100%;gap:16px;height:calc(var(--u)*46px)}
+.row>span:first-child{flex:none}
+.pv{pointer-events:none}.pv img{position:absolute}.pole{width:1px;background:var(--hi)}
+.sw{overflow:visible;flex:none}.sw path{stroke:var(--ink);stroke-opacity:.45;stroke-width:1.5}.sw ellipse{fill:var(--shade);stroke:var(--ink);stroke-opacity:.75;stroke-width:1.5}.sw.on path{stroke:var(--hi);stroke-opacity:1}.sw.on ellipse{fill:var(--hi);stroke:var(--hi)}
+.tgr:hover .sw{filter:brightness(1.18)}.tgr:hover>span{color:var(--hi)}
+.sl{display:block;position:relative;height:28px;flex:1 1 0;min-width:40px;margin:0 10px}.sl input{appearance:none;position:absolute;left:-12px;top:0;width:calc(100% + 24px);height:100%;margin:0;opacity:0;cursor:pointer}.sl input::-webkit-slider-thumb{appearance:none;width:24px;height:28px}
+.sl b{position:absolute;left:0;right:0;top:14px;height:1.5px;background:var(--ink);opacity:.45}.sl s{position:absolute;left:0;top:13.5px;height:2.5px;background:var(--hi)}
+.sl u{position:absolute;top:14.5px;width:20px;height:12px;margin:-6px 0 0 -10px;border-radius:50%;background:var(--hi);transition:scale .15s}.sl b,.sl s,.sl u{pointer-events:none}.sl input:hover~u{scale:1.2}.sl input:focus-visible~u{outline:2px solid var(--hi);outline-offset:3px}
+.val{width:3em;text-align:right;flex:none;font-size:.94em;font-weight:700}
+.seg{display:flex;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 45%,transparent)}.seg button{padding:5px calc(var(--u)*11px) 6px;font-size:max(13px,calc(var(--u)*15px))}.seg button.on{background:var(--hi);color:var(--shade)}.seg button:not(.on):hover,.link:hover{color:var(--hi)}
+.link{font-size:max(13px,calc(var(--u)*15px));padding:6px 0}.link:disabled{opacity:.3;pointer-events:none}
+.txt{font:inherit;color:inherit;background:none;border:1px solid color-mix(in srgb,var(--ink) 45%,transparent);padding:4px 8px;width:9em}
+.low{display:flex;flex-direction:column}.cols{position:relative;flex:1;min-height:0}.cols>*{position:absolute;top:0;bottom:0}
+.keys{flex:none;padding-top:calc(var(--u)*6px);display:flex;flex-wrap:wrap;column-gap:calc(var(--u)*30px);align-items:center;justify-content:space-between;border-top:1px solid color-mix(in srgb,var(--ink) 28%,transparent)}
+.hot{display:flex;align-items:center;gap:6px;font-size:max(13px,calc(var(--u)*15px));height:calc(var(--u)*46px)}.hot span{margin-right:6px}.hot kbd{min-width:26px;height:26px;padding:0 6px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--ink) 55%,transparent);font:600 13px/1 var(--text)}
+.hot:hover,.hot.asks{color:var(--hi)}.hot:hover kbd,.hot.asks kbd{border-color:var(--hi)}.hot.taken kbd{border-color:#ff8a70;color:#ff8a70}
+
+/* a question, and what went wrong */
+#over:empty{display:none}#over{position:absolute;inset:44px 0 0;display:grid;place-items:center;background:#0008}
+#over.note{inset:auto 0 0;height:auto;background:none;pointer-events:none;padding:0 0 calc(var(--u)*26px)}
+.ask{background:color-mix(in srgb,var(--shade) 88%,#fff);border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);padding:calc(var(--u)*30px) calc(var(--u)*36px);font-size:max(15px,calc(var(--u)*18px));line-height:1.6;max-width:70%}
+.ask>div{display:flex;gap:calc(var(--u)*28px);justify-content:flex-end;margin-top:calc(var(--u)*22px)}.ask small{font-size:.82em;opacity:.8}
+.ask button{padding:4px 2px}.ask button:hover{color:var(--hi)}.ask .yes{color:var(--hi)}
+.note .ask{padding:10px 18px;font-size:max(14px,calc(var(--u)*15px))}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

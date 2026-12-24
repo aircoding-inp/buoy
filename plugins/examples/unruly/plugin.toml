@@ -1,0 +1,17 @@
+id = "unruly"
+name = "捣乱"
+version = "0.1.0"
+interface = "0.3"
+
+needs = []
+gives = ["items@1"]
+
+[[key]]
+id = "act"
+name = "act"
+default = "F9"
+
+[[setting]]
+id = "act"
+name = "act"
+default = "nothing"

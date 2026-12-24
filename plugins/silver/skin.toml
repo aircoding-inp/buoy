@@ -1,0 +1,70 @@
+# After the game's own windows: dark, corners taken out, a thin pale line inside, titles with serifs.
+[plate]
+fill = "#0f161be0"
+shape = "hollow"
+corner = 8
+frame = "#dfe3e480"
+frame-in = 3
+pad = [18, 11]
+gap = [10, 2]
+
+[text]
+color = "#f0ede4"
+[title]
+font = ["Noto Serif SC", "STZhongsong", "SimSun"]
+size = 17
+weight = 700
+color = "#f6f3ea"
+[note]
+color = "#c4c6bf"
+[number]
+font = ["Constantia", "Georgia", "Noto Serif SC", "STZhongsong", "SimSun"]
+size = 22
+color = "#ffd98c"
+[good]
+color = "#9fe0c0"
+[warn]
+color = "#ffb27a"
+
+[key]
+font = ["Constantia", "Georgia"]
+color = "#f6f3ea"
+fill = "#454b50"
+corner = 4
+
+[line]
+color = "#dfe3e44d"
+
+[photo]
+corner = 3
+
+[arrow]
+color = "#ffd98c"
+disc = "#dfe3e41f"
+
+[pick]
+color = "#ffd98c"
+width = 2.5
+
+[path]
+color = "#ffd98c"
+alone = 13                               # the game shows there what is still to be collected
+[stop]
+fill = "#0f161be6"
+color = "#f6f3ea"
+[next]
+fill = "#0f161be6"
+color = "#ffd98c"
+[way]
+fill = "#0f161be6"
+color = "#8fd3ea"
+
+[window]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
+number = ["Constantia", "Georgia", "Noto Serif SC"]
+text = ["Noto Serif SC", "STZhongsong", "SimSun"]
+color = "#f3f1ea"
+accent = "#f0cd84"
+shade = "#090e13"
+sky = "#4b5760"
+ground = "#28323a"

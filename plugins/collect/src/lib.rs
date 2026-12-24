@@ -1,0 +1,377 @@
+//! Leads from one collectable place to the next. Knows no game: where the player is and what there is comes as facts.
+mod data;
+mod plan;
+mod route;
+
+use buoy::json::{self, Value, json};
+use buoy::overlay::{self, Panel};
+use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer};
+use data::{Data, Spot};
+use route::{Mark, Marked, Photo, Route, Undone, View, What};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+const POSITION: &str = "position@1";
+const PLACES: &str = "places@1";
+const TAKEN: &str = "taken@1";
+const BAR: Area = Area { origin: Corner::Top, x: -0.21, y: 0.02, w: 0.42, h: 0.18 };
+const PHOTO: Area = Area { origin: Corner::Right, x: -0.36, y: -0.12, w: 0.32, h: 0.24 };
+/// Between two redraws while the arrow is still right.
+const TEXT_MS: u64 = 240;
+/// Degrees: below this the arrow stays, from here on it does not wait.
+const ARROW: [f64; 2] = [2.0, 6.0];
+/// Without a position for so long the player is told.
+const LOST_MS: u64 = 1500;
+const DONE_MS: u64 = 6000;
+/// Stops drawn while walking; on the open map all of the district.
+const STOPS: usize = 4;
+const PHOTOS: usize = 3;
+/// Of so many the page can take back one by itself.
+const RECENT: usize = 100;
+
+/// The bar over the game, as it was drawn last.
+#[derive(Default, PartialEq)]
+struct Bar { turn: Option<f64>, metres: String, rest: Vec<String> }
+
+struct Collect {
+    payload: String,
+    data: Rc<Data>,
+    route: Route,
+    marked: Marked,
+    /// Ids, the last one collected at the end; also some that are not on the map.
+    got: Vec<String>,
+    /// When the latest of them were collected, in Unix milliseconds.
+    when: BTreeMap<String, u64>,
+    later: BTreeSet<String>,
+    /// The player said that they are not collected; that holds against the game until it shows them itself.
+    doubt: BTreeSet<String>,
+    /// What the player has switched on or off, of areas and kinds.
+    areas: BTreeMap<String, bool>,
+    kinds: BTreeMap<String, bool>,
+    mode: Photo,
+    hidden: bool,
+    walking: bool,
+    on_map: bool,
+    /// When the position was last known, or began to be waited for.
+    seen: u64,
+    done: Option<u64>,
+    bar: Option<(Bar, u64)>,
+    photo: Option<String>,
+    marks: BTreeMap<usize, Vec<Mark>>,
+    prepared: BTreeSet<String>,
+}
+
+buoy::plugin!(Collect);
+
+fn mode(v: &str) -> Photo { match v { "near" => Photo::Near, "key" => Photo::Key, _ => Photo::Brief } }
+
+fn stored(key: &str) -> Value {
+    store::get(key).map_or(Value::Null, |b| json::from_slice(&b).unwrap_or_else(|e| { log(&format!("store {key}: {e}")); Value::Null }))
+}
+fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string().as_bytes())) { log(&format!("store {key}: {e}")); } }
+fn words(v: &Value) -> impl Iterator<Item = String> { v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)) }
+fn switches(v: Value) -> BTreeMap<String, bool> { v.as_object().into_iter().flatten().filter_map(|(k, on)| Some((k.clone(), on.as_bool()?))).collect() }
+
+impl buoy::Plugin for Collect {
+    fn start(now: u64, s: Settings) -> Collect {
+        let data = Rc::new(Data::default());
+        let mut c = Collect {
+            payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), doubt: words(&stored("doubt")).collect(),
+            areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
+            marks: BTreeMap::new(), prepared: BTreeSet::new(),
+        };
+        c.load();
+        c.shown(now);
+        c
+    }
+
+    fn handle(&mut self, now: u64, events: Vec<Event>) {
+        let mut at_once = false;
+        for e in events {
+            at_once |= e.kind != "fact" || e.value == "gone";
+            match e.parts() {
+                ("fact", PLACES, _) => self.load(),
+                ("fact", TAKEN, "new") => self.shown(now),
+                ("file", name, "here") => {
+                    if self.data.places.is_empty() { self.load(); }
+                    if self.photo.as_deref() == Some(name) { self.route.photo_came(now); }
+                }
+                ("screen", id, v) => {
+                    if id.ends_with(":map") { self.on_map = v == "open"; }
+                    if id.ends_with(":walking") { self.walking = v == "open"; self.seen = now; }
+                }
+                ("setting", "photo", v) => self.mode = mode(v),
+                ("page", what @ ("area" | "kind"), v) => self.choose(what, v),
+                ("page", "import", v) => self.take_over(v),
+                ("page", "back", v) => self.back(v),
+                ("key", "guide", _) => self.hidden = !self.hidden,
+                ("key", key, _) if !self.hidden => self.key(now, key),
+                _ => {}
+            }
+        }
+        self.go(now, at_once);
+    }
+}
+
+impl Collect {
+    /// The progress that another program has written: what is new in it is added.
+    fn take_over(&mut self, text: &str) {
+        match json::from_str::<Value>(text) {
+            Ok(v) if v["collectedIds"].is_array() => {
+                let had: BTreeSet<String> = self.got.iter().cloned().collect();
+                self.got.extend(words(&v["collectedIds"]).filter(|i| !had.contains(i)));
+                self.later.extend(words(&v["laterIds"]).filter(|i| !self.got.contains(i)));
+                self.keep();
+                self.marked();
+            }
+            Ok(_) => log("import: no `collectedIds`"),
+            Err(e) => log(&format!("import: {e}")),
+        }
+    }
+    /// One that the player has not collected after all.
+    fn back(&mut self, value: &str) {
+        let v: Value = json::from_str(value).unwrap_or_default();
+        let Some(id) = v["id"].as_str() else { return log(&format!("page back: {value}")) };
+        self.got.retain(|g| g != id);
+        self.doubt.insert(id.to_string());
+        self.keep();
+        self.marked();
+    }
+    /// What the game itself shows as collected is marked. It only ever adds: a mark is taken away by the player alone.
+    fn shown(&mut self, now: u64) {
+        let Some(v) = facts::read(TAKEN).and_then(|f| json::from_str::<Value>(&f.payload).ok()) else { return };
+        let left: BTreeSet<String> = words(&v["left"]).collect();
+        let had: BTreeSet<&String> = self.got.iter().collect();
+        let known: BTreeSet<&str> = self.data.places.iter().map(|p| p.id.as_str()).collect();
+        let taken: Vec<String> = words(&v["taken"]).filter(|i| known.contains(i.as_str()) && !had.contains(i) && !self.doubt.contains(i)).collect();
+        let doubts = self.doubt.len();
+        self.doubt.retain(|d| !left.contains(d));
+        if taken.is_empty() && self.doubt.len() == doubts { return }
+        for id in taken { self.later.remove(&id); self.when.insert(id.clone(), now); self.got.push(id); }
+        self.keep();
+        self.marked();
+    }
+
+    fn load(&mut self) {
+        let Some(fact) = facts::read(PLACES) else { return self.know(String::new(), Data::default()) };
+        if fact.payload == self.payload && !self.data.places.is_empty() { return; }
+        let read = || -> Result<Data, String> {
+            let v: Value = json::from_str(&fact.payload).map_err(|e| e.to_string())?;
+            let file = v["file"].as_str().ok_or("no `file`")?;
+            let b = store::file(file).map_err(|e| format!("{file}: {e}"))?;
+            Data::read(&json::from_slice(&b).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))
+        };
+        match read() { Ok(d) => self.know(fact.payload.clone(), d), Err(e) => { log(&e); self.know(String::new(), Data::default()) } }
+    }
+    fn know(&mut self, payload: String, d: Data) {
+        self.mark(vec![]);
+        (self.payload, self.data) = (payload, Rc::new(d));
+        self.route = Route::new(self.data.clone());
+        self.marked();
+    }
+
+    fn on(&self, kind: usize) -> bool { let k = &self.data.kinds[kind]; *self.kinds.get(&k.id).unwrap_or(&!k.again) }
+    /// What the ids say, for each place; and the pages, which count them.
+    fn marked(&mut self) {
+        let d = self.data.clone();
+        let got: BTreeSet<&str> = self.got.iter().map(String::as_str).collect();
+        self.marked.got = d.places.iter().map(|p| got.contains(p.id.as_str())).collect();
+        self.marked.off = d.places.iter().map(|p| !self.on(p.kind) || self.areas.get(&d.areas[p.area].id) == Some(&false)).collect();
+        self.marked.later = d.places.iter().map(|p| self.later.contains(&p.id)).collect();
+        // Nothing else is left: now those that were put off.
+        let left: Vec<usize> = (0..d.places.len()).filter(|&i| self.marked.left(i)).collect();
+        if !left.is_empty() && left.iter().all(|&i| self.marked.later[i]) {
+            for i in left { self.later.remove(&d.places[i].id); self.marked.later[i] = false; }
+            self.keep();
+        }
+        self.pages();
+    }
+    fn keep(&mut self) {
+        let last = &self.got[self.got.len().saturating_sub(RECENT)..];
+        self.when.retain(|id, _| last.contains(id));
+        save("got", json!(self.got)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt));
+    }
+
+    fn choose(&mut self, what: &str, value: &str) {
+        let v: Value = json::from_str(value).unwrap_or_default();
+        let (Some(id), Some(on)) = (v["id"].as_str(), v["on"].as_bool()) else { return log(&format!("page {what}: {value}")) };
+        let (key, all) = if what == "area" { ("areas", &mut self.areas) } else { ("kinds", &mut self.kinds) };
+        all.insert(id.to_string(), on);
+        save(key, json!(all));
+        self.marked();
+    }
+
+    fn key(&mut self, now: u64, key: &str) {
+        let d = self.data.clone();
+        let id = |i: usize| d.places[i].id.clone();
+        match key {
+            "collect" => for i in self.route.collect(now, &self.marked) { self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
+            "later" => if let Some(i) = self.route.put_off() { self.later.insert(id(i)); },
+            "undo" => match self.route.undo(now) {
+                Some(Undone::Collected { places, later }) => { self.got.retain(|g| !places.iter().any(|&i| d.places[i].id == *g)); self.doubt.extend(places.into_iter().map(id)); self.later.extend(later.into_iter().map(id)); }
+                Some(Undone::PutOff(i)) => { self.later.remove(&id(i)); }
+                None => return,
+            },
+            "photo" => return self.route.turn_photo(now, self.mode),
+            _ => return,
+        }
+        self.keep();
+        self.marked();
+    }
+
+    fn pages(&self) {
+        let (d, m) = (&self.data, &self.marked);
+        // What grows again is never complete, so it does not count.
+        let counts = |i: &usize| !d.kinds[d.places[*i].kind].again;
+        let count = |fits: &dyn Fn(usize) -> bool| (0..d.places.len()).filter(counts).filter(|&i| fits(i)).count();
+        let areas: Vec<Value> = d.areas.iter().enumerate().map(|(a, z)| json!({
+            "id": z.id, "name": z.name, "in": z.within, "on": self.areas.get(&z.id) != Some(&false),
+            "got": count(&|i| d.places[i].area == a && m.got[i]), "all": count(&|i| d.places[i].area == a),
+        })).collect();
+        let mut groups: Vec<(&str, Vec<Value>)> = vec![];
+        for (k, kind) in d.kinds.iter().enumerate() {
+            let left = (0..d.places.len()).filter(|&i| d.places[i].kind == k && !m.got[i] && self.areas.get(&d.areas[d.places[i].area].id) != Some(&false)).count();
+            let v = json!({ "id": kind.id, "name": kind.name, "image": kind.image, "left": left, "on": self.on(k) });
+            match groups.iter_mut().find(|g| g.0 == kind.group) { Some(g) => g.1.push(v), None => groups.push((&kind.group, vec![v])) }
+        }
+        let groups: Vec<Value> = groups.into_iter().map(|(name, kinds)| json!({ "name": name, "kinds": kinds })).collect();
+        let of: BTreeMap<&str, usize> = d.places.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
+        let recent: Vec<Value> = self.got.iter().rev().filter_map(|g| Some((g, *of.get(g.as_str())?))).take(RECENT).map(|(id, i)| {
+            let p = &d.places[i];
+            json!({ "id": id, "name": p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
+        }).collect();
+        let choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
+        let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).count(), "note": "未收集" });
+        for (form, v) in [("choice@1", choice), ("home@1", home)] { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
+    }
+
+    fn pose(&self) -> Option<(Spot, f64)> {
+        let v: Value = json::from_str(&facts::read(POSITION)?.payload).map_err(|e| log(&format!("{POSITION}: {e}"))).ok()?;
+        let or = words(&v["or"]).filter_map(|c| self.data.chart(&c)).fold(0, |or, c| or | 1 << c);
+        Some((Spot { x: v["x"].as_f64()?, y: v["y"].as_f64()?, z: None, chart: self.data.chart(v["chart"].as_str()?)?, or }, v["turn"].as_f64()?))
+    }
+
+    fn go(&mut self, now: u64, at_once: bool) {
+        let pose = self.pose();
+        if pose.is_some() { self.seen = now; }
+        self.route.tick(now, pose, &self.marked);
+        let mut again = self.route.next_change(now);
+        let mut wake = |at: u64| again = Some(again.map_or(at, |a| a.min(at)));
+
+        // Without a position there is nothing to lead to; a moment without one is no matter.
+        let lost = pose.is_none() && now >= self.seen + LOST_MS;
+        if pose.is_none() && !lost && self.walking { wake(self.seen + LOST_MS); }
+        let view = if self.hidden { None } else { self.route.view(now, self.mode, &self.marked) };
+        let bar = if self.hidden || self.on_map || !self.walking || self.data.places.is_empty() { None } else {
+            match &view {
+                Some(v) => { self.done = None; Some(self.lead(v, lost)) }
+                None if self.route.here.is_none() => lost.then(|| Bar { rest: vec!["正在定位".into()], ..Bar::default() }),
+                None => {
+                    let until = *self.done.get_or_insert(now) + DONE_MS;
+                    if now < until { wake(until); }
+                    (now < until).then(|| Bar { rest: vec![self.nothing()], ..Bar::default() })
+                }
+            }
+        };
+        if let Some(at) = self.show(bar, view.as_ref(), now, at_once) { wake(at); }
+
+        let photo = view.as_ref().and_then(|v| v.photo.clone()).filter(|_| self.walking && !self.on_map);
+        if photo != self.photo {
+            match &photo {
+                Some(f) => { let p = Panel::new("photo", PHOTO, true); p.image(f, "photo"); p.show(); }
+                None => overlay::hide("photo"),
+            }
+            self.photo = photo;
+        }
+        let new: Vec<String> = self.route.photos(PHOTOS).into_iter().filter(|p| self.prepared.insert(p.clone())).collect();
+        if !new.is_empty() { store::prepare(&new); }
+
+        let marks = if self.hidden { vec![] } else { self.route.marks(if self.on_map { usize::MAX } else { STOPS }) };
+        self.mark(marks);
+        match again { Some(at) => timer::after("draw", (at.saturating_sub(now) as u32).max(1)), None => timer::cancel("draw") }
+    }
+
+    fn nothing(&self) -> String {
+        let m = &self.marked;
+        let some = |f: &dyn Fn(usize) -> bool| (0..m.got.len()).any(f);
+        if some(&|i| m.left(i)) || !some(&|i| !m.off[i]) { "没有选要收集的".into() } else { "选中的都收集完了".into() }
+    }
+
+    fn lead(&self, v: &View, lost: bool) -> Bar {
+        let d = &self.data;
+        let p = &d.places[v.target];
+        let c = &d.charts[p.at.chart];
+        let here = self.route.here.unwrap_or_default();
+        let mut line = vec![];
+        match (&v.notice, v.gate) {
+            (Some(n), _) => line.push(n.clone()),
+            _ if lost => line.push("正在定位".into()),
+            (_, Some(_)) => match d.charts[here.chart].area {
+                Some(a) => line.push(format!("先离开{}", d.areas[a].name)),
+                None => line.push(format!("先到入口 · {} {}", c.area.map_or("", |a| &d.areas[a].name), c.floor)),
+            },
+            _ if v.floors != 0 => line.push(format!("往{}，到 {}", if v.floors > 0 { "下" } else { "上" }, c.floor)),
+            _ => {
+                if d.area_at(&here) != Some(p.area) { line.push(d.areas[p.area].name.clone()); }
+                line.extend([&c.floor, &p.words].into_iter().filter(|t| !t.is_empty()).cloned());
+                if let Some(h) = v.climb { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
+            }
+        }
+        let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.clone(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
+        if v.arrived { rest.push("here".into()); } else { rest.push(String::new()); }
+        rest.extend(v.tips.iter().cloned());
+        Bar { turn: (!lost).then_some(v.turn), metres: if v.arrived || lost { String::new() } else { format!("{:.0} 米", v.metres) }, rest }
+    }
+
+    /// Draws the bar if it differs enough; else tells when to look again.
+    fn show(&mut self, bar: Option<Bar>, view: Option<&View>, now: u64, at_once: bool) -> Option<u64> {
+        let Some(new) = bar else { if self.bar.take().is_some() { overlay::hide("guide"); } return None };
+        if let Some((old, at)) = &self.bar && old.rest == new.rest && old.turn.is_some() == new.turn.is_some() {
+            let off = old.turn.zip(new.turn).map_or(0.0, |(a, b)| ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs());
+            if off < ARROW[0] && old.metres == new.metres { return None; }
+            if !at_once && off < ARROW[1] && now < at + TEXT_MS { return Some(at + TEXT_MS); }
+        }
+        let p = Panel::new("guide", BAR, true);
+        match view {
+            None => p.text(&new.rest[0], "title"),
+            Some(_) if new.rest.len() == 1 => p.text(&new.rest[0], "title"),
+            Some(v) => {
+                let [image, name, code, line, left, _, tips @ ..] = &new.rest[..] else { return None };
+                p.row("apart");
+                p.row("plain");
+                if let Some(t) = new.turn { p.arrow(t.round() as f32, "arrow"); }
+                p.column("plain");
+                p.row("plain");
+                p.image(image, "icon");
+                p.text(name, "title");
+                if !code.is_empty() { p.text(code, "number"); }
+                p.end();
+                p.text(&[line.as_str(), left].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · "), "note");
+                p.end();
+                p.end();
+                if v.arrived { p.key("collect"); } else if !new.metres.is_empty() { p.text(&new.metres, "number"); }
+                p.end();
+                for t in tips { p.text(t, "text"); }
+            }
+        }
+        p.show();
+        self.bar = Some((new, now));
+        None
+    }
+
+    /// Sends the charts that differ from what was sent before; an empty list takes marks away.
+    fn mark(&mut self, all: Vec<Vec<Mark>>) {
+        let d = &self.data;
+        for c in 0..d.charts.len().max(self.marks.keys().next_back().map_or(0, |c| c + 1)) {
+            let new = all.get(c).cloned().unwrap_or_default();
+            if *self.marks.get(&c).unwrap_or(&vec![]) == new { continue; }
+            let Some(chart) = d.charts.get(c) else { continue };
+            let items: Vec<overlay::Mark> = new.iter().map(|m| {
+                let (image, look) = match m.what { What::Next(i) => (d.kinds[d.places[i].kind].image.clone(), "next"), What::Stop(i) => (d.kinds[d.places[i].kind].image.clone(), "stop"), What::Way => (String::new(), "way") };
+                overlay::Mark { at: Point { x: m.x, y: m.y }, image, look: look.into() }
+            }).collect();
+            overlay::marks(&format!("route-{}", chart.id), &chart.id, true, &items);
+            if new.is_empty() { self.marks.remove(&c); } else { self.marks.insert(c, new); }
+        }
+    }
+}

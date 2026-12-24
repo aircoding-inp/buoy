@@ -1,0 +1,10 @@
+[package]
+name = "buoy"
+version = "0.3.0"
+edition = "2024"
+publish = false
+description = "What a plugin is written with: the interface as Rust, and a frame for the two functions"
+
+[dependencies]
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc"] }
+serde_json = { workspace = true }

@@ -1,0 +1,173 @@
+//! The plugin for 《白银之城》 on a recording of the real game and against a reference made another way. Both, and the sheets, stay
+//! on the owner's PC; without them there is nothing to test here.
+mod bench;
+use bench::*;
+use buoy::contract::Point;
+use buoy::host::{Host, Source};
+use buoy::hub::Options;
+use buoy::picture::Rect;
+use buoy::recording::Recording;
+use buoy::words::For;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Top left in metres and metres for a sheet pixel, as measured in the game; and the name of the same map in the reference.
+const CHARTS: [(&str, f64, f64, f64, &str); 8] = [
+    ("surface", 0.0, 0.0, 0.390_625, "city"), ("church-north-b1", 1757.47, 61.35, 0.2, "floor_11801"), ("church-south-b1", 1513.07, 843.35, 0.2, "floor_11701"), ("meadow-b1", 818.68, 192.45, 0.2, "floor_11901"),
+    ("tower-b1", 759.07, 765.65, 0.2, "floor_11601"), ("tower-b2", 759.07, 765.65, 0.2, "floor_11602"), ("tower-b3", 759.07, 765.65, 0.2, "floor_11603"), ("tower-b4", 759.07, 765.65, 0.2, "floor_11604"),
+];
+
+/// The recording's folder and the plugin's, built.
+fn there() -> Option<(PathBuf, PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let (game, plugin) = (root.join("local/framecheck/20261223-233316"), root.join("plugins/silver"));
+    if !game.join("reference.csv").exists() || !plugin.join("sheets/city.webp").exists() { println!("no recording or no sheets on this PC"); return None; }
+    buoy::make::build(&plugin).unwrap();
+    Some((game, plugin))
+}
+fn host(source: impl Source + 'static, plugin: &Path, state: &Folder) -> Host {
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), chosen: BTreeMap::new(), game: None };
+    let mut h = Host::new(options, Box::new(source), Box::new(Web::default()), Some(BEGIN)).unwrap();
+    h.add(plugin).unwrap();
+    h
+}
+fn part(v: &mut [f64], q: f64) -> f64 { v.sort_by(f64::total_cmp); v[((v.len() - 1) as f64 * q) as usize] }
+
+/// Every position told, against the picture it was read from.
+#[test]
+fn positions() {
+    let Some((game, plugin)) = there() else { return };
+    let table = |f: &str| -> (Vec<String>, Vec<Vec<String>>) {
+        let t = std::fs::read_to_string(game.join(f)).unwrap();
+        let mut l = t.lines().map(|l| l.split(',').map(String::from).collect::<Vec<_>>());
+        (l.next().unwrap(), l.collect())
+    };
+    let ((_, index), (names, reference)) = (table("recording/index.csv"), table("reference.csv"));
+    let col = |n: &str| names.iter().position(|c| c == n).unwrap();
+    let begin: f64 = index[0][0].parse().unwrap();
+    // The pictures of the whole screen between them are not in the reference.
+    let pictures: Vec<(f64, Option<&Vec<String>>)> = index.iter().map(|l| ((l[0].parse::<f64>().unwrap() - begin) / 1000.0, reference.iter().find(|r| r[0] == l[1]))).collect();
+    const PARTS: u64 = 8;
+    let long = Recording::open(&game.join("recording")).unwrap().length_ms().div_ceil(PARTS);
+    // Second and what was told: a place, or that there is none.
+    let told: Vec<(f64, f64, Option<serde_json::Value>)> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..PARTS).map(|i| { let (game, plugin) = (&game, &plugin); s.spawn(move || {
+            let state = Folder::new("silver");
+            let mut h = host(Recording::open(&game.join("recording")).unwrap().from(i * long), plugin, &state);
+            let trace: Arc<Mutex<Vec<String>>> = Default::default();
+            let t = trace.clone();
+            h.hub().trace = Some(Box::new(move |l| t.lock().unwrap().push(l)));
+            h.step(long);
+            assert!(h.hub().reports.is_empty(), "{}", h.summary());
+            let (mut look, mut told) = (0.0, vec![]);
+            for l in trace.lock().unwrap().iter() {
+                let at = l[..10].trim().parse::<f64>().unwrap() - (BEGIN / 1000 % 100_000) as f64 + (i * long) as f64 / 1000.0;
+                if l.contains(" capture.look ") { look = at; }
+                if let Some((_, p)) = l.split_once(" facts.publish position@1 ") { told.push((at, look, serde_json::from_str(p).ok())); }
+            }
+            told.push((((i + 1) * long) as f64 / 1000.0, 0.0, None));
+            told
+        }) }).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    let shown = |r: &Vec<String>| r[col("own_state")] == "shown";
+    let (mut off, mut turns) = ([vec![], vec![]], vec![]);
+    for (_, look, p) in &told {
+        let Some(p) = p else { continue };
+        // Of two pictures at nearly the same moment nobody can say which one it was.
+        if pictures.iter().any(|q| (q.0 - look).abs() < 0.0101) { continue; }
+        let Some(r) = pictures[pictures.partition_point(|q| q.0 <= *look) - 1].1 else { continue };
+        let c = CHARTS.iter().find(|c| p["chart"] == c.0).unwrap();
+        assert!(shown(r) && c.4 == r[col("own_map")], "{} at {look}: {p}", r[0]);
+        let n = |k: &str| r[col(k)].parse::<f64>().unwrap();
+        // The reference tells the middle of the disc, the player stands a pixel beside it.
+        let per = if c.3 == 0.2 { 0.10708 } else { 0.40105 };
+        let (x, y) = ((p["x"].as_f64().unwrap() + per - c.1) / c.3 - 0.5, (p["y"].as_f64().unwrap() - 0.25 * per - c.2) / c.3 - 0.5);
+        let by = (x - n("own_x")).hypot(y - n("own_y"));
+        off[(c.3 == 0.2) as usize].push(by);
+        if let Ok(h) = r[col("heading")].parse::<f64>() { turns.push(((p["turn"].as_f64().unwrap() - h + 540.0).rem_euclid(360.0) - 180.0).abs()); }
+    }
+    let [city, sewer] = &mut off;
+    let seen: Vec<f64> = pictures.iter().filter(|q| q.1.is_some_and(shown)).map(|q| q.0).collect();
+    let known = seen.iter().filter(|t| told.iter().rev().find(|p| p.0 <= **t + 0.35).is_some_and(|p| p.2.is_some())).count();
+    println!("{} places in the city, off by {:.2} map pixels at half, {:.2} at most; {} in the sewer, {:.2} and {:.2}", city.len(), part(city, 0.5), part(city, 1.0), sewer.len(), part(sewer, 0.5), part(sewer, 1.0));
+    println!("turned otherwise than the old program says: {:.1}° at half, {:.1}° at 95 of 100; {known} of {} moments with a minimap have a place", part(&mut turns, 0.5), part(&mut turns, 0.95), seen.len());
+    assert!(city.len() > 300 && part(city, 1.0) < 0.5 && sewer.len() > 10 && part(sewer, 1.0) < 0.6);
+    assert!(part(&mut turns, 0.5) < 3.0 && known * 100 >= seen.len() * 96);
+}
+
+/// The open map, standing still, then moved by hand.
+#[test]
+fn the_open_map() {
+    let Some((game, plugin)) = there() else { return };
+    let size = (2560, 1440);
+    let mut r = Recording::open(&game.join("recording")).unwrap();
+    r.game(BEGIN);
+    let px = r.take(BEGIN + 100, &[Rect { x: 0, y: 0, w: size.0, h: size.1 }]).unwrap().remove(0).px;
+    let moved = Arc::new(Mutex::new((0i32, 0i32)));
+    let m = moved.clone();
+    // Only the map moves, not the game's panels at the edges.
+    let screen = Screen::new(size, Box::new(move |x, y| {
+        let (dx, dy) = *m.lock().unwrap();
+        let inside = (128..2368).contains(&x) && (144..1296).contains(&y);
+        let (x, y) = if inside { ((x as i32 + dx).rem_euclid(size.0 as i32), (y as i32 + dy).rem_euclid(size.1 as i32)) } else { (x as i32, y as i32) };
+        let p = &px[(y as usize * size.0 as usize + x as usize) * 4..][..3];
+        [p[2], p[1], p[0]]
+    }));
+    let state = Folder::new("silver-map");
+    let mut h = host(screen, &plugin, &state);
+    let view = |h: &Host| h.hub().scene().views.first().map(|v| {
+        let (on, w) = (v.2.on, size.0 as f64 / size.1 as f64);
+        // The chart's point in the middle of the screen.
+        let to = |half: f64, start: f32, long: f32| (half - (start + long / 2.0) as f64) * v.2.scale;
+        (v.2.chart.clone(), Point { x: v.2.origin.x + to(w / 2.0, on.x, on.w), y: v.2.origin.y + to(0.5, on.y, on.h) }, v.2.scale)
+    });
+    h.step(1200);
+    let (chart, at, scale) = view(&h).expect("the map is found");
+    assert_eq!(chart, "surface");
+    // The player's sign on it, against where the minimap put him a second later.
+    let there = |x: f64, y: f64| (at.x + (x - 1280.0) / 1440.0 * scale, at.y + (y - 720.0) / 1440.0 * scale);
+    let (x, y) = there(1330.0, 564.0);
+    println!("a screen pixel is {:.4} m; he is at {x:.1}, {y:.1}", scale / 1440.0);
+    assert!((x - 1808.4).hypot(y - 290.9) < 2.0, "{x} {y}");
+    *moved.lock().unwrap() = (60, -45);
+    h.step(200);
+    assert!(view(&h).is_none(), "drawings would stand in the wrong place");
+    h.step(800);
+    let (_, new, _) = view(&h).expect("the map is found again");
+    let by = ((new.x - at.x) / scale * 1440.0, (new.y - at.y) / scale * 1440.0);
+    assert!((by.0 - 60.0).hypot(by.1 + 45.0) < 0.5, "{by:?}");
+    println!("{}", h.summary());
+}
+
+/// What the game's own signs on the minimap say, over the whole recording. Which ones are there was looked up by eye.
+#[test]
+fn what_is_still_to_be_collected() {
+    let Some((game, plugin)) = there() else { return };
+    let run = |shown: Option<&str>| {
+        let state = Folder::new("silver-signs");
+        let r = Recording::open(&game.join("recording")).unwrap();
+        let long = r.length_ms();
+        let mut h = host(r, &plugin, &state);
+        if let Some(s) = shown { h.hub().slots.get_mut("silver").unwrap().store.set("shown", Some(s.as_bytes())).unwrap(); }
+        h.step(long);
+        assert!(h.hub().reports.is_empty(), "{}", h.summary());
+        let hub = h.hub();
+        let v: serde_json::Value = serde_json::from_str(&hub.facts["taken@1"].payload).unwrap();
+        let of = |k: &str| { let mut all: Vec<String> = v[k].as_array().unwrap().iter().map(|i| i.as_str().unwrap().into()).collect(); all.sort(); all };
+        println!("{v}\n{}", hub.slots["silver"].store.get("shown").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
+        (of("left"), of("taken"))
+    };
+    let known = |kinds: &[&str]| serde_json::Value::Object(kinds.iter().map(|k| (k.to_string(), serde_json::json!({ "ids": ["X", "Y"], "near": 40 }))).collect()).to_string();
+    // Of no kind were two seen, so nothing is said to be taken.
+    let (first, second) = std::thread::scope(|s| {
+        let a = s.spawn(|| run(None));
+        let b = s.spawn(|| run(Some(&known(&["chest_white", "Chest_Medium", "explore_calibrate", "explore_grid", "explore_scene", "explore_LostPackage"]))));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let left = ["CL0403", "FC0408", "LP0406", "SS0401", "XPG0403"];
+    assert_eq!((first.0, first.1.len()), (left.map(String::from).to_vec(), 0));
+    // Both were marked by the player long before. FC0406 has no sign either, but its puzzle is not solved.
+    assert_eq!(second, (left.map(String::from).to_vec(), vec!["BC0408".to_string(), "CL0402".into()]));
+}

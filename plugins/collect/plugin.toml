@@ -1,0 +1,40 @@
+id = "collect"
+name = "收集"
+version = "0.1.0"
+interface = "0.3"
+
+needs = ["position@1", "places@1"]
+uses = ["taken@1"]
+gives = []
+awake-on = ["*:walking", "*:map"]
+
+[[key]]
+id = "collect"
+name = "标为已收集"
+default = "Alt+C"
+
+[[key]]
+id = "later"
+name = "稍后再去"
+default = "Alt+X"
+
+[[key]]
+id = "undo"
+name = "撤回"
+default = "Alt+B"
+
+[[key]]
+id = "photo"
+name = "看照片"
+default = "Alt+V"
+
+[[key]]
+id = "guide"
+name = "显示指引"
+default = "Alt+G"
+
+[[setting]]
+id = "photo"
+name = "照片"
+default = "brief"
+choices = [["brief", "走近时几秒"], ["near", "走近时一直"], ["key", "按键才出"]]

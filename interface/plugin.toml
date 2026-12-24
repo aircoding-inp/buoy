@@ -1,0 +1,47 @@
+# What the host has to know before it starts the plugin.
+id = "collect"                       # a to z, 0 to 9, - and _, at most 40
+name = "收集"
+version = "0.1.0"
+interface = "0.3"                    # the lowest version with all it uses, such as "0.3.1"
+
+needs = ["position@1", "places@1"]   # these can be read; started once each has a publisher (its fact may come later) or was kept
+uses = ["taken@1"]                   # these too can be read, but the plugin does not wait for them
+gives = []                           # only these can be published
+awake-on = ["*:walking", "*:map"]    # `game:screen`; without this line: whenever the game is in front
+                                     # `needs` and `awake-on` also decide in which games there is a use for the plugin
+
+[[key]]
+id = "collect"
+name = "标为已收集"
+default = "Alt+C"                    # Ctrl, Alt, Shift and one of A to Z, 0 to 9, F1 to F24, Num0 to Num9, Home, Left …
+                                     # while the plugin is awake the game does not get it; Alt+Shift+C is another key
+
+[[setting]]
+id = "hint"
+name = "走法提示"
+default = true                       # or a number or a text; the plugin gets it as text: "true"
+# choices = [["short", "短"], ["long", "长"]]   # only these; the plugin gets the first of each pair, as `default` names it, the player reads the second
+
+# The parts below are switched off here. Any plugin may have the first two.
+#
+# [[screen]]                         # open while all its looks match; checked a few times a second, all screens from one picture
+# game = "silver"                    # left out in the game's own plugin
+# id = "bag"                         # called `silver:bag`; it can be described several times, also by several plugins: one match is enough
+# looks = [{ at = ["top-right", -0.09, 0.04, 0.06, 0.06], file = "looks/bag.png", score = 0.8 }]
+#                                    # score: 0.3 to 1; `buoy-dev run` lists what the screen reached while open and while closed
+#                                    # `file` shows exactly what is at `at`, in any size; it lies in the plugin's folder
+#                                    # compared are 24 x 24 grey cells, brightness and contrast aside. Take small pieces of the game's
+#                                    # interface that are on every page of that screen, nowhere else, and let nothing shine through
+#
+# [[data]]                           # fetched by the host once the player agrees; stays on this PC
+# id = "map"
+# from = "https://…"
+# list = "files.txt"                 # in the plugin's folder or below `from`, and fetched first; a line for each file:
+#                                    # its name, a tab, its address below `from`. The plugin can have these and no others.
+#
+# Only a game's plugin has this one.
+#
+# [game]
+# id = "silver"
+# window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }   # the whole title; spaces and case do not count
+# skin = "skin.toml"                 # how all drawings look in this game: the lines that differ from interface/skin.toml

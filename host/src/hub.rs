@@ -1,0 +1,994 @@
+//! One game and its plugins: who hears what and when, and what each of them has asked for.
+//! Nothing here waits, reads the screen or calls a plugin; host.rs does.
+
+use crate::contract::{Area, Event};
+use crate::atlas::Place;
+use crate::draw::skin::Skin;
+use crate::files::{self, Far, Files, Found, Where};
+use crate::keys;
+use crate::manifest::{self, Manifest};
+use crate::overlay::{Marks, Own, Panel, Pictures, Piece, Scene, View};
+use crate::picture::{self, Image, Rect, Shot};
+use crate::store::{Page, Store};
+use crate::words::{self, For};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc::Sender};
+use std::time::Instant;
+
+pub struct Options {
+    pub who: For,
+    /// The folder for all that is kept for this game.
+    pub state: PathBuf,
+    /// The one clock of all captures. Looks fall on its ticks, so those of several plugins share a picture.
+    /// Which rate the game bears best is measured, see docs/plan.md.
+    pub every_ms: u32,
+    /// Plugins whose data sources the player agreed to.
+    pub agreed: BTreeSet<String>,
+    /// Which plugin is to give a fact that several offer.
+    pub chosen: BTreeMap<String, String>,
+    /// The game that is played. Screens of others are not looked for. None: all are.
+    pub game: Option<String>,
+}
+
+/// The game's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Game { Front, Covered, Gone }
+
+impl Game { fn word(self) -> &'static str { match self { Game::Front => "front", Game::Covered => "covered", Game::Gone => "gone" } } }
+
+/// One loaded plugin. When it is loaded again `life` differs, so late calls of the old one are recognised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Me { pub id: Arc<str>, pub life: u64 }
+
+pub enum Order {
+    Start { now: u64, settings: Vec<(String, String)> },
+    /// `seen`: the pictures the `changed` events were judged on.
+    Handle { now: u64, events: Vec<Event>, seen: Vec<Shot> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// For facts that nobody gives.
+    Waits,
+    /// Starts when its turn comes: one after the other in a replay, and after the first look at the game.
+    Ready,
+    Starts,
+    Runs,
+    Stopped(String),
+}
+
+pub struct Slot {
+    pub me: Me,
+    pub manifest: Arc<Manifest>,
+    pub stage: Stage,
+    /// None: a plugin without a program, played by a test.
+    orders: Option<Sender<Order>>,
+    /// Since when it has been working on an order.
+    pub busy: Option<Instant>,
+    pub awake: bool,
+    queue: Vec<Item>,
+    told: Told,
+    heard: Heard,
+    settings: BTreeMap<String, String>,
+    /// Keys that the player has changed, by id.
+    keys: BTreeMap<String, String>,
+    pub store: Store,
+    files: Files,
+    /// Of a game's plugin: how all drawings look.
+    skin: Option<Arc<Skin>>,
+    watches: BTreeMap<String, Watch>,
+    timers: BTreeMap<String, Timer>,
+    /// The newest last.
+    answers: VecDeque<(String, Result<Vec<Place>, String>)>,
+    pub panels: BTreeMap<String, Arc<Panel>>,
+    pub views: BTreeMap<String, View>,
+    pub marks: BTreeMap<String, Arc<Marks>>,
+    pub pages: BTreeMap<String, String>,
+    pub stats: Stats,
+    /// Since when, and how much of its own time it has used since then.
+    lately: (u64, f64),
+}
+
+/// `work`: what the host did for it that takes long; how often, and how many milliseconds in all and at most.
+#[derive(Clone, Default, Debug)]
+pub struct Stats { pub handled: u64, pub start_ms: f64, pub longest_ms: f64, pub all_ms: f64, pub memory: usize, pub calls: BTreeMap<&'static str, u64>, pub work: BTreeMap<&'static str, (u64, f64, f64)> }
+
+/// What the plugin has been told, up to the end of its queue.
+#[derive(Default)]
+struct Told { game: Option<Game>, size: Option<(u32, u32)>, open: BTreeSet<String>, facts: BTreeMap<String, u64> }
+/// What it has heard, up to the last events handed over: later ones it cannot know of when it asks for something.
+#[derive(Default)]
+struct Heard { wakes: u64, open: BTreeSet<String>, closings: BTreeMap<String, u64> }
+/// The moment of a question, as the plugin saw it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked { wakes: u64, open: Vec<(String, u64)> }
+
+enum Item { Woke, News(News) }
+struct News { kind: &'static str, id: String, value: String, seen: Option<Shot>, asked: Option<Asked> }
+
+struct Watch { serial: u64, area: Area, every_ms: u32, min: f32, still_ms: u32, next: u64, reported: Option<Arc<[u8]>>, last: Option<Arc<[u8]>>, rests_since: u64 }
+#[derive(Clone, Copy)]
+enum Timer { At(u64), Left(u64) }
+
+pub struct Fact { pub payload: String, pub at: u64, pub by: String, pub keep: bool, serial: u64 }
+
+/// One description of a screen; several can be of the same one.
+struct ScreenDef { serial: u64, name: String, by: String, looks: Vec<Look>, seen: Seen }
+/// How well a screen's description fits, for its author: between `low` and `high` there must be room.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    /// How often it opened.
+    pub times: u32,
+    /// The lowest score of its worst look while it was open.
+    pub low: f32,
+    /// The highest while it was not.
+    pub high: f32,
+    open: bool,
+}
+/// `low`: its lowest score while the screen was open.
+struct Look { area: Area, cells: Vec<u8>, score: f32, file: String, low: f32 }
+const CELLS: u32 = 24;
+
+pub type Work = Box<dyn FnOnce() -> Result<Vec<Place>, String> + Send>;
+pub struct Job { pub me: Me, pub id: String, pub near: bool, pub name: &'static str, pub asked: Asked, pub work: Work }
+
+/// A look that is due.
+pub struct Want { pub at: Rect, of: Of }
+enum Of { Watch { me: Me, id: String, serial: u64 }, Screen { of: u64, look: usize } }
+
+impl Want {
+    /// The size of the grey copy by which it is judged.
+    fn cells(&self) -> (u32, u32) { match self.of { Of::Screen { .. } => (CELLS, CELLS), Of::Watch { .. } => (self.at.w.min(64), self.at.h.min(64)) } }
+}
+/// What was taken for a look.
+pub struct Taken { shot: Shot, gray: Arc<[u8]> }
+/// The grey copies made of one moment, each once: many plugins look at the same place.
+#[derive(Default)]
+pub struct Copies(Vec<(Rect, (u32, u32), Arc<[u8]>)>);
+impl Copies {
+    pub fn of(&mut self, want: &Want, shot: Shot) -> Taken {
+        let to = want.cells();
+        let known = self.0.iter().find(|c| c.0 == want.at && c.1 == to).map(|c| c.2.clone());
+        let gray = known.unwrap_or_else(|| {
+            let g: Arc<[u8]> = shot.read(shot.whole(), to, crate::contract::Format::Gray8).into();
+            self.0.push((want.at, to, g.clone()));
+            g
+        });
+        Taken { shot, gray }
+    }
+}
+
+pub struct Report { pub at: u64, pub plugin: String, pub text: String, pub times: u32 }
+
+/// How many different reports of one plugin are kept.
+const REPORTS: usize = 200;
+const MORE: &str = "more different reports than are kept";
+/// Time of its own a plugin may use over a while, so that it does not take a core away from the game.
+const WHILE_MS: u64 = 10_000;
+const SHARE: f64 = 0.25;
+/// How many answers of searches a plugin can still read.
+const ANSWERS: usize = 16;
+/// How often the screens are checked.
+const SCREENS_MS: u32 = 250;
+/// In the list of times: the game is not in front.
+pub const AWAY: &str = "";
+/// How long something new may stay unwritten.
+const WRITE_MS: u64 = 2000;
+/// Until the player takes another one.
+const MOVES: &str = "Alt+Shift+M";
+/// When a file that could not be fetched may be asked for again.
+const RETRY_MS: u64 = 30_000;
+
+pub struct Hub {
+    pub options: Options,
+    /// Milliseconds of Unix time. host.rs sets it before anything happens.
+    pub now: u64,
+    pub game: Game,
+    pub size: (u32, u32),
+    pub open: BTreeSet<String>,
+    /// Every screen that was open at some time.
+    known: BTreeSet<String>,
+    /// Screens that stay as they were set, whatever the picture shows: for trying things out.
+    fixed: BTreeSet<String>,
+    /// For authors: from when to when a screen was open, and the game not in front.
+    pub times: Vec<(String, u64, Option<u64>)>,
+    pub slots: BTreeMap<String, Slot>,
+    pub facts: BTreeMap<String, Fact>,
+    /// Chart and place that `position@1` named last.
+    player: Option<(String, f64, f64)>,
+    /// When a fact was last taken back, counted as `Fact::serial`.
+    lost: BTreeMap<String, u64>,
+    kept: Store,
+    /// Where the player has put panels, by plugin and panel.
+    places: Store,
+    own: BTreeMap<(String, String), Own>,
+    screens: Vec<ScreenDef>,
+    screens_next: u64,
+    /// The tick of the last capture.
+    looked_on: Option<u64>,
+    jobs: VecDeque<Job>,
+    fetches: VecDeque<Far>,
+    fetching: BTreeSet<PathBuf>,
+    failed: BTreeMap<PathBuf, (u64, String)>,
+    /// When the next of them may be asked for again.
+    again: Option<u64>,
+    /// Asked for and not there yet: plugin and name, and the file that has to come first. Who asked hears of it.
+    awaited: BTreeMap<(String, String), PathBuf>,
+    /// Keys that another program holds, by plugin and key.
+    keys_taken: BTreeSet<(String, String)>,
+    /// The key with which the player begins and ends moving panels.
+    moves: String,
+    unwritten: Option<u64>,
+    serial: u64,
+    pub drawn: u64,
+    /// Where the pictures on the overlay were found. It is kept while something shows them: a fact's publisher can be silent for a while.
+    pictures: Arc<Pictures>,
+    plain: Arc<Skin>,
+    /// The charts that some view has shown.
+    shown: BTreeSet<String>,
+    pub reports: Vec<Report>,
+    /// For authors: every event and every call, as it happens.
+    pub trace: Option<Box<dyn FnMut(String) + Send>>,
+}
+
+fn news(kind: &'static str, id: &str, value: &str) -> News { News { kind, id: id.into(), value: value.into(), seen: None, asked: None } }
+
+impl Slot {
+    /// A newer event of some kinds makes a waiting one pointless.
+    fn tell(&mut self, n: News) {
+        // But that a fact was gone in between is heard.
+        if n.kind == "fact" && n.value == "new" { self.queue.retain(|i| !matches!(i, Item::News(o) if o.kind == "fact" && o.id == n.id && o.value == "new")); }
+        else if matches!(n.kind, "fact" | "changed" | "timer" | "found") { self.forget(n.kind, &n.id); }
+        self.queue.push(Item::News(n));
+    }
+    fn forget(&mut self, kind: &str, id: &str) { self.queue.retain(|i| !matches!(i, Item::News(o) if o.kind == kind && o.id == id)); }
+    fn images(&self) -> impl Iterator<Item = &str> { self.panels.values().flat_map(|p| p.images()).chain(self.marks.values().flat_map(|m| m.images())) }
+    fn asks(&self) -> Asked { Asked { wakes: self.heard.wakes, open: self.heard.open.iter().filter(|s| self.manifest.names(s)).map(|s| (s.clone(), self.heard.closings.get(s).copied().unwrap_or(0))).collect() } }
+    /// Whether an answer may still arrive: not after waking, nor after one of its own screens that was open has closed.
+    fn awaits(&self, a: &Asked) -> bool { a.wakes == self.heard.wakes && a.open.iter().all(|(s, n)| self.heard.closings.get(s).copied().unwrap_or(0) == *n) }
+    fn clear(&mut self) {
+        self.queue.clear(); self.watches.clear(); self.timers.clear(); self.answers.clear();
+        self.panels.clear(); self.views.clear(); self.marks.clear(); self.pages.clear();
+        self.busy = None; self.awake = false; self.orders = None;
+    }
+}
+
+impl Hub {
+    pub fn new(options: Options, now: u64) -> Result<Hub, String> {
+        let (kept, told) = Store::open(options.state.join("facts.bin"))?;
+        let (places, told_too) = Store::open(options.state.join("places.bin"))?;
+        let mut hub = Hub {
+            now, game: Game::Gone, size: (0, 0), open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, looked_on: None,
+            jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), moves: MOVES.into(),
+            unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
+        };
+        for t in [told, told_too].into_iter().flatten() { hub.report("", &t); }
+        if let Some(m) = hub.own_keys("").remove("moves") { hub.moves = m; }
+        hub.own = hub.places.iter().filter_map(|(n, v)| Some((n.split_once('/').map(|(p, i)| (p.to_string(), i.to_string()))?, serde_json::from_slice::<Own>(v).ok()?.sane()))).collect();
+        for (name, v) in hub.kept.iter() {
+            let Ok((by, at, payload)) = serde_json::from_slice::<(String, u64, String)>(v) else { continue };
+            hub.serial += 1;
+            hub.facts.insert(name.clone(), Fact { payload, at, by, keep: true, serial: hub.serial });
+        }
+        Ok(hub)
+    }
+
+    /// Something worth knowing for whoever looks after the plugins. The same one again is only counted.
+    pub fn report(&mut self, plugin: &str, text: &str) {
+        if let Some(r) = self.reports.iter_mut().find(|r| r.plugin == plugin && r.text == text) { r.times += 1; return; }
+        if text != MORE && self.reports.iter().filter(|r| r.plugin == plugin).count() >= REPORTS { return self.report(plugin, MORE); }
+        self.trace(plugin, || format!("! {text}"));
+        self.reports.push(Report { at: self.now, plugin: plugin.into(), text: text.into(), times: 1 });
+    }
+    pub fn trace(&mut self, plugin: &str, text: impl FnOnce() -> String) {
+        if let Some(t) = &mut self.trace { t(format!("{:9.2} {plugin:<10} {}", self.now as f64 / 1000.0 % 100_000.0, text())); }
+    }
+
+    // ---- loading and stopping
+
+    /// `orders`: where the plugin's thread listens. Whoever had this id before is gone after this, but goes on if this
+    /// one has a mistake.
+    pub fn load(&mut self, manifest: Manifest, folder: PathBuf, life: u64, orders: Option<Sender<Order>>) -> Result<Me, String> {
+        let id = manifest.id.clone();
+        let state = self.options.state.join(&id);
+        let mut files = Files::new(folder, &manifest.data, state.join("data"));
+        let mut screens = vec![];
+        for (name, s) in manifest.screens().filter(|(n, _)| self.options.game.as_deref().is_none_or(|g| n.split(':').next() == Some(g))) {
+            let looks = s.looks.iter().map(|l| {
+                let Found::Here(p) = files.find(&l.file) else { return Err(format!("screen {name}: no file \"{}\" in the plugin's folder", l.file)) };
+                let shot = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Image::decode(&b)).map_err(|e| format!("{}: {e}", l.file))?.shot();
+                Ok(Look { area: l.area()?, cells: shot.read(shot.whole(), (CELLS, CELLS), crate::contract::Format::Gray8), score: l.score, file: l.file.clone(), low: 1.0 })
+            }).collect::<Result<Vec<_>, String>>()?;
+            self.serial += 1;
+            screens.push(ScreenDef { serial: self.serial, name, by: id.clone(), looks, seen: Seen { times: 0, low: 1.0, high: 0.0, open: false } });
+        }
+        let skin = manifest.game.as_ref().and_then(|g| g.skin.as_ref()).map(|name| {
+            let Found::Here(p) = files.find(name) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
+            std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Skin::read(&t)).map(Arc::new).map_err(|e| format!("{name}: {e}"))
+        }).transpose()?;
+        self.take_out(&id);
+        let (store, told) = Store::open(state.join("store.bin"))?;
+        if let Some(t) = told { self.report(&id, &t); }
+        let mut settings: BTreeMap<String, String> = manifest.setting.iter().filter_map(|s| Some((s.id.clone(), s.text()?))).collect();
+        if let Ok(b) = std::fs::read(state.join("settings.json")) {
+            match serde_json::from_slice::<BTreeMap<String, String>>(&b) {
+                // A choice of an earlier version may be gone.
+                Ok(own) => for (k, v) in own { if let Some(s) = settings.get_mut(&k) && manifest.setting.iter().any(|m| m.id == k && m.takes(&v).is_ok()) { *s = v; } },
+                Err(e) => self.report(&id, &format!("settings.json: {e}; the settings are as they were at first")),
+            }
+        }
+        let mut keys = self.own_keys(&id);
+        // One of an earlier version may be gone.
+        keys.retain(|k, _| manifest.key.iter().any(|m| m.id == *k));
+        self.screens.extend(screens);
+        let me = Me { id: id.as_str().into(), life };
+        // Its files can be found from now on: whoever uses a fact it left behind has to look again.
+        self.serial += 1;
+        for f in self.facts.values_mut().filter(|f| f.by == id) { f.serial = self.serial; }
+        let puppet = orders.is_none();
+        self.slots.insert(id, Slot {
+            me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, orders, busy: None, awake: false,
+            queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
+            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), lately: (self.now, 0.0),
+        });
+        // What another plugin said before the one came that is to say it.
+        let old: Vec<String> = self.facts.iter().filter(|(n, f)| !f.keep && self.giver(n).is_some_and(|g| g != f.by)).map(|(n, _)| n.clone()).collect();
+        self.lose(old);
+        self.drawn += 1;
+        // Its files may be others now, for all who use them.
+        for p in Arc::make_mut(&mut self.pictures).values_mut() { self.serial += 1; p.0 = self.serial; }
+        self.look_anew();
+        self.begin();
+        self.spread();
+        Ok(me)
+    }
+    pub fn unload(&mut self, id: &str) {
+        self.take_out(id);
+        self.look_anew();
+    }
+    fn take_out(&mut self, id: &str) {
+        let Some(s) = self.slots.get(id) else { return };
+        let own: Vec<String> = s.manifest.screens().map(|s| s.0).collect();
+        self.write(id);
+        self.end(id);
+        self.slots.remove(id);
+        self.screens.retain(|s| s.by != id);
+        // A screen that only this plugin described would stay open for ever.
+        for s in own { if !self.judged(&s) && !self.fixed.contains(&s) { self.set_screen(&s, false); } }
+        self.spread();
+    }
+
+    /// Starts those that waited only for a fact's publisher.
+    fn begin(&mut self) {
+        let ready: Vec<String> = self.slots.values().filter(|s| s.stage == Stage::Waits && s.manifest.needs.iter().all(|n| self.facts.contains_key(n) || self.giver(n).is_some())).map(|s| s.me.id.to_string()).collect();
+        for id in ready { if let Some(s) = self.slots.get_mut(&id) { s.stage = Stage::Ready; } }
+    }
+    fn lose(&mut self, names: Vec<String>) {
+        for n in names { if self.facts.remove(&n).is_some() { self.serial += 1; self.lost.insert(n, self.serial); } }
+    }
+    /// The one plugin that may publish this fact.
+    fn giver(&self, fact: &str) -> Option<&str> {
+        let offers: Vec<&Slot> = self.slots.values().filter(|s| !matches!(s.stage, Stage::Stopped(_)) && s.manifest.gives.iter().any(|g| g == fact)).collect();
+        let named = |id: Option<&String>| offers.iter().find(|s| id.is_some_and(|i| **i == *s.me.id));
+        // The player's choice, else who gives it now, else one that runs, else one that may run some day.
+        named(self.options.chosen.get(fact)).or(named(self.facts.get(fact).map(|f| &f.by))).or(offers.iter().find(|s| s.stage != Stage::Waits)).or(offers.first()).map(|s| &*s.me.id)
+    }
+
+    /// The plugin has finished an order; `spent` without what the host did for it.
+    pub fn done(&mut self, me: &Me, result: Result<(), String>, spent_ms: f64, memory: usize) {
+        let Some(s) = self.slots.get_mut(&*me.id).filter(|s| s.me == *me) else { return };
+        s.busy = None;
+        s.stats.memory = s.stats.memory.max(memory);
+        s.stats.all_ms += spent_ms;
+        if s.stage == Stage::Starts { s.stats.start_ms = spent_ms; } else { s.stats.handled += 1; s.stats.longest_ms = s.stats.longest_ms.max(spent_ms); s.lately.1 += spent_ms; }
+        let mut result = result;
+        if self.now >= s.lately.0 + WHILE_MS {
+            let most = SHARE * (self.now - s.lately.0) as f64;
+            if s.lately.1 > most && result.is_ok() { result = Err(format!("used more than {:.0} % of a core for {} s", SHARE * 100.0, WHILE_MS / 1000)); }
+            s.lately = (self.now, 0.0);
+        }
+        match result {
+            Ok(()) => if s.stage == Stage::Starts { s.stage = Stage::Runs; self.spread(); },
+            Err(why) => { self.stop(&me.id, &why); }
+        }
+    }
+    pub fn stop(&mut self, id: &str, why: &str) {
+        self.report(id, &format!("stopped: {why}"));
+        self.write(id);
+        self.end(id);
+        if let Some(s) = self.slots.get_mut(id) { s.stage = Stage::Stopped(why.into()); }
+        self.look_anew();
+        self.spread();
+    }
+    /// Takes back all that lives only as long as its plugin.
+    fn end(&mut self, id: &str) {
+        if let Some(s) = self.slots.get_mut(id) { s.clear(); }
+        self.jobs.retain(|j| &*j.me.id != id);
+        self.awaited.retain(|a, _| a.0 != id);
+        Arc::make_mut(&mut self.pictures).retain(|p, _| p.0 != id);
+        // What is being fetched right now still comes, the rest of its own files does not.
+        let own = self.options.state.join(id);
+        let (of_it, others) = self.fetches.drain(..).partition(|f| f.to.starts_with(&own));
+        self.fetches = others;
+        for f in Vec::<Far>::from(of_it) { self.fetching.remove(&f.to); }
+        let own = self.facts.iter().filter(|(_, f)| !f.keep && f.by == id).map(|(n, _)| n.clone()).collect();
+        self.lose(own);
+        self.drawn += 1;
+    }
+
+    // ---- who hears what
+
+    pub fn set_game(&mut self, game: Game, size: (u32, u32)) {
+        if (game, size) == (self.game, self.size) { return; }
+        // The last size stays while there is no window.
+        if size.0 > 0 && size.1 > 0 { self.size = size; }
+        if game == Game::Front { self.end_time(AWAY); } else { self.begin_time(AWAY); }
+        self.game = game;
+        // A new one begins without any.
+        if game == Game::Gone { self.player = None; for s in self.open.difference(&self.fixed).cloned().collect::<Vec<_>>() { self.change(&s, false); } }
+        self.screens_next = 0;
+        self.spread();
+    }
+    pub fn set_screen(&mut self, name: &str, open: bool) {
+        if self.change(name, open) { self.spread(); }
+    }
+    /// It stays so, whatever the picture shows; None: no longer.
+    pub fn fix_screen(&mut self, name: &str, open: Option<bool>) {
+        match open {
+            Some(o) => { self.fixed.insert(name.into()); self.set_screen(name, o); }
+            None => { self.fixed.remove(name); if !self.judged(name) { self.set_screen(name, false); } }
+        }
+    }
+    /// Whether some plugin says how to recognise this screen.
+    fn judged(&self, name: &str) -> bool { self.screens.iter().any(|d| d.name == name) }
+    /// Whether that is something new.
+    fn change(&mut self, name: &str, open: bool) -> bool {
+        if open == self.open.contains(name) { return false; }
+        if open { self.open.insert(name.into()); self.known.insert(name.into()); self.begin_time(name); } else { self.open.remove(name); self.end_time(name); }
+        true
+    }
+    fn begin_time(&mut self, what: &str) { let on = self.times.iter().rev().find(|t| t.0 == what).is_some_and(|t| t.2.is_none());
+        if self.options.who == For::Developer && !on && self.times.len() < 10_000 { self.times.push((what.into(), self.now, None)); } }
+    fn end_time(&mut self, what: &str) { let now = self.now; if let Some(t) = self.times.iter_mut().rev().find(|t| t.0 == what) { t.2.get_or_insert(now); } }
+    /// Tells every plugin that is awake, wakes up or falls asleep by it what is new. After every single change, so that none is lost.
+    fn spread(&mut self) {
+        let Hub { slots, facts, lost, open, now, game, size, drawn, options, .. } = self;
+        for s in slots.values_mut().filter(|s| s.stage == Stage::Runs) {
+            let awake = *game == Game::Front && (s.manifest.awake_on.is_none() || open.iter().any(|o| s.manifest.names(o)));
+            if !awake && !s.awake { continue; }
+            if awake && !s.awake {
+                s.queue.push(Item::Woke);
+                for w in s.watches.values_mut() { (w.reported, w.last, w.next) = (None, None, now.div_ceil(options.every_ms as u64)); }
+                for t in s.timers.values_mut() { if let Timer::Left(l) = *t { *t = Timer::At(*now + l); } }
+            }
+            let mut all = vec![];
+            if s.told.game != Some(*game) { s.told.game = Some(*game); all.push(news("game", "", game.word())); }
+            if s.told.size.replace(*size).is_some_and(|t| t != *size) { all.push(news("game", "", "size")); }
+            for o in s.told.open.difference(open) { all.push(news("screen", o, "closed")); }
+            for o in open.difference(&s.told.open) { all.push(news("screen", o, "open")); }
+            s.told.open.clone_from(open);
+            for n in s.manifest.reads() {
+                match (facts.get(n), s.told.facts.get(n)) {
+                    (Some(f), told) if told != Some(&f.serial) => {
+                        if told.is_some_and(|t| lost.get(n).is_some_and(|l| l > t)) { all.push(news("fact", n, "gone")); }
+                        s.told.facts.insert(n.clone(), f.serial);
+                        all.push(news("fact", n, "new"));
+                    }
+                    (None, Some(_)) => { s.told.facts.remove(n); all.push(news("fact", n, "gone")); }
+                    _ => {}
+                }
+            }
+            for n in all { s.tell(n); }
+            if !awake { for t in s.timers.values_mut() { if let Timer::At(at) = *t { *t = Timer::Left(at.saturating_sub(*now)); } } }
+            if awake != s.awake { *drawn += 1; }
+            s.awake = awake;
+        }
+    }
+    /// Whether another one that gives what this one needs has yet to start. Those that need each other do not wait.
+    fn gives_first(&self, id: &str) -> bool {
+        let before = |id: &str| -> Vec<String> { self.slots.get(id).into_iter().flat_map(|s| &s.manifest.needs).filter_map(|n| self.giver(n)).filter(|g| *g != id).map(String::from).collect() };
+        before(id).into_iter().any(|g| {
+            if !self.slots.get(&g).is_some_and(|s| matches!(s.stage, Stage::Ready | Stage::Starts)) { return false; }
+            let (mut all, mut i) = (vec![g], 0);
+            while let Some(next) = all.get(i).map(|g| before(g)) { for n in next { if !all.contains(&n) { all.push(n); } } i += 1; }
+            !all.iter().any(|a| a == id)
+        })
+    }
+    /// Hands over what waits for this plugin. False: nothing to do for it now.
+    pub fn deliver(&mut self, id: &str) -> bool {
+        let now = self.now;
+        // What it needs should be there when it starts: a plugin that sleeps does not hear of what comes later.
+        let first = self.slots.get(id).is_some_and(|s| s.stage == Stage::Ready) && self.gives_first(id);
+        if let Some(s) = self.slots.get_mut(id).filter(|s| s.stage == Stage::Ready && !first) {
+            s.stage = Stage::Starts;
+            s.busy = Some(Instant::now());
+            let settings = s.settings.clone().into_iter().collect();
+            if let Some(o) = &s.orders { let _ = o.send(Order::Start { now, settings }); }
+            return true;
+        }
+        let Some(s) = self.slots.get_mut(id).filter(|s| s.busy.is_none() && s.stage == Stage::Runs && !s.queue.is_empty()) else { return false };
+        let traced = self.trace.is_some();
+        let (mut events, mut seen) = (vec![], vec![]);
+        for i in std::mem::take(&mut s.queue) {
+            let n = match i { Item::Woke => { s.heard.wakes += 1; continue; } Item::News(n) => n };
+            if n.asked.as_ref().is_some_and(|a| !s.awaits(a)) { continue; }
+            if n.kind == "screen" {
+                if n.value == "open" { s.heard.open.insert(n.id.clone()); }
+                else { s.heard.open.remove(&n.id); *s.heard.closings.entry(n.id.clone()).or_default() += 1; }
+            }
+            seen.extend(n.seen);
+            events.push(Event { kind: n.kind.into(), id: n.id, value: n.value });
+        }
+        if events.is_empty() { return false; }
+        let told: Vec<String> = events.iter().filter(|_| traced).map(|e| format!("> {} {} {}", e.kind, e.id, e.value)).collect();
+        if let Some(o) = &s.orders {
+            s.busy = Some(Instant::now());
+            let _ = o.send(Order::Handle { now, events, seen });
+        }
+        for t in told { self.trace(id, || t); }
+        true
+    }
+
+    // ---- what the player does
+
+    pub fn key(&mut self, plugin: &str, id: &str) -> Result<(), String> {
+        let front = self.game == Game::Front;
+        let s = self.runs(plugin)?;
+        if !s.manifest.key.iter().any(|k| k.id == id) { return Err(words::unknown("key", id, &s.manifest.key.iter().map(|k| k.id.as_str()).collect::<Vec<_>>())); }
+        if s.awake { s.tell(news("key", id, "")); return Ok(()); }
+        self.trace(plugin, || format!("! key {id}: not heard, {}", if front { "the plugin sleeps" } else { "the game is not in front" }));
+        Ok(())
+    }
+    pub fn page(&mut self, plugin: &str, id: &str, value: &str) -> Result<(), String> {
+        self.runs(plugin)?.tell(news("page", id, value));
+        Ok(())
+    }
+    pub fn set_setting(&mut self, plugin: &str, id: &str, value: &str) -> Result<(), String> {
+        let path = self.options.state.join(plugin).join("settings.json");
+        let s = self.slots.get_mut(plugin).ok_or(format!("no plugin \"{plugin}\""))?;
+        let def = s.manifest.setting.iter().find(|d| d.id == id).ok_or_else(|| words::unknown("setting", id, &s.manifest.setting.iter().map(|d| d.id.as_str()).collect::<Vec<_>>()))?;
+        def.takes(value).map_err(|e| format!("setting \"{id}\": {e}"))?;
+        s.settings.insert(id.into(), value.into());
+        if s.stage == Stage::Runs || s.stage == Stage::Starts { s.tell(news("setting", id, value)); }
+        let text = serde_json::to_vec_pretty(&s.settings).map_err(|e| e.to_string())?;
+        files::put(&path, &text)
+    }
+    pub fn setting(&self, plugin: &str, id: &str) -> Option<&str> { self.slots.get(plugin)?.settings.get(id).map(String::as_str) }
+    /// The player has moved a panel; None: back to where the plugin wants it.
+    pub fn put(&mut self, plugin: &str, panel: &str, own: Option<Own>) -> Result<(), String> {
+        let own = own.map(Own::sane).filter(|o| *o != Own::default());
+        let bytes = own.map(|o| serde_json::to_vec(&o)).transpose().map_err(|e| e.to_string())?;
+        self.places.set(&format!("{plugin}/{panel}"), bytes.as_deref())?;
+        if self.places.changed() { self.note_unwritten(); }
+        let of = (plugin.to_string(), panel.to_string());
+        match own { Some(o) => { self.own.insert(of, o); } None => { self.own.remove(&of); } }
+        self.drawn += 1;
+        Ok(())
+    }
+    pub fn own(&self, plugin: &str, panel: &str) -> Own { self.own.get(&(plugin.to_string(), panel.to_string())).copied().unwrap_or_default() }
+    /// What the player presses for this key of a plugin; without a plugin: for moving panels.
+    pub fn press(&self, plugin: &str, id: &str) -> Option<&str> {
+        if plugin.is_empty() { return Some(&self.moves); }
+        let s = self.slots.get(plugin)?;
+        s.keys.get(id).or(s.manifest.key.iter().find(|k| k.id == id).map(|k| &k.default)).map(String::as_str)
+    }
+    /// The player wants to press something else for it. Whoever had that gets what this one had.
+    pub fn set_key(&mut self, plugin: &str, id: &str, press: &str) -> Result<(), String> {
+        let new = keys::read(press)?;
+        let old = self.press(plugin, id).ok_or(format!("no key \"{id}\" of \"{plugin}\""))?.to_string();
+        let all = self.slots.iter().flat_map(|(p, s)| s.manifest.key.iter().map(move |k| (p.clone(), k.id.clone()))).chain([(String::new(), "moves".into())]);
+        let had: Vec<_> = all.filter(|(p, k)| (p.as_str(), k.as_str()) != (plugin, id) && self.press(p, k).is_some_and(|t| keys::read(t) == Ok(new))).collect();
+        for (p, k, t) in had.into_iter().map(|(p, k)| (p, k, old.as_str())).chain([(plugin.into(), id.into(), press)]) {
+            let file = if p.is_empty() { self.moves = t.into(); BTreeMap::from([("moves", t)]).into_iter().map(|(k, t)| (k.to_string(), t.to_string())).collect() }
+                else { let Some(s) = self.slots.get_mut(&p) else { continue }; s.keys.insert(k, t.into()); s.keys.clone() };
+            files::put(&self.options.state.join(&p).join("keys.json"), &serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?)?;
+        }
+        self.drawn += 1;
+        Ok(())
+    }
+    fn own_keys(&mut self, plugin: &str) -> BTreeMap<String, String> {
+        let Ok(b) = std::fs::read(self.options.state.join(plugin).join("keys.json")) else { return BTreeMap::new() };
+        let mut all = serde_json::from_slice::<BTreeMap<String, String>>(&b).unwrap_or_else(|e| { self.report(plugin, &format!("keys.json: {e}; the keys are as they were at first")); BTreeMap::new() });
+        all.retain(|_, t| keys::read(t).is_ok());
+        all
+    }
+    /// What the player presses for which key of which plugin, of those that are awake: the others leave it to the game.
+    pub fn keys(&self) -> Vec<(keys::Press, String, String)> {
+        self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
+    }
+    pub fn held_by_others(&self, plugin: &str, id: &str) -> bool { self.keys_taken.contains(&(plugin.to_string(), id.to_string())) }
+    /// Which of them another program holds.
+    pub fn taken(&mut self, keys: BTreeSet<(String, String)>) {
+        if keys == self.keys_taken { return; }
+        for (p, k) in keys.difference(&self.keys_taken).cloned().collect::<Vec<_>>() { self.report(&p, &format!("key \"{k}\": another program or plugin holds it")); }
+        self.keys_taken = keys;
+        self.drawn += 1;
+    }
+    fn runs(&mut self, plugin: &str) -> Result<&mut Slot, String> {
+        self.slots.get_mut(plugin).filter(|s| s.stage == Stage::Runs).ok_or(format!("\"{plugin}\" does not run"))
+    }
+
+    // ---- facts
+
+    pub fn publish(&mut self, by: &str, name: &str, payload: Option<String>, keep: bool) -> Result<(), String> {
+        if let Some(g) = self.giver(name) && g != by { return Err(format!("\"{name}\" is given by \"{g}\"")); }
+        if self.options.who == For::Developer && let Some(p) = &payload { words::fact(name, p)?; }
+        self.serial += 1;
+        let bytes = payload.as_ref().filter(|_| keep).map(|p| serde_json::to_vec(&(by, self.now, p))).transpose().map_err(|e| e.to_string())?;
+        self.kept.set(name, bytes.as_deref())?;
+        if self.kept.changed() { self.unwritten.get_or_insert(self.now); }
+        if name == "position@1" && let Some(p) = payload.as_ref().and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok()) {
+            self.player = (|| Some((p["chart"].as_str()?.to_string(), p["x"].as_f64()?, p["y"].as_f64()?)))();
+            // Paths begin there.
+            if self.slots.values().any(|s| s.marks.values().any(|m| m.path)) { self.drawn += 1; }
+        }
+        match payload {
+            // Files may lie with whoever publishes it from now on.
+            Some(payload) => if self.facts.insert(name.into(), Fact { payload, at: self.now, by: by.into(), keep, serial: self.serial }).is_none_or(|f| f.by != by) { self.look_anew(); },
+            None => self.lose(vec![name.into()]),
+        }
+        self.begin();
+        self.spread();
+        Ok(())
+    }
+
+    // ---- time
+
+    /// Fires what has come due by `now`.
+    pub fn advance(&mut self, now: u64) {
+        self.now = self.now.max(now);
+        let now = self.now;
+        let mut due: Vec<(u64, String, String)> = vec![];
+        for s in self.slots.values() { for (id, t) in &s.timers { if let Timer::At(at) = t { if *at <= now { due.push((*at, s.me.id.to_string(), id.clone())); } } } }
+        due.sort();
+        for (_, plugin, id) in due { if let Some(s) = self.slots.get_mut(&plugin) { s.timers.remove(&id); s.tell(news("timer", &id, "")); } }
+        if self.again.take_if(|t| *t <= now).is_some() { self.ask_again(None); self.find_pictures(false); }
+    }
+    /// When something is due next that is known now.
+    pub fn due(&self) -> Option<u64> {
+        let timers = self.slots.values().flat_map(|s| s.timers.values()).filter_map(|t| match t { Timer::At(at) => Some(*at), Timer::Left(_) => None });
+        let every = self.options.every_ms as u64;
+        let looks = self.slots.values().filter(|s| s.awake).flat_map(|s| s.watches.values()).map(|w| w.next);
+        let looks = looks.chain((!self.screens.is_empty()).then_some(self.screens_next)).min().filter(|_| self.game == Game::Front);
+        let free = self.looked_on.map_or(0, |t| t + 1);
+        timers.chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).min()
+    }
+    /// What is to be written to the disk by now; everything if `all`.
+    pub fn writes(&mut self, all: bool) -> Vec<Page> {
+        if !all && self.unwritten.is_none_or(|t| self.now < t + WRITE_MS) { return vec![]; }
+        self.unwritten = None;
+        self.slots.values_mut().filter_map(|s| s.store.take()).chain(self.kept.take()).chain(self.places.take()).collect()
+    }
+    /// The store of a plugin that ends must not wait.
+    fn write(&mut self, id: &str) {
+        let Some(p) = self.slots.get_mut(id).and_then(|s| s.store.take()) else { return };
+        if let Err(e) = p.write() { self.report(id, &e); }
+    }
+    /// This could not be written: once more, in a while.
+    pub fn write_again(&mut self, p: &Page) { for s in self.slots.values_mut() { s.store.again(p); } self.kept.again(p); self.places.again(p); self.note_unwritten(); }
+    pub fn note_unwritten(&mut self) { self.unwritten.get_or_insert(self.now); }
+
+    // ---- looks
+
+    /// The looks that are due on this tick of the clock.
+    pub fn wants(&mut self) -> Vec<Want> {
+        let mut all = vec![];
+        if self.game != Game::Front { return all; }
+        let tick = self.now / self.options.every_ms as u64;
+        if self.looked_on == Some(tick) { return all; }
+        for s in self.slots.values().filter(|s| s.awake) {
+            for (id, w) in &s.watches {
+                if w.next <= tick { all.push(Want { at: picture::place(&w.area, self.size), of: Of::Watch { me: s.me.clone(), id: id.clone(), serial: w.serial } }); }
+            }
+        }
+        if self.screens_next <= tick && !self.screens.is_empty() {
+            self.screens_next = tick + ticks(SCREENS_MS, self.options.every_ms);
+            for d in &self.screens { for (i, l) in d.looks.iter().enumerate() { all.push(Want { at: picture::place(&l.area, self.size), of: Of::Screen { of: d.serial, look: i } }); } }
+        }
+        if !all.is_empty() { self.looked_on = Some(tick); }
+        all
+    }
+    /// Judges the pictures taken for `wants`. None: that part is not in the picture.
+    pub fn looked(&mut self, all: Vec<(Want, Option<Taken>)>) {
+        let (now, every) = (self.now, self.options.every_ms);
+        // Of each description of a screen: whether all its looks match, and the score of the worst.
+        let mut whole: BTreeMap<u64, Vec<(usize, f32)>> = BTreeMap::new();
+        for (want, taken) in &all {
+            let Of::Screen { of, look } = want.of else { continue };
+            let Some(l) = self.screens.iter().find(|d| d.serial == of).and_then(|d| d.looks.get(look)) else { continue };
+            whole.entry(of).or_default().push((look, taken.as_ref().map_or(0.0, |t| picture::alike(&t.gray, &l.cells))));
+        }
+        let mut screens: BTreeMap<String, bool> = BTreeMap::new();
+        for d in &mut self.screens {
+            let Some(scores) = whole.get(&d.serial) else { continue };
+            let (open, worst) = (scores.iter().all(|(i, s)| *s >= d.looks[*i].score), scores.iter().fold(1f32, |a, s| a.min(s.1)));
+            let s = &mut d.seen;
+            if open { s.low = s.low.min(worst); if !s.open { s.times += 1; } for (i, n) in scores { let l = &mut d.looks[*i]; l.low = l.low.min(*n); } } else { s.high = s.high.max(worst); }
+            s.open = open;
+            *screens.entry(d.name.clone()).or_default() |= open;
+        }
+        // All of them at once, and before the watches: what they show belongs to the new screen.
+        let mut other = false;
+        for (name, open) in screens { other |= !self.fixed.contains(&name) && self.change(&name, open); }
+        if other { self.spread(); }
+        for (want, taken) in all {
+            let Of::Watch { me, id, serial } = want.of else { continue };
+            let Some(s) = self.slots.get_mut(&*me.id).filter(|s| s.me == me && s.awake) else { continue };
+            let Some(w) = s.watches.get_mut(&id).filter(|w| w.serial == serial) else { continue };
+            w.next = now / every as u64 + ticks(w.every_ms, every);
+            let Some(Taken { shot, gray }) = taken else { self.report(&me.id, &format!("watch {id}: its area is outside the picture")); continue };
+            let new = |old: &Option<Arc<[u8]>>| old.as_ref().is_none_or(|o| picture::differs(o, &gray) > w.min);
+            if new(&w.last) { w.rests_since = now; }
+            let tell = new(&w.reported) && now - w.rests_since >= w.still_ms as u64;
+            if tell { w.reported = Some(gray.clone()); }
+            w.last = Some(gray);
+            if tell { s.tell(News { seen: Some(shot), ..news("changed", &id, "") }); }
+        }
+    }
+    pub fn screens(&self) -> impl Iterator<Item = (&str, Seen)> { self.screens.iter().map(|d| (d.name.as_str(), d.seen)) }
+    /// For authors: of each description with more than one look, how low each of them fell while the screen was open.
+    pub fn looks(&self) -> Vec<String> { self.screens.iter().map(|d| if d.looks.len() < 2 || d.seen.times == 0 { String::new() } else { d.looks.iter().map(|l| format!("{} {:.2}", l.file, l.low)).collect::<Vec<_>>().join(", ") }).collect() }
+
+    /// For authors: names that nothing here answers to.
+    pub fn slips(&self) -> Vec<String> {
+        let known: BTreeSet<&str> = self.screens.iter().map(|d| d.name.as_str()).chain(self.known.iter().map(|o| o.as_str())).collect();
+        let mut all = vec![];
+        for s in self.slots.values() {
+            for w in s.manifest.awake_on.iter().flatten().filter(|w| !known.iter().any(|k| manifest::matches(w, k))) { all.push(format!("{}: awake-on: {}", s.me.id, words::unknown("screen", w, &known.iter().copied().collect::<Vec<_>>()))); }
+            for m in s.marks.values().filter(|m| !self.shown.contains(&m.chart)) { all.push(format!("{}: marks on the chart \"{}\": no view has shown it", s.me.id, m.chart)); }
+        }
+        all
+    }
+
+    // ---- searches
+
+    /// The next search for a thread that has nothing to do; near ones first, because a player who walks waits for them.
+    pub fn job(&mut self) -> Option<Job> {
+        let Hub { jobs, slots, .. } = self;
+        jobs.retain(|j| slots.get(&*j.me.id).is_some_and(|s| s.me == j.me && s.awaits(&j.asked)));
+        let at = jobs.iter().position(|j| j.near).unwrap_or(0);
+        jobs.remove(at)
+    }
+    /// The host has worked for a plugin.
+    pub fn worked(&mut self, me: &Me, at: &'static str, ms: f64) {
+        if let Some(s) = self.slot(me) { let w = s.stats.work.entry(at).or_default(); *w = (w.0 + 1, w.1 + ms, w.2.max(ms)); }
+    }
+    pub fn found(&mut self, me: &Me, id: &str, asked: Asked, answer: Result<Vec<Place>, String>) {
+        let Some(s) = self.slots.get_mut(&*me.id).filter(|s| s.me == *me && s.awaits(&asked)) else { return };
+        s.answers.retain(|a| a.0 != id);
+        if s.answers.len() == ANSWERS { s.answers.pop_front(); }
+        s.answers.push_back((id.into(), answer));
+        if s.awake { s.tell(News { asked: Some(asked), ..news("found", id, "") }); }
+    }
+
+    // ---- files
+
+    /// A plugin asks for a file. If it is not there yet, a `file` event tells how that ended; how the next try ends, if one has just failed.
+    pub fn ask_file(&mut self, plugin: &str, name: &str) -> Result<Where, Miss> {
+        let r = self.file(plugin, name);
+        if let Err(Miss::Coming(_, first) | Miss::Failed(_, first)) = &r { self.awaited.insert((plugin.into(), name.into()), first.clone()); }
+        r
+    }
+    /// The player lets this plugin fetch from its sources.
+    pub fn agree(&mut self, plugin: &str) { self.let_fetch(plugin, true); }
+    /// Or no longer: what is being fetched right now still comes.
+    pub fn let_fetch(&mut self, plugin: &str, on: bool) {
+        if on { self.options.agreed.insert(plugin.into()); } else {
+            self.options.agreed.remove(plugin);
+            let own = self.options.state.join(plugin).join("data");
+            let fetching = &mut self.fetching;
+            self.fetches.retain(|f| { let stays = !f.to.starts_with(&own); if !stays { fetching.remove(&f.to); } stays });
+        }
+        self.ask_again(None);
+        self.find_pictures(false);
+    }
+    /// Files may lie elsewhere now.
+    fn look_anew(&mut self) {
+        self.ask_again(None);
+        self.find_pictures(true);
+    }
+    /// Whether one of the facts this plugin needs is missing just now, and with it the files of its publisher.
+    fn silent(&self, plugin: &str) -> bool { self.slots.get(plugin).is_some_and(|s| s.manifest.needs.iter().any(|n| !self.facts.contains_key(n) && self.giver(n).is_some())) }
+    /// For those who wait for this file, or for all.
+    fn ask_again(&mut self, came: Option<&PathBuf>) {
+        let (again, others) = std::mem::take(&mut self.awaited).into_iter().partition(|(_, first)| came.is_none_or(|c| c == first));
+        self.awaited = others;
+        for ((id, name), before) in BTreeMap::from(again) {
+            let how = match self.file(&id, &name) {
+                Ok(_) => "here",
+                // Something else has to come first, or its next try is still to come.
+                Err(Miss::Coming(_, first)) => { self.awaited.insert((id, name), first); continue }
+                Err(Miss::Failed(_, first)) if came.is_none() => { self.awaited.insert((id, name), first); continue }
+                Err(Miss::Nowhere(_)) if self.silent(&id) => { self.awaited.insert((id, name), before); continue }
+                Err(_) => "failed",
+            };
+            if let Some(s) = self.slots.get_mut(&id).filter(|s| matches!(s.stage, Stage::Starts | Stage::Runs)) { s.tell(news("file", &name, how)); }
+        }
+    }
+    /// If it is far away it is being fetched from now on.
+    pub fn file(&mut self, plugin: &str, name: &str) -> Result<Where, Miss> {
+        let needs = self.slots.get(plugin).map(|s| s.manifest.needs.clone()).unwrap_or_default();
+        let publishers = needs.iter().filter_map(|n| self.facts.get(n)).map(|f| f.by.clone());
+        let (mut far, mut unknown) = (None, None);
+        for id in std::iter::once(plugin.to_string()).chain(publishers) {
+            let Some(s) = self.slots.get_mut(&id) else { continue };
+            let found = s.files.find(name);
+            if let Found::Here(p) = found { return Ok(Where::Disk(p)); }
+            if let Found::Far(f) = found { far = Some((id, f)); break; }
+            if let Some(v) = s.store.get(name) { return Ok(Where::Bytes(v.as_slice().into())); }
+            // A list that cannot be had, or not yet, does not hide what comes after it.
+            if let Found::List(f) = found {
+                let agreed = self.options.agreed.contains(&id);
+                if agreed && self.failed.get(&f.to).is_none_or(|(at, _)| self.now >= at + RETRY_MS) { far = Some((id, f)); break; }
+                // One that will be tried again says more than one the player has yet to agree to.
+                if unknown.as_ref().is_none_or(|(u, _)| agreed && !self.options.agreed.contains(u)) { unknown = Some((id, f)); }
+            }
+        }
+        let far = far.or(unknown);
+        let Some((id, far)) = far else { return Err(Miss::Nowhere(format!("no file \"{name}\" in the plugin's folder, its data sources, its store or with the facts there"))) };
+        if !self.options.agreed.contains(&id) { return Err(Miss::Coming(format!("\"{name}\" has to be fetched, and the player has not agreed to that yet"), far.to)); }
+        let coming = Err(Miss::Coming(format!("\"{name}\" is being fetched"), far.to.clone()));
+        if self.fetching.contains(&far.to) { return coming; }
+        if let Some((at, why)) = self.failed.get(&far.to).filter(|f| self.now < f.0 + RETRY_MS) {
+            self.again = Some(self.again.map_or(at + RETRY_MS, |a| a.min(at + RETRY_MS)));
+            return Err(Miss::Failed(format!("\"{name}\" could not be fetched: {why}"), far.to));
+        }
+        self.fetching.insert(far.to.clone());
+        self.fetches.push_back(far);
+        coming
+    }
+    pub fn fetch(&mut self) -> Option<Far> { self.fetches.pop_front() }
+    pub fn to_fetch(&self) -> bool { !self.fetches.is_empty() }
+    pub fn fetched(&mut self, far: &Far, result: Result<(), String>) {
+        self.fetching.remove(&far.to);
+        match result { Ok(()) => { self.failed.remove(&far.to); } Err(e) => { self.report("", &format!("{}: {e}", far.url)); self.failed.insert(far.to.clone(), (self.now, e)); } }
+        self.ask_again(Some(&far.to));
+        self.find_pictures(false);
+    }
+    /// Looks for the pictures on the overlay, all of them or those that were not there so far, and fetches them if need be.
+    fn find_pictures(&mut self, all: bool) {
+        let shown: BTreeSet<(String, String)> = self.slots.values().flat_map(|s| s.images().map(|i| (s.me.id.to_string(), i.to_string()))).filter(|k| all || !self.pictures.contains_key(k)).collect();
+        for key in shown { if let Err(e) = self.find_picture(&key) { self.report(&key.0, &e); } }
+    }
+    /// The error: nobody has a file of this name.
+    fn find_picture(&mut self, key: &(String, String)) -> Result<(), String> {
+        match self.file(&key.0, &key.1) {
+            Ok(at) => if self.pictures.get(key).is_none_or(|p| p.1 != at) {
+                self.serial += 1;
+                self.drawn += 1;
+                Arc::make_mut(&mut self.pictures).insert(key.clone(), (self.serial, at));
+            },
+            // Whoever may have it says nothing just now, as while a menu is open: what was found before stays.
+            Err(_) if self.silent(&key.0) => {}
+            Err(e) => {
+                if self.pictures.contains_key(key) { self.drawn += 1; Arc::make_mut(&mut self.pictures).remove(key); }
+                match e {
+                    Miss::Nowhere(e) => return Err(e),
+                    // The player looks at the place where it is missing: before all that is fetched for later.
+                    Miss::Coming(_, to) => if let Some(f) = self.fetches.iter().position(|f| f.to == to).and_then(|i| self.fetches.remove(i)) { self.fetches.push_front(f); },
+                    Miss::Failed(..) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+    /// A plugin has made this file, made it anew or taken it away.
+    pub fn made(&mut self, name: &str) {
+        let shown: Vec<_> = self.slots.values().filter(|s| s.images().any(|i| i == name)).map(|s| (s.me.id.to_string(), name.to_string())).collect();
+        for key in shown { let _ = self.find_picture(&key); }
+    }
+    /// A plugin shows these in one more drawing, and those no longer in the one that was there.
+    fn use_pictures(&mut self, plugin: &str, what: &str, new: BTreeSet<&str>, old: BTreeSet<&str>) {
+        for i in &new {
+            let key = (plugin.to_string(), i.to_string());
+            if !self.pictures.contains_key(&key) && let Err(e) = self.find_picture(&key) { self.report(plugin, &format!("{what}: {e}")); }
+        }
+        let Some(s) = self.slots.get(plugin) else { return };
+        let gone: Vec<_> = old.difference(&new).filter(|o| !s.images().any(|i| i == **o)).map(|o| (plugin.to_string(), o.to_string())).filter(|k| self.pictures.contains_key(k)).collect();
+        for k in gone { Arc::make_mut(&mut self.pictures).remove(&k); }
+    }
+
+    // ---- drawings
+
+    pub fn show(&mut self, plugin: &str, panel: Arc<Panel>) {
+        let Some(s) = self.slots.get_mut(plugin) else { return };
+        if s.panels.get(&panel.id) == Some(&panel) { return; }
+        let old = s.panels.insert(panel.id.clone(), panel.clone());
+        self.drawn += 1;
+        self.use_pictures(plugin, &format!("panel {}", panel.id), panel.images().collect(), old.iter().flat_map(|o| o.images()).collect());
+    }
+    pub fn scene(&self) -> Scene {
+        let skin = self.slots.values().find_map(|s| s.skin.clone()).unwrap_or_else(|| self.plain.clone());
+        let mut all = Scene { serial: self.drawn, player: self.player.clone(), skin, panels: vec![], views: vec![], marks: vec![], own: self.own.clone(), pictures: self.pictures.clone() };
+        for s in self.slots.values().filter(|s| s.awake) {
+            let id = s.me.id.to_string();
+            // A key that does nothing is not shown, nor the words after it.
+            let dead = |p: &Piece| matches!(p, Piece::Key(k, _) if self.keys_taken.contains(&(id.clone(), k.clone())));
+            let now = |p: &Piece| match p { Piece::Key(k, _) => Piece::Key(k.clone(), self.press(&id, k).unwrap_or_default().into()), p => p.clone() };
+            let left = |all: &[Piece]| all.iter().enumerate().filter(|(i, p)| !dead(p) && !(matches!(p, Piece::Text(..)) && *i > 0 && dead(&all[i - 1]))).map(|(_, p)| now(p)).collect();
+            all.panels.extend(s.panels.values().map(|p| (id.clone(), if p.pieces.iter().any(|p| matches!(p, Piece::Key(..))) { Arc::new(Panel { pieces: left(&p.pieces), ..(**p).clone() }) } else { p.clone() })));
+            all.views.extend(s.views.iter().map(|(k, v)| (id.clone(), k.clone(), v.clone())));
+            all.marks.extend(s.marks.iter().map(|(k, m)| (id.clone(), k.clone(), m.clone())));
+        }
+        all
+    }
+
+    // ---- what plugin.rs passes on for a plugin
+
+    /// Whether one more of these is allowed. Each costs a little all the time; without a bound a slip in a loop would cost all there is.
+    pub fn room(&self, me: &Me, what: &'static str, id: &str) -> Result<(), String> {
+        let Some(s) = self.slots.get(&*me.id).filter(|s| s.me == *me) else { return Ok(()) };
+        let (n, there, most) = match what {
+            "watches" => (s.watches.len(), s.watches.contains_key(id), 64),
+            "timers" => (s.timers.len(), s.timers.contains_key(id), 256),
+            "views" => (s.views.len(), s.views.contains_key(id), 16),
+            "lists of marks" => (s.marks.len(), s.marks.contains_key(id), 64),
+            "panels" => (s.panels.len(), s.panels.contains_key(id), 64),
+            _ => (self.jobs.iter().filter(|j| j.me == *me).count(), self.jobs.iter().any(|j| j.me == *me && j.id == id), 16),
+        };
+        if there || n < most { Ok(()) } else { Err(format!("more than {most} {what} at a time")) }
+    }
+    /// None: this life of the plugin is over.
+    pub fn slot(&mut self, me: &Me) -> Option<&mut Slot> { self.slots.get_mut(&*me.id).filter(|s| s.me == *me && !matches!(s.stage, Stage::Stopped(_))) }
+    pub fn watch(&mut self, me: &Me, id: &str, area: Area, every_ms: u32, min: f32, still_ms: u32) {
+        self.serial += 1;
+        let (serial, now, first) = (self.serial, self.now, self.now.div_ceil(self.options.every_ms as u64));
+        let Some(s) = self.slot(me) else { return };
+        s.forget("changed", id);
+        s.watches.insert(id.into(), Watch { serial, area, every_ms, min, still_ms, next: first, reported: None, last: None, rests_since: now });
+    }
+    pub fn unwatch(&mut self, me: &Me, id: &str) { if let Some(s) = self.slot(me) { s.watches.remove(id); s.forget("changed", id); } }
+    pub fn after(&mut self, me: &Me, id: &str, ms: u32) {
+        let now = self.now;
+        let Some(s) = self.slot(me) else { return };
+        s.forget("timer", id);
+        // At least 1, or a plugin that sets it again and again would stop time.
+        let ms = ms.max(1) as u64;
+        s.timers.insert(id.into(), if s.awake { Timer::At(now + ms) } else { Timer::Left(ms) });
+    }
+    pub fn cancel(&mut self, me: &Me, id: &str) { if let Some(s) = self.slot(me) { s.timers.remove(id); s.forget("timer", id); } }
+    pub fn ask(&mut self, me: &Me, id: &str, name: &'static str, near: bool, work: Work) {
+        let Some(asked) = self.slot(me).map(|s| s.asks()) else { return };
+        let job = Job { me: me.clone(), id: id.into(), name, near, asked, work };
+        // In the place of the one it replaces, or who asks again and again would never get its turn.
+        match self.jobs.iter_mut().find(|j| j.me == *me && j.id == id) { Some(j) => *j = job, None => self.jobs.push_back(job) }
+    }
+    pub fn answer(&mut self, me: &Me, id: &str) -> Result<Vec<Place>, String> {
+        self.slot(me).and_then(|s| s.answers.iter().find(|a| a.0 == id).map(|a| a.1.clone())).unwrap_or_else(|| Err(format!("no answer for \"{id}\" yet")))
+    }
+    pub fn hide(&mut self, me: &Me, id: &str) {
+        let Some(s) = self.slot(me) else { return };
+        let Some(old) = s.panels.remove(id) else { return };
+        self.drawn += 1;
+        self.use_pictures(&me.id, "", BTreeSet::new(), old.images().collect());
+    }
+    pub fn view(&mut self, me: &Me, id: &str, view: Option<View>) {
+        let Some(s) = self.slot(me) else { return };
+        match view { Some(v) => { let chart = v.chart.clone(); s.views.insert(id.into(), v); self.shown.insert(chart); } None => if s.views.remove(id).is_none() { return; } }
+        self.drawn += 1;
+    }
+    pub fn marks(&mut self, me: &Me, id: &str, marks: Marks) {
+        let Some(s) = self.slot(me) else { return };
+        if s.marks.get(id).map(|m| &**m) == Some(&marks) { return; }
+        let new = Arc::new(marks);
+        let old = if new.items.is_empty() { s.marks.remove(id) } else { s.marks.insert(id.into(), new.clone()) };
+        if new.items.is_empty() && old.is_none() { return; }
+        self.drawn += 1;
+        self.use_pictures(&me.id, &format!("marks {id}"), new.images().collect(), old.iter().flat_map(|o| o.images()).collect());
+    }
+}
+
+/// Why a file is not there. Each says it in words for the author.
+#[derive(Debug)]
+pub enum Miss {
+    Nowhere(String),
+    /// Being fetched, or as soon as the player agrees; and which file that is: the one asked for, or the list it stands on.
+    Coming(String, PathBuf),
+    /// Not long ago, so it is not tried again yet; and which file that is.
+    Failed(String, PathBuf),
+}
+impl Miss { pub fn why(self) -> String { match self { Miss::Nowhere(w) | Miss::Coming(w, _) | Miss::Failed(w, _) => w } } }
+
+/// How many ticks of the clock are at least this long.
+fn ticks(ms: u32, every: u32) -> u64 { ms.max(1).div_ceil(every) as u64 }

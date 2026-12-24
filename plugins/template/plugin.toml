@@ -1,0 +1,7 @@
+id = "hello"
+name = "你好"                        # what the player reads. All that can stand here: interface/plugin.toml
+version = "0.1.0"
+interface = "0.3"
+
+needs = []
+gives = []

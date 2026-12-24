@@ -1,0 +1,33 @@
+id = "silver"
+name = "白银之城"
+version = "0.1.0"
+interface = "0.3"
+
+gives = ["position@1", "places@1", "taken@1"]
+
+[game]
+id = "silver"
+skin = "skin.toml"
+window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }
+
+# Opaque all of them, so that what lies behind does not show. Not the key at the top right: it changes while Alt is held.
+[[screen]]
+id = "walking"
+looks = [
+    { at = ["bottom-left", 0.094444, -0.055556, 0.051389, 0.019444], file = "looks/enter.png", score = 0.8 },
+    { at = ["top-left", 0.075, 0.171528, 0.019444, 0.019444], file = "looks/j.png", score = 0.8 },
+]
+
+[[screen]]
+id = "map"
+looks = [
+    { at = ["right", -0.053472, -0.210417, 0.016667, 0.016667], file = "looks/plus.png", score = 0.8 },
+    { at = ["bottom-right", -0.0625, -0.103472, 0.031944, 0.031944], file = "looks/filter.png", score = 0.8 },
+]
+
+# Photos and drawings of other players: each is fetched when it is first needed, and stays on this PC. The list comes from tools/silver-data.
+[[data]]
+id = "photos"
+name = "实景照片"
+from = "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@main"
+list = "photos.txt"

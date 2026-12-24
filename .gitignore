@@ -1,0 +1,12 @@
+# 本机数据：录像、截图、下载的工具、游戏的地图和图标、界面样稿
+/local/
+/CLAUDE.local.md
+target/
+plugin.wasm
+# 从游戏画面和玩家地图来的图片和点位，只留在本机
+/plugins/silver/looks/
+/plugins/silver/sheets/
+/plugins/silver/icons/
+/plugins/silver/photos/
+/plugins/silver/photos.txt
+/plugins/silver/places.json

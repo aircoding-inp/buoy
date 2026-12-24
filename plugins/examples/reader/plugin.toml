@@ -1,0 +1,15 @@
+id = "reader"
+name = "位置"
+version = "0.1.0"
+interface = "0.3"
+
+gives = ["position@1"]
+awake-on = ["silver:walking"]
+
+[game]
+id = "silver"
+window = { class = "UnrealWindow", title = ["Made-up game"] }
+
+[[screen]]
+id = "walking"
+looks = [{ at = ["top-right", -0.092593, 0.037037, 0.059259, 0.059259], file = "looks/hud.png", score = 0.8 }]

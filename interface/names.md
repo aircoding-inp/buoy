@@ -1,0 +1,110 @@
+# Names
+
+New words are added here, each with the version of the interface it came with; those without one came with 0.3. A developer's host stops the plugin at a word it does not know and lists the known ones. A player's host goes on:
+
+| unknown | what happens |
+|---|---|
+| look | the piece is drawn with the first look of its kind below |
+| page form | `show` gives an error |
+| fact | is passed on as it is |
+| event, or a new value of one | a host sends only those of the version that plugin.toml names |
+
+The JSON of a fact or page form never changes, not even by a new name in it: that is a new form, `position@2`. Who gives it goes on giving `position@1`, or plugins that need that one never start.
+
+## Events
+
+| kind | id | value |
+|---|---|---|
+| `game` | | `front`, `covered` (another window is in front), `size` (the picture's size changed), `gone` |
+| `screen` | a screen of the game, `silver:walking` | `open`, `closed` |
+| `changed` | the id given to `capture.watch` | |
+| `found` | the id given to `atlas.locate` / `align` | |
+| `fact` | a fact that plugin.toml lists under `needs` or `uses` | `new` (at every publish, and when the publisher of a kept one is loaded), `gone` |
+| `file` | a name asked for when it was not there yet, with `store.file`, `store.prepare` or `sheets.open` | `here`, `failed`. Asked for again at once, it is answered after the next try, half a minute later |
+| `key` | a key from plugin.toml, once for each press, only while the plugin is awake | |
+| `setting` | a setting from plugin.toml | the new value |
+| `page` | what was used on the page | the new value, as JSON |
+| `timer` | the id given to `timer.after` | |
+
+When a plugin first wakes it hears what is so: `game`, every open screen, every fact that is there. So the order in which plugins start does not matter. On each later waking it hears what has changed since, and nothing of a fact that is as it was: read that one.
+While awake it hears of every screen, also of those not in its `awake-on`.
+While a plugin is busy, a `changed`, `found`, `fact` or `timer` replaces a waiting one of the same id. Only a `gone` stays: a fact that was gone in between, also while the plugin slept, is told as `gone` and then `new`.
+
+After a screen of your `awake-on` has closed, answers to searches asked while it was open no longer arrive; after waking, none asked before. Do not wait for them, ask again. Files still come.
+
+All screens are judged by one picture, a few times a second: of one change, `closed` comes before `open`, and both before a `changed` of that picture. For up to 0.3 s a `changed` can already come from the next screen. Only a look at the game closes a screen, not another program's window that covers it. But a box of the game's own over a screen, or a blurred one, hides its looks and closes it: `closed` and soon after `open` can be one visit. When the game ends all are closed.
+
+## Screens
+
+Every game calls these alike, so that a plugin can name them for all games, `*:map`: `walking` (the player moves about in the world), `map` (the large map is open). All others are the game's own.
+Which places a game's own interface takes on them, and what its charts are called, is in README.md of the game's plugin.
+
+## Looks
+
+How high each is in units of `area`, in the look a game has at first; a Chinese character is as wide as three quarters of its line, a digit or Latin letter about half as wide as that. A plate adds 0.026 to the width and 0.017 to the height. Between pieces there is 0.009 side by side, 0.001 one below the other, 0.006 more at a photo. A game's own skin may take a fifth more.
+
+| kind | looks |
+|---|---|
+| text | `text` 0.016, the only one that goes over several lines · `title` 0.019 · `note` 0.015, less important · `number` 0.025, the one number that matters, with its unit: "124 米" · `good` 0.016, `warn` 0.016, in the colour for it |
+| row, column | `plain` · `apart`, a row: the last piece stands at the right edge · `line`, with a line above it, 0.008 with the room around it |
+| image | `icon` 0.022 square, shown as it is, 64 pixels are enough · `photo`, as wide as the panel |
+| arrow | `arrow` 0.039 |
+| key | 0.020 |
+| outline | `pick`, take this one · `drop`, leave it: darkened |
+| mark, its image on a disc, 64 pixels with a clear ground are enough | `stop` 0.019, a place to go to · `next` 0.024, the one to go to now; if it lies outside a view it is held at the edge · `way` 0.017, an entrance to another level |
+
+## Facts
+
+`position@1`, by the game's plugin, which takes it back while it is not sure. Published only when something changes. Lengths in metres, `turn` in degrees clockwise from north: where the player looks. `sure` is from 0 to 1; what is not sure enough is not published, so there is no need to look at it.
+While the player walks it comes up to ten times a second, a little unsteady (in 白银之城 0.1 to 0.3 m), and after a moment of not being sure it can be up to 10 m further on. Found again elsewhere, it is `gone` before it is `new`. It is there only while the picture shows it, mostly on `walking`: after every menu it is `gone` and `new` within half a second, so call the player lost only after a second or more on `walking`, and go on with the last place while the map is open.
+A `chart` is one level of the world, named by the game's plugin; `view` and `marks` use the same names and lengths. Charts that lie above each other share x and y. `floor` is the level's name for the player, empty outdoors; several charts can have the same one. `or`: other charts on which the player may be instead, at the same x and y, because they look alike there; mostly empty. So whoever is on another chart, and does not have this one in `or`, is not near a place, however close x and y are.
+```json
+{"chart":"surface","floor":"","or":[],"x":412.5,"y":-88.0,"turn":31.0,"sure":0.93}
+```
+
+`places@1`, by the game's plugin. Everything that can be collected is in a file, which `store.file` gives; `version` is another text whenever the file is another one.
+```json
+{"file":"places.json","version":"5f5c9871d034bbab"}
+```
+The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is marked * below can be missing.
+```json
+{"charts":[{"id":"surface"},{"id":"tower-b1","floor":"B1","area":"tower-sewer"},{"id":"tower-b2","floor":"B2","area":"tower-sewer"}],
+ "kinds":[{"id":"chest_safe","name":"保险箱","group":"宝箱","image":"icons/chest_safe.png"},{"id":"herb","name":"草药","group":"采集物","image":"","again":true}],
+ "areas":[{"id":"tower","name":"中心环塔","shape":[[800,900],[1300,850],[1000,1300]]},{"id":"tower-sewer","name":"中心环塔·下水道","in":"tower"}],
+ "skills":{"safe":"转到四个数字，门自己打开"},
+ "entrances":[{"id":"E1","chart":"surface","x":797.6,"y":1040.9,"to":"tower-sewer","photo":"photos/E1.jpg","way":"井口在喷泉旁","tip":"先移开井盖"}],
+ "places":[{"id":"S7","kind":"chest_safe","area":"tower-sewer","chart":"tower-b1","or":["tower-b2"],"x":1010.5,"y":980.2,"z":12.0,"name":"保险箱","at":"水渠边",
+   "way":"从东边的梯子下去","tip":"先打完战斗","skill":"safe","code":["0421"],"photo":"photos/S7.jpg","by":"E1","opens":["C3"]},
+  {"id":"C3","kind":"chest_safe","area":"tower-sewer","chart":"tower-b1","x":1012.0,"y":981.5}]}
+```
+
+| of | what |
+|---|---|
+| chart | `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
+| kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it |
+| area | `shape`*: its edge on the charts that have no `area` · `in`*: the area above it |
+| entrance | from a spot on a chart into the area `to`; on which of its floors is not said. `way`*: where it is hidden · `tip`*: how it opens |
+| place | `or`*: other charts that look the same there, so that `position@1` may name one of them · `name`*: if not that of the kind · `at`*: where, in a word or two · `way`*: how to get there · `tip`*: what is special here · `skill`*: how all of its like are done · `code`*: what it asks for · `by`*: the only entrance known to lead there · `opens`*: places that are shut until this one is done · `z`*, `photo`* |
+
+`taken@1`, by the game's plugin, if the game itself shows which places are still to be collected. Ids of `places@1`, all that was seen since the plugin started: `left`, the game shows them; `taken`, it does not though it shows others like them. What is in neither was not seen well enough.
+```json
+{"left":["S7"],"taken":["C3"]}
+```
+
+`items@1`, by an inventory plugin, kept. `whole` is false until the whole bag was seen: a missing item then means "not seen", not "none".
+```json
+{"whole":false,"items":[{"name":"突破材料","count":12,"seen-ms":1766480000000}]}
+```
+
+## Page forms
+
+`home@1` stands on the game's home, every other form is the plugin's page.
+
+`choice@1`: collected and total, areas and kinds to choose from. `got` and `all` count what is switched off too, but not kinds that grow `again`. `left` of a kind counts what is not collected in the areas that are on. An area does not count those in it. Any list may be empty, and so may `image`. In a panel say which it is: nothing there at all, nothing switched on, nothing left on this chart, nothing left anywhere. Events, each for one area or kind; the page shows a change after the next `show`: `area` and `kind`, value `{"id":"…","on":true}`. `recent`* are the last ones collected, the newest first and at most 100, `at` in Unix milliseconds or 0 if that is not known; event `back`, value `{"id":"…"}`: this one is not collected after all. Event `import`: the value is the text of a file with the progress of another program, which the player has picked; add what is new in it.
+```json
+{"number":[19,1056],"areas":[{"id":"tower","name":"中心环塔","in":"","got":0,"all":98,"on":true}],
+ "groups":[{"name":"宝箱","kinds":[{"id":"chest_safe","name":"保险箱","image":"icons/chest_safe.png","left":66,"on":true}]}],
+ "recent":[{"id":"T017","name":"邮筒","area":"临河区","image":"icons/mail.png","at":1766480000000}]}
+```
+
+`home@1`: what the game's home shows for this plugin: the one number the player wants to know, without what is switched off, and what it counts. `{"number":812,"note":"未收集"}`

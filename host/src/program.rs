@@ -1,0 +1,549 @@
+//! The program behind its window: which games and plugins there are, the game that is open, and what the window's page
+//! knows of it. It draws no window of its own and goes on without one.
+//!
+//! The page gets everything as one JSON value whenever something in it has changed, and sends back what the player does as
+//! `{"do": …}`. `Program::order` lists what it may send.
+
+use crate::draw::{paint::Painter, skin::Skin};
+use crate::files::{self, Net, Where};
+use crate::host::{Host, Source};
+use crate::hub::{Game, Hub, Options, Stage};
+use crate::live::{Sight, show};
+use crate::manifest::{Manifest, Window};
+use crate::overlay::{Own, Panel, Pictures, Scene};
+use crate::picture::{Image, Rect};
+use crate::words::{self, For};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub enum Msg {
+    /// From the page.
+    Do(Value),
+    /// Whether there is a window that wants to know.
+    Window(bool),
+    Quit,
+}
+
+type Wake = Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
+/// Tells the program something, from any thread.
+#[derive(Clone)]
+pub struct Line { send: Sender<Msg>, wake: Wake }
+impl Line {
+    pub fn tell(&self, m: Msg) {
+        let _ = self.send.send(m);
+        if let Some(w) = &*self.wake.lock().unwrap_or_else(|e| e.into_inner()) { w(); }
+    }
+}
+
+/// Pictures for the page, by the names it knows them by.
+pub type Shelf = Arc<Mutex<BTreeMap<String, Where>>>;
+
+/// What the program needs of the world around it.
+pub struct World {
+    /// The folder with `plugins`, and the one for all that is kept.
+    pub plugins: PathBuf,
+    pub data: PathBuf,
+    /// Where pictures of the game with this window come from.
+    pub source: Box<dyn Fn(&Window, Arc<Sight>) -> Box<dyn Source> + Send>,
+    /// Which of these windows are there.
+    pub there: Box<dyn Fn(&[&Window]) -> Vec<bool> + Send>,
+    pub net: Box<dyn Fn() -> Result<Box<dyn Net>, String> + Send>,
+    /// Whether the overlay is shown.
+    pub overlay: bool,
+    /// The page's JSON.
+    pub out: Box<dyn Fn(String) + Send>,
+    pub shelf: Shelf,
+    /// Whether a game is being guided, with the window or without.
+    pub guides: Arc<AtomicBool>,
+}
+
+/// What is kept in `program.json`.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept { /// The one chosen last.
+    game: String, games: BTreeMap<String, Of> }
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Of {
+    /// Functions that the player has taken away.
+    off: BTreeSet<String>,
+    /// Whether plugins may fetch from the network, as far as the player has said so.
+    fetch: BTreeMap<String, bool>,
+    /// When it was guided last, in Unix milliseconds.
+    last: u64,
+    /// The numbers of its home then.
+    home: Vec<(String, f64, String)>,
+    ground: Ground,
+}
+/// What the window shows behind everything: the game as it was seen last, a picture of the player's, or none.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Ground { #[default] Last, Own, None }
+impl Ground { fn file(self) -> Option<&'static str> { match self { Ground::Last => Some("last.png"), Ground::Own => Some("own"), Ground::None => None } } }
+
+/// A plugin's folder; `Err`: why it cannot be used. `face`: how the window looks for its game.
+struct Found { folder: PathBuf, is: Result<Manifest, String>, face: Value }
+
+struct Open {
+    game: String,
+    on: Arc<AtomicBool>,
+    /// Why a plugin could not be loaded.
+    faults: BTreeMap<String, String>,
+    /// Panels as they were seen last, each at its fullest: a sleeping plugin shows none, and the player sets them up here.
+    seen: BTreeMap<(String, String), Arc<Panel>>,
+    drawn: u64,
+    state: Game,
+    /// Since when it has been in front, and when a picture of it was taken last.
+    front: Option<Instant>,
+    taken: Option<Instant>,
+}
+
+/// While nothing is guided, the game counts as gone: no picture is taken, no key held, nothing shown.
+struct Gate { on: Arc<AtomicBool>, sight: Arc<Sight>, of: Box<dyn Source> }
+impl Source for Gate {
+    fn game(&mut self, now: u64) -> (Game, (u32, u32)) {
+        if self.on.load(Relaxed) { return self.of.game(now); }
+        self.sight.set_game(None);
+        (Game::Gone, (0, 0))
+    }
+    fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<crate::picture::Picture>> { if self.on.load(Relaxed) { self.of.take(now, parts) } else { None } }
+}
+
+/// The rate of captures until the one that disturbs the game least is known, see docs/interface-notes.md.
+const EVERY_MS: u32 = 100;
+/// How often the page hears of changes while a game is guided.
+const TELL: Duration = Duration::from_millis(100);
+const LOOK: Duration = Duration::from_secs(1);
+/// The picture for the window: some time after the game came to the front, then rarely, because every capture disturbs it.
+const FIRST: Duration = Duration::from_secs(15);
+const AGAIN: Duration = Duration::from_secs(600);
+/// Its part of the game's picture, in shares: without the corners, where games show the map and the player's number. The player
+/// stands left of its middle.
+const PART: (f32, f32, f32, f32) = (0.26, 0.14, 0.60, 0.72);
+
+pub struct Program {
+    world: World,
+    wake: Wake,
+    inbox: Option<Receiver<Msg>>,
+    kept: Kept,
+    plugins: BTreeMap<String, Found>,
+    window: bool,
+    /// The page shows the panels.
+    panels: bool,
+    painter: Option<Painter>,
+    painted: BTreeMap<(String, String), (Arc<Panel>, Own, String, Value)>,
+    /// Pictures of plugins that were found, and the numbers for new names.
+    images: BTreeMap<(String, String), String>,
+    names: u64,
+    /// Which games have a window now.
+    there: BTreeSet<String>,
+    looked: Option<Instant>,
+    told: (Option<Instant>, String),
+    says: (u64, String),
+}
+
+fn name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+
+impl Program {
+    pub fn new(world: World) -> (Program, Line) {
+        let (send, inbox) = channel();
+        let wake = Wake::default();
+        let file = world.data.join("program.json");
+        let mut says = (0, String::new());
+        let kept = match std::fs::read(&file) {
+            Err(_) => Kept::default(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                // Kept for whoever wants to repair it; the next save would write over it.
+                let _ = std::fs::rename(&file, file.with_extension("bad"));
+                says = (1, format!("设置读不出来，已恢复默认：{e}"));
+                Kept::default()
+            }),
+        };
+        let mut p = Program { world, wake: wake.clone(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says };
+        p.scan();
+        (p, Line { send, wake })
+    }
+
+    /// Until told to quit.
+    pub fn run(mut self) {
+        let Some(inbox) = self.inbox.take() else { return };
+        let mut open: Option<(Host, Open)> = None;
+        loop {
+            let m = match &mut open {
+                Some((host, o)) => {
+                    let mut got = None;
+                    host.run(|h| {
+                        self.tick(Some((h, o)));
+                        got = match inbox.try_recv() { Ok(m) => Some(m), Err(TryRecvError::Empty) => None, Err(TryRecvError::Disconnected) => Some(Msg::Quit) };
+                        got.is_some()
+                    });
+                    got
+                }
+                None => {
+                    self.tick(None);
+                    match inbox.recv_timeout(if self.window { LOOK } else { Duration::from_secs(3600) }) { Ok(m) => Some(m), Err(RecvTimeoutError::Timeout) => None, Err(RecvTimeoutError::Disconnected) => Some(Msg::Quit) }
+                }
+            };
+            match m {
+                None => {}
+                Some(Msg::Quit) => break,
+                Some(Msg::Window(on)) => {
+                    self.window = on;
+                    self.told.1.clear();
+                    if !on { self.show_panels(false); self.told.0 = None; }
+                }
+                Some(Msg::Do(v)) => {
+                    self.told.0 = None;
+                    if let Err(e) = self.order(&mut open, &v) { self.says = (self.says.0 + 1, e); }
+                }
+            }
+        }
+        self.close(&mut open);
+    }
+
+    // ---- what there is
+
+    fn scan(&mut self) {
+        let mut all: Vec<PathBuf> = std::fs::read_dir(&self.world.plugins).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| f.join("plugin.toml").is_file() && f.join("plugin.wasm").is_file()).collect();
+        all.sort();
+        self.plugins.clear();
+        for folder in all {
+            let is = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| e.to_string()).and_then(|t| Manifest::read(&t, For::Player));
+            let id = is.as_ref().map_or(name(&folder), |m| m.id.clone());
+            let is = if self.plugins.contains_key(&id) { Err(format!("已有同名插件 {id}")) } else { is };
+            self.plugins.insert(if is.is_ok() { id } else { name(&folder) }, Found { face: face(&folder, is.as_ref().ok()), folder, is });
+        }
+    }
+    fn manifests(&self) -> impl Iterator<Item = &Manifest> { self.plugins.values().filter_map(|f| f.is.as_ref().ok()) }
+    /// The plugin that brings this game.
+    fn bringer(&self, game: &str) -> Option<&Manifest> { self.manifests().find(|m| m.game.as_ref().is_some_and(|g| g.id == game)) }
+    /// What can be added to a game: all that finds there what it needs.
+    fn functions(&self, game: &str) -> Vec<String> {
+        let screens = |m: &&Manifest| m.awake_on.as_ref().is_none_or(|all| all.iter().any(|a| a.starts_with("*:") || a.split(':').next() == Some(game)));
+        let mut fit: Vec<&Manifest> = self.manifests().filter(|m| m.game.is_none()).filter(screens).collect();
+        loop {
+            let gives: BTreeSet<&String> = self.bringer(game).into_iter().chain(fit.iter().copied()).flat_map(|m| &m.gives).collect();
+            let n = fit.len();
+            fit.retain(|m| m.needs.iter().all(|f| gives.contains(f)));
+            if fit.len() == n { return fit.into_iter().map(|m| m.id.clone()).collect(); }
+        }
+    }
+    /// The folder for all that is kept of a game. Not beside `program.json`: a game may have any name.
+    fn state(&self, game: &str) -> PathBuf { self.world.data.join("games").join(game) }
+    fn of(&mut self, game: &str) -> &mut Of { self.kept.games.entry(game.into()).or_default() }
+    fn keep(&mut self) {
+        let r = serde_json::to_vec_pretty(&self.kept).map_err(|e| e.to_string()).and_then(|b| files::put(&self.world.data.join("program.json"), &b));
+        if let Err(e) = r { self.says = (self.says.0 + 1, format!("没能保存：{e}")); }
+    }
+
+    // ---- the game that is open
+
+    fn enter(&mut self, open: &mut Option<(Host, Open)>, game: &str) -> Result<(), String> {
+        if open.as_ref().is_some_and(|o| o.1.game == game) { return Ok(()); }
+        self.close(open);
+        let m = self.bringer(game).ok_or(format!("没有这个游戏：{game}"))?.clone();
+        let window = m.game.as_ref().map(|g| g.window.clone()).ok_or("")?;
+        let (on, sight) = (Arc::new(AtomicBool::new(false)), Arc::new(Sight::default()));
+        let gate = Gate { on: on.clone(), sight: sight.clone(), of: (self.world.source)(&window, sight.clone()) };
+        let agreed = self.of(game).fetch.iter().filter(|f| *f.1).map(|f| f.0.clone()).collect();
+        let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()) };
+        let mut host = Host::new(options, Box::new(gate), (self.world.net)()?, None)?;
+        if self.world.overlay { host.show(sight, show::Options { keys: true, moves: true }); }
+        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(host.waker()));
+        let seen = panels(&std::fs::read(self.state(game).join("panels.json")).unwrap_or_default());
+        let mut o = Open { game: game.into(), on, faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None };
+        self.kept.game = game.into();
+        self.keep();
+        // The page shows the game at once; what its plugins have to say follows.
+        self.tell(Some((&host, &o)));
+        let off = self.of(game).off.clone();
+        for id in std::iter::once(m.id).chain(self.functions(game).into_iter().filter(|f| !off.contains(f))) { self.add(&mut host, &mut o, &id); }
+        *open = Some((host, o));
+        Ok(())
+    }
+    fn add(&self, host: &mut Host, o: &mut Open, id: &str) {
+        o.faults.remove(id);
+        let Some(f) = self.plugins.get(id) else { return };
+        if let Err(e) = host.add(&f.folder) { o.faults.insert(id.into(), e); }
+    }
+    fn close(&mut self, open: &mut Option<(Host, Open)>) {
+        let Some((host, mut o)) = open.take() else { return };
+        self.left(&host, &mut o);
+        self.world.guides.store(false, Relaxed);
+        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        drop(host);
+        self.show_panels(false);
+        self.images.clear();
+        self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    /// The game is no longer in front, or no longer guided: what the window shows of it later is written down.
+    fn left(&mut self, h: &Host, o: &mut Open) {
+        let numbers: Vec<_> = { let hub = h.hub(); hub.slots.values().filter_map(|s| { let (n, note) = number(s.pages.get("home@1")?)?; Some((s.manifest.name.clone(), n, note)) }).collect() };
+        // None yet, if it is left before its plugins have begun.
+        if !numbers.is_empty() { self.of(&o.game).home = numbers; }
+        if o.front.take().is_some() {
+            self.of(&o.game).last = h.hub().now;
+            let r = files::put(&self.state(&o.game).join("panels.json"), &written(&o.seen));
+            if let Err(e) = r { h.hub().report("", &e); }
+        }
+        self.keep();
+    }
+
+    /// Looks at everything once, and tells the page.
+    fn tick(&mut self, mut open: Option<(&Host, &mut Open)>) {
+        if let Some((h, o)) = &mut open {
+            let (state, size, walks) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking"))) };
+            if state != o.state {
+                o.state = state;
+                if state == Game::Front { o.front.get_or_insert_with(Instant::now); } else if o.front.is_some() { self.left(h, o); }
+            }
+            let due = o.front.is_some_and(|f| f.elapsed() >= FIRST) && o.taken.is_none_or(|t| t.elapsed() >= AGAIN);
+            if due && walks && self.of(&o.game).ground == Ground::Last { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join("last.png")); }
+        }
+        if !self.window { return; }
+        if self.looked.is_none_or(|l| l.elapsed() >= LOOK) {
+            self.looked = Some(Instant::now());
+            let games: Vec<(String, &Window)> = self.manifests().filter_map(|m| m.game.as_ref()).map(|g| (g.id.clone(), &g.window)).collect();
+            let there = (self.world.there)(&games.iter().map(|g| g.1).collect::<Vec<_>>());
+            let there = games.into_iter().zip(there).filter(|t| t.1).map(|t| t.0.0).collect();
+            self.there = there;
+        }
+        // While the game runs the host wakes up all the time.
+        let on = open.as_ref().is_some_and(|(_, o)| o.on.load(Relaxed));
+        if on && self.told.0.is_some_and(|t| t.elapsed() < TELL) { return; }
+        self.told.0 = Some(Instant::now());
+        self.tell(open.map(|(h, o)| (h, &*o)));
+    }
+    fn tell(&mut self, open: Option<(&Host, &Open)>) {
+        if !self.window { return; }
+        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "says": [self.says.0, self.says.1] }).to_string();
+        if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
+    }
+
+    // ---- what the page knows
+
+    fn games(&mut self) -> Vec<Value> {
+        let all: Vec<(String, String, Value)> = self.manifests().filter_map(|m| {
+            let g = m.game.as_ref()?;
+            Some((g.id.clone(), m.name.clone(), self.plugins.get(&m.id)?.face.clone()))
+        }).collect();
+        all.into_iter().map(|(id, name, face)| {
+            let ground = self.ground(&id);
+            let of = self.of(&id);
+            json!({ "id": id, "name": name, "face": face, "picture": ground, "ground": of.ground, "last": of.last, "home": of.home.first(), "there": self.there.contains(&id) })
+        }).collect()
+    }
+    fn ground(&mut self, game: &str) -> Option<String> {
+        let file = self.state(game).join(self.of(game).ground.file()?);
+        let at = file.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+        let name = format!("ground-{game}-{at}");
+        let mut shelf = self.world.shelf.lock().unwrap_or_else(|e| e.into_inner());
+        if !shelf.contains_key(&name) { shelf.insert(name.clone(), Where::Disk(file)); }
+        Some(name)
+    }
+    fn opened(&mut self, h: &Host, o: &Open) -> Value {
+        let functions = self.functions(&o.game);
+        let bringer = self.bringer(&o.game).map(|m| m.id.clone()).unwrap_or_default();
+        let mut asked = vec![];
+        let mut plugins = vec![];
+        for id in std::iter::once(bringer.clone()).chain(functions) {
+            let Some(m) = self.plugins.get(&id).and_then(|f| f.is.as_ref().ok()).cloned() else { continue };
+            let is_function = id != bringer;
+            let added = !is_function || !self.of(&o.game).off.contains(&id);
+            let fault = o.faults.get(&id).cloned();
+            let (stage, why, home, mut choice, settings, keys) = {
+                let hub = h.hub();
+                let slot = hub.slots.get(&id);
+                let (stage, why) = match (fault, slot.map(|s| &s.stage)) { (Some(e), _) => ("stopped", e), (_, Some(Stage::Stopped(w))) => ("stopped", w.clone()), (_, Some(Stage::Runs)) => ("runs", String::new()), _ => ("starts", String::new()) };
+                let page = |form: &str| slot.and_then(|s| s.pages.get(form)).filter(|p| words::page(form, p).is_ok()).and_then(|p| serde_json::from_str::<Value>(p).ok());
+                let settings: Vec<Value> = m.setting.iter().map(|s| json!({ "id": s.id, "name": s.name, "value": hub.setting(&id, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
+                let keys: Vec<Value> = m.key.iter().map(|k| json!({ "id": k.id, "name": k.name, "press": hub.press(&id, &k.id).unwrap_or(&k.default), "taken": hub.held_by_others(&id, &k.id) })).collect();
+                (stage, why, page("home@1"), page("choice@1"), settings, keys)
+            };
+            for f in choice.iter_mut().flat_map(images) { let new = f.as_str().filter(|f| !f.is_empty()).and_then(|f| self.image(h, &id, f)); *f = json!(new); }
+            if added { for d in &m.data { asked.push(json!({ "plugin": id, "name": if d.name.is_empty() { &m.name } else { &d.name }, "from": d.from.trim_start_matches("https://").split('/').next(), "on": self.of(&o.game).fetch.get(&id) })); } }
+            plugins.push(json!({ "id": id, "name": m.name, "function": is_function, "added": added, "stage": stage, "why": why, "home": home, "choice": choice, "settings": settings, "keys": keys }));
+        }
+        let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
+        let on = o.on.load(Relaxed);
+        let state = match o.state { _ if !on => "off", Game::Gone => "gone", Game::Covered => "covered", Game::Front => "front" };
+        let moves = h.hub().press("", "").unwrap_or_default().to_string();
+        json!({ "game": o.game, "state": state, "plugins": plugins, "bad": bad, "fetch": asked, "moves": moves, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
+    }
+    /// The page's name for a picture of a plugin.
+    fn image(&mut self, h: &Host, plugin: &str, file: &str) -> Option<String> {
+        let key = (plugin.to_string(), file.to_string());
+        if let Some(n) = self.images.get(&key) { return Some(n.clone()); }
+        let at = h.hub().file(plugin, file).ok()?;
+        let n = self.put(at);
+        self.images.insert(key, n.clone());
+        Some(n)
+    }
+    fn put(&mut self, at: Where) -> String {
+        self.names += 1;
+        let n = format!("p{}", self.names);
+        self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).insert(n.clone(), at);
+        n
+    }
+
+    fn show_panels(&mut self, on: bool) {
+        self.panels = on;
+        if on { return; }
+        self.painter = None;
+        let mut shelf = self.world.shelf.lock().unwrap_or_else(|e| e.into_inner());
+        for p in std::mem::take(&mut self.painted).into_values() { shelf.remove(&p.2); }
+    }
+    /// The panels as the overlay's own painter draws them.
+    fn panels(&mut self, h: &Host, o: &Open) -> Vec<Value> {
+        let (scene, size, all) = {
+            let mut hub = h.hub();
+            let all: Vec<(String, Arc<Panel>, Own)> = o.seen.iter().filter(|((p, _), _)| hub.slots.contains_key(p)).map(|((p, i), panel)| (p.clone(), panel.clone(), hub.own(p, i))).collect();
+            let mut scene = hub.scene();
+            let mut found = Pictures::new();
+            for (plugin, panel, _) in &all { for i in panel.images() { if let Ok(at) = hub.file(plugin, i) { found.insert((plugin.clone(), i.into()), (0, at)); } } }
+            scene.pictures = Arc::new(found);
+            (scene, if hub.size.1 > 0 { hub.size } else { (2560, 1440) }, all)
+        };
+        all.into_iter().filter_map(|(plugin, panel, own)| {
+            let key = (plugin.clone(), panel.id.clone());
+            // Where it lies does not change how it looks.
+            let look = Own { x: 0.0, y: 0.0, ..own };
+            if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, look)) {
+                let image = match self.paint(&scene, &plugin, &panel, look, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
+                let at = json!({ "w": image.w, "h": image.h, "high": size.1 });
+                let name = self.put(Where::Bytes(image.png().ok()?.into()));
+                if let Some(old) = self.painted.insert(key.clone(), (panel, look, name, at)) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
+            }
+            let p = self.painted.get(&key)?;
+            Some(json!({ "plugin": plugin, "id": key.1, "image": p.2, "at": p.3, "size": own.size, "shade": own.shade, "own": own != Own::default() }))
+        }).collect()
+    }
+    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Panel, look: Own, size: (u32, u32)) -> windows::core::Result<Image> {
+        if self.painter.is_none() { self.painter = Some(Painter::new()?); }
+        let Some(painter) = &mut self.painter else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
+        let mut scene = scene.clone();
+        scene.own = [((plugin.to_string(), panel.id.clone()), look)].into();
+        painter.alone(&scene, plugin, panel, size)
+    }
+
+    // ---- what the player does
+
+    fn order(&mut self, open: &mut Option<(Host, Open)>, v: &Value) -> Result<(), String> {
+        let t = |k: &str| v[k].as_str().unwrap_or_default();
+        let on = v["on"].as_bool().unwrap_or_default();
+        match t("do") {
+            // A new page knows nothing yet.
+            "hello" => { self.told.1.clear(); return Ok(()) }
+            "enter" => return self.enter(open, t("game")),
+            // Back to all games: one that is guided goes on.
+            "leave" => { if open.as_ref().is_some_and(|o| !o.1.on.load(Relaxed)) { self.close(open); } return Ok(()) }
+            "say" => return Err(t("text").into()),
+            "scan" => { self.scan(); return Ok(()) }
+            "ground" => return self.set_ground(t("game"), t("how"), t("file")),
+            _ => {}
+        }
+        let (host, o) = open.as_mut().ok_or("no game is open")?;
+        let (plugin, id) = (t("plugin"), t("id"));
+        match t("do") {
+            "start" => {
+                o.on.store(on, Relaxed);
+                self.world.guides.store(on, Relaxed);
+                if !on { self.left(host, o); }
+            }
+            // To its page, which has events of its own.
+            "page" => { let value = match &v["value"] { Value::String(s) => s.clone(), v => v.to_string() }; host.hub().page(plugin, id, &value)?; }
+            "set" => host.hub().set_setting(plugin, id, t("value"))?,
+            "key" => host.hub().set_key(plugin, id, t("press"))?,
+            "put" => {
+                let mut hub = host.hub();
+                let was = hub.own(plugin, id);
+                let n = |k: &str, or: f32| v[k].as_f64().map_or(or, |n| n as f32);
+                hub.put(plugin, id, v["size"].is_number().then(|| Own { size: n("size", 1.0), shade: n("shade", 1.0), ..was }))?;
+            }
+            "panels" => self.show_panels(on),
+            "fetch" => { self.of(&o.game).fetch.insert(plugin.into(), on); self.keep(); host.hub().let_fetch(plugin, on); }
+            "function" => {
+                let off = &mut self.of(&o.game).off;
+                if on { off.remove(id); } else { off.insert(id.into()); }
+                self.keep();
+                if on { self.add(host, o, id); } else { host.remove(id); o.faults.remove(id); o.seen.retain(|k, _| k.0 != id); }
+            }
+            "again" => self.add(host, o, plugin),
+            other => return Err(format!("unknown order \"{other}\"")),
+        }
+        host.wake();
+        Ok(())
+    }
+    fn set_ground(&mut self, game: &str, how: &str, file: &str) -> Result<(), String> {
+        self.bringer(game).ok_or("no such game")?;
+        if how == "own" {
+            let b = std::fs::read(file).map_err(|e| e.to_string())?;
+            Image::decode(&b).map_err(|_| "这张图打不开，请选 PNG、JPG 或 WebP")?;
+            files::put(&self.state(game).join("own"), &b)?;
+        }
+        self.of(game).ground = match how { "own" => Ground::Own, "none" => Ground::None, _ => Ground::Last };
+        self.keep();
+        Ok(())
+    }
+}
+
+fn face(folder: &Path, m: Option<&Manifest>) -> Value {
+    let Some(g) = m.and_then(|m| m.game.as_ref()) else { return Value::Null };
+    let own = g.skin.as_ref().and_then(|s| std::fs::read_to_string(folder.join(s)).ok()).and_then(|t| Skin::read(&t).ok()).unwrap_or_default().window;
+    let colors = [("color", own.color), ("accent", own.accent), ("shade", own.shade), ("sky", own.sky), ("ground", own.ground)].map(|(n, c)| (n.to_string(), json!(c.to_string())));
+    [("title", own.title), ("number", own.number), ("text", own.text)].into_iter().map(|(n, f)| (n.to_string(), json!(f))).chain(colors).collect::<serde_json::Map<_, _>>().into()
+}
+
+fn number(page: &str) -> Option<(f64, String)> { let v: Value = serde_json::from_str(page).ok()?; Some((v["number"].as_f64()?, v["note"].as_str()?.into())) }
+
+/// The places of all names of pictures in a page.
+fn images(choice: &mut Value) -> Vec<&mut Value> {
+    let Some(c) = choice.as_object_mut() else { return vec![] };
+    let mut all = vec![];
+    for (k, v) in c.iter_mut() {
+        let list = v.as_array_mut().into_iter().flatten();
+        match k.as_str() {
+            "groups" => all.extend(list.filter_map(|g| g.get_mut("kinds")?.as_array_mut()).flatten().filter_map(|k| k.get_mut("image"))),
+            "recent" => all.extend(list.filter_map(|r| r.get_mut("image"))),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// A panel says more at one time than at another; the fullest stays.
+fn notice(hub: &Hub, seen: &mut BTreeMap<(String, String), Arc<Panel>>) {
+    for (plugin, p) in hub.scene().panels.into_iter().filter(|(_, p)| p.movable && p.outline().is_none()) {
+        let key = (plugin, p.id.clone());
+        if seen.get(&key).is_none_or(|s| s.pieces.len() <= p.pieces.len()) { seen.insert(key, p); }
+    }
+}
+fn written(seen: &BTreeMap<(String, String), Arc<Panel>>) -> Vec<u8> {
+    json!(seen.iter().map(|((plugin, _), p)| json!({ "plugin": plugin, "panel": **p })).collect::<Vec<_>>()).to_string().into_bytes()
+}
+/// Those that cannot be read are left out: they are only a preview.
+fn panels(b: &[u8]) -> BTreeMap<(String, String), Arc<Panel>> {
+    #[derive(Deserialize)]
+    struct Of { plugin: String, panel: Panel }
+    let all: Vec<Value> = serde_json::from_slice(b).unwrap_or_default();
+    all.into_iter().filter_map(|v| serde_json::from_value::<Of>(v).ok()).map(|o| ((o.plugin, o.panel.id.clone()), Arc::new(o.panel))).collect()
+}
+
+/// A picture for the window, written by a thread of its own: making the file takes a while.
+fn take(h: &Host, size: (u32, u32), to: PathBuf) {
+    let (w, hi) = (size.0 as f32, size.1 as f32);
+    let at = Rect { x: (w * PART.0) as i32, y: (hi * PART.1) as i32, w: (w * PART.2) as u32, h: (hi * PART.3) as u32 };
+    let Some(p) = at.inside(size).and_then(|at| h.picture(at)) else { return };
+    std::thread::spawn(move || {
+        // One that is dark all over says nothing: a loading screen, a black moment.
+        if p.px.chunks_exact(4 * 97).filter(|p| p[..3].iter().any(|c| *c > 40)).count() * 5 < p.px.len() / (4 * 97) { return; }
+        let i = Image { w: p.at.w, h: p.at.h, rgba: p.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect() };
+        if let Err(e) = i.png().and_then(|b| files::put(&to, &b)) { eprintln!("{e}"); }
+    });
+}

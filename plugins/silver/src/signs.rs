@@ -1,0 +1,282 @@
+//! What the minimap says of the places on the list. The game shows a sign on it at each that is still to be collected or
+//! solved, and none where that is done. Measured on the recording: at a place with a sign a tenth of the pixels around it and
+//! more are blue or white, at one without none are.
+//!
+//! No sign can have other reasons, so it counts only for what the game is known to show: two others of the same kind have been
+//! seen with a sign. A puzzle's sign gives way to a yellow disc when the player comes close, until he is well away again; and
+//! what a puzzle opens has none before it is solved.
+use crate::MINIMAP_PX;
+use buoy::json::{self, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Pixels of the minimap that are read, and those around a place that are looked at.
+pub const SIDE: u32 = MINIMAP_PX as u32;
+const ROUND: i32 = 10;
+/// A sign is judged to lie on its place by a little more, or one beside it would look cut off and not aside.
+const WIDE: i32 = 14;
+/// The minimap is darker at times, by a sixth. How bright its arrow is then tells by how much: green, one in thirty is more.
+const ARROW: (i32, i32) = (239, 180);
+/// Pixels from the player: his arrow covers what is nearer, the rim what is further.
+const NEAR: f64 = 22.0;
+/// As long as nothing is known of how near a sign stays.
+const USUAL: f64 = 55.0;
+/// Who has been so near to a puzzle has to be that far away before its sign is back. Seen: gone at 42, back at 75.
+const PUZZLE: (f64, f64) = (60.0, 82.0);
+const FAR: f64 = 88.0;
+/// A sign seen so near stays there for whoever comes a little nearer too.
+const MARGIN: f64 = 6.0;
+/// So close to another one, in metres, nobody can say whose sign it is.
+const CROWDED: f64 = 4.0;
+/// How often a place has to look alike, and for how long.
+const LEFT: u32 = 3;
+const TAKEN: (u32, u64) = (6, 1200);
+pub const EVERY_MS: u64 = 200;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look { Sign, Free, Unclear }
+#[derive(Clone, Copy, PartialEq)]
+enum Sign { Badge, Card }
+
+struct Place { id: String, kind: String, sign: Sign, x: f64, y: f64, crowded: bool, opened_by: Option<String> }
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Is { #[default] Unknown, Left, Free }
+#[derive(Clone, Copy, Default)]
+struct State { is: Is, look: u32, free: bool, since: u64, close: bool }
+
+/// Of a kind: two places at most that were seen with a sign, and how near one was.
+#[derive(Clone, Default)]
+struct Shown { ids: BTreeSet<String>, near: f64 }
+
+#[derive(Default)]
+pub struct Signs { places: Vec<Place>, states: Vec<State>, shown: BTreeMap<String, Shown> }
+
+/// The game shows nothing for paintings, papers, plants and dangers. Inside a house or a cellar it may do otherwise than outside:
+/// that is a kind of its own.
+fn sign(kind: &str) -> Option<Sign> {
+    match kind {
+        "explore_LostPackage" => Some(Sign::Card),
+        k if k.starts_with("gather") || k == "explore_danger" => None,
+        _ => Some(Sign::Badge),
+    }
+}
+
+impl Signs {
+    pub fn read(places: &Value, shown: &Value) -> Signs {
+        let t = |p: &Value, k: &str| p[k].as_str().unwrap_or_default().to_string();
+        let all = || places["places"].as_array().into_iter().flatten();
+        let opened: BTreeMap<&str, String> = all().flat_map(|p| p["opens"].as_array().into_iter().flatten().filter_map(move |o| Some((o.as_str()?, t(p, "id"))))).collect();
+        let mut s = Signs::default();
+        for p in all().filter(|p| p["chart"] == "surface") {
+            let (Some(sign), Some(x), Some(y)) = (sign(&t(p, "kind")), p["x"].as_f64(), p["y"].as_f64()) else { continue };
+            let inside = p["by"].is_string() || ["室内", "二层", "仓库"].iter().any(|w| t(p, "at").contains(w));
+            let id = t(p, "id");
+            s.places.push(Place { kind: t(p, "kind") + if inside { " inside" } else { "" }, sign, x, y, crowded: false, opened_by: opened.get(id.as_str()).cloned(), id });
+        }
+        for i in 0..s.places.len() {
+            let (x, y) = (s.places[i].x, s.places[i].y);
+            s.places[i].crowded = s.places.iter().enumerate().any(|(j, o)| i != j && buoy::far(o.x - x, o.y - y) < CROWDED);
+        }
+        s.states = vec![State::default(); s.places.len()];
+        for (k, v) in shown.as_object().into_iter().flatten() {
+            s.shown.insert(k.clone(), Shown { ids: v["ids"].as_array().into_iter().flatten().filter_map(|i| Some(i.as_str()?.to_string())).collect(), near: v["near"].as_f64().unwrap_or(FAR) });
+        }
+        s
+    }
+
+    /// The player stood at (x, y) when this picture was taken; `middle`: his pixel, `sight`: metres in a pixel. Whether
+    /// anything is known now that was not before.
+    pub fn look(&mut self, now: u64, (x, y): (f64, f64), middle: (f64, f64), sight: f64, px: &[u8]) -> bool {
+        let mut new = false;
+        let Some(light) = light(px, middle) else { return false };
+        for i in 0..self.places.len() {
+            let p = &self.places[i];
+            let (dx, dy) = ((p.x - x) / sight, (p.y - y) / sight);
+            let away = buoy::far(dx, dy);
+            let puzzle = p.kind.starts_with("explore") && p.sign == Sign::Badge;
+            if away < PUZZLE.0 { self.states[i].close = true; } else if away > PUZZLE.1 { self.states[i].close = false; }
+            if away > FAR { continue; }
+            let look = look(px, light, ((middle.0 + dx).round() as i32, (middle.1 + dy).round() as i32), p.sign);
+            let shown = self.shown.get(&p.kind);
+            // Close to a puzzle its sign is gone; of the others it is seen whether that is so.
+            let least = if !puzzle { shown.map_or(USUAL, |s| s.near - MARGIN).clamp(NEAR, USUAL) } else if self.states[i].close { PUZZLE.1 } else { PUZZLE.0 };
+            let free = match look { Look::Sign if !p.crowded => false, Look::Free if away >= least => true, _ => continue };
+            let s = &mut self.states[i];
+            if s.look == 0 || s.free != free { (s.look, s.free, s.since) = (0, free, now); }
+            s.look = (s.look + 1).min(1000);
+            let is = match free { true if s.look >= TAKEN.0 && now >= s.since + TAKEN.1 => Is::Free, false if s.look >= LEFT => Is::Left, _ => continue };
+            if s.is != is { s.is = is; new = true; }
+            if is == Is::Left {
+                let k = self.shown.entry(p.kind.clone()).or_insert(Shown { near: FAR, ..Shown::default() });
+                if k.ids.len() < 2 { new |= k.ids.insert(p.id.clone()); }
+                if away < k.near - 1.0 { k.near = away; }
+            }
+        }
+        new
+    }
+
+    /// The ids of what is left and of what is taken.
+    pub fn fact(&self) -> Value {
+        let of = |is: Is| (0..self.places.len()).filter(move |&i| self.states[i].is == is);
+        let left: Vec<&str> = of(Is::Left).map(|i| self.places[i].id.as_str()).collect();
+        // The player can switch signs off: while none was seen, none missing says nothing.
+        let mut taken: BTreeMap<&str, Option<&str>> = if left.is_empty() { BTreeMap::new() } else {
+            of(Is::Free).map(|i| &self.places[i]).filter(|p| self.shown.get(&p.kind).is_some_and(|s| s.ids.len() > 1)).map(|p| (p.id.as_str(), p.opened_by.as_deref())).collect()
+        };
+        let done: BTreeSet<&str> = taken.keys().copied().collect();
+        taken.retain(|_, by| by.is_none_or(|b| done.contains(b)));
+        json!({ "left": left, "taken": taken.keys().collect::<Vec<_>>() })
+    }
+    pub fn shown(&self) -> Value {
+        Value::Object(self.shown.iter().map(|(k, s)| (k.clone(), json!({ "ids": s.ids, "near": s.near.round() }))).collect::<json::Map<_, _>>())
+    }
+}
+
+/// What brings the picture to its usual brightness, in 256ths; none if it is too dark to say anything.
+fn light(px: &[u8], (x, y): (f64, f64)) -> Option<i32> {
+    let (x, y, side) = (x as i32, y as i32, SIDE as i32);
+    let mut all: Vec<u8> = (-WIDE..WIDE).flat_map(|dy| (-WIDE..WIDE).map(move |dx| px[(((y + dy) * side + x + dx) * 4 + 1) as usize])).collect();
+    let n = all.len() * 97 / 100;
+    let bright = *all.select_nth_unstable(n).1 as i32;
+    (bright >= ARROW.1).then(|| (ARROW.0 * 256 / bright).max(256))
+}
+
+fn look(px: &[u8], light: i32, (x, y): (i32, i32), sign: Sign) -> Look {
+    let side = SIDE as i32;
+    if x < WIDE || y < WIDE || x + WIDE >= side || y + WIDE >= side { return Look::Unclear; }
+    let (mut blue, mut white, mut cyan, mut gold, mut at, mut n) = (0, 0, 0, 0, (0, 0), 0);
+    for (dx, dy) in (-WIDE..=WIDE).flat_map(|dy| (-WIDE..=WIDE).map(move |dx| (dx, dy))) {
+        let i = (((y + dy) * side + x + dx) * 4) as usize;
+        let [r, g, b] = [0, 1, 2].map(|c| (px[i + c] as i32 * light >> 8).min(255));
+        let is_blue = b - r >= 30 && (95..=215).contains(&b) && b >= g + 12 && r <= 130;
+        let is_white = r.min(g).min(b) >= 205;
+        if is_blue || is_white { (at, n) = ((at.0 + dx, at.1 + dy), n + 1); }
+        if dx.abs().max(dy.abs()) > ROUND { continue; }
+        blue += is_blue as i32;
+        white += is_white as i32;
+        cyan += (b >= 170 && b - r >= 50) as i32;
+        gold += (r >= 190 && g >= 165 && r - b >= 32) as i32;
+    }
+    let part = |n: i32| n as f32 / ((2 * ROUND + 1) * (2 * ROUND + 1)) as f32;
+    if part(white) < 0.01 && part(blue) < 0.03 && part(cyan) < 0.01 && part(gold) < 0.05 { return Look::Free; }
+    // A sign lies right on its place; one of something else that reaches in does not. Signs of tasks are cyan and white.
+    let right = at.0.abs().max(at.1.abs()) <= 3 * n;
+    let like = match sign { Sign::Badge => part(blue) >= 0.08 && part(white) >= 0.08, Sign::Card => part(white) >= 0.15 && part(blue) < 0.05 };
+    if right && like && part(cyan) < 0.09 { Look::Sign } else { Look::Unclear }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PER: f64 = 0.4;
+    struct Walk { s: Signs, now: u64, signs: Vec<(f64, f64, bool)>, dim: f32 }
+    impl Walk {
+        fn new(places: Value, shown: Value) -> Walk { Walk { s: Signs::read(&json!({ "places": places }), &shown), now: 0, signs: vec![], dim: 1.0 } }
+        /// He stands there for so many looks; signs are at these places in metres, a badge or a card.
+        fn at(&mut self, x: f64, looks: u32) {
+            let mut px = [90, 80, 70, 255].repeat((SIDE * SIDE) as usize);
+            for (x, y) in (100..112).flat_map(|y| (100..112).map(move |x| (x, y))) { px[(y * SIDE as usize + x) * 4..][..3].copy_from_slice(&[247, 239, 190]); }
+            for &(sx, sy, badge) in &self.signs {
+                let (cx, cy) = (106 + ((sx - x) / PER) as i32, 106 + (sy / PER) as i32);
+                for (dx, dy) in (-11..=11).flat_map(|dy| (-11..=11).map(move |dx| (dx, dy))) {
+                    let (px_x, px_y) = (cx + dx, cy + dy);
+                    if !(0..SIDE as i32).contains(&px_x) || !(0..SIDE as i32).contains(&px_y) { continue; }
+                    let white = if badge { (dx as i32).abs() < 4 && (dy as i32).abs() < 7 } else { true };
+                    let i = ((px_y * SIDE as i32 + px_x) * 4) as usize;
+                    px[i..i + 3].copy_from_slice(if white { &[240, 240, 240] } else { &[60, 85, 150] });
+                }
+            }
+            for p in px.iter_mut() { *p = (*p as f32 * self.dim) as u8; }
+            for _ in 0..looks { self.now += EVERY_MS; self.s.look(self.now, (x, 0.0), (106.0, 106.0), PER, &px); }
+        }
+        fn told(&self) -> (Vec<String>, Vec<String>) {
+            let f = self.s.fact();
+            let of = |k: &str| f[k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            (of("left"), of("taken"))
+        }
+    }
+    fn chest(id: &str, x: f64) -> Value { json!({ "id": id, "kind": "chest_white", "chart": "surface", "x": x, "y": 0.0 }) }
+    fn texts(all: &[&str]) -> Vec<String> { all.iter().map(|t| t.to_string()).collect() }
+
+    #[test]
+    fn a_missing_sign_counts_once_others_were_seen() {
+        let mut w = Walk::new(json!([chest("A", 30.0), chest("B", 100.0), chest("C", 170.0)]), json!({}));
+        w.at(0.0, 20);
+        assert_eq!(w.told(), (vec![], vec![]));
+        w.signs = vec![(100.0, 0.0, true), (170.0, 0.0, true)];
+        w.at(70.0, 3);
+        assert_eq!(w.told(), (texts(&["B"]), vec![]));
+        w.at(140.0, 2);
+        assert_eq!(w.told().0, texts(&["B"]));
+        w.at(140.0, 1);
+        assert_eq!(w.told(), (texts(&["B", "C"]), texts(&["A"])));
+        // Kept for the next time, but one sign has to be seen again.
+        let shown = w.s.shown();
+        let mut w = Walk::new(json!([chest("A", 30.0), chest("B", 100.0), chest("C", 170.0)]), shown);
+        w.at(0.0, 20);
+        assert_eq!(w.told(), (vec![], vec![]));
+        w.signs = vec![(100.0, 0.0, true)];
+        w.at(70.0, 3);
+        assert_eq!(w.told(), (texts(&["B"]), texts(&["A"])));
+        // Opened: its sign is gone. Not while he stands on it, nor at once.
+        w.signs.clear();
+        w.at(100.0, 20);
+        w.at(75.0, 5);
+        assert_eq!(w.told().0, texts(&["B"]));
+    }
+    #[test]
+    fn opened_and_walked_away() {
+        let known = json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 } });
+        let mut w = Walk::new(json!([chest("A", 30.0), chest("B", 60.0)]), known);
+        w.signs = vec![(30.0, 0.0, true), (60.0, 0.0, true)];
+        w.at(15.0, 3);
+        w.at(35.0, 3);
+        assert_eq!(w.told(), (texts(&["A", "B"]), vec![]));
+        w.signs.remove(0);
+        w.at(31.0, 30);
+        assert_eq!(w.told().1, texts(&[]));
+        w.at(40.0, 7);
+        assert_eq!(w.told(), (texts(&["B"]), texts(&["A"])));
+        // It was not so after all; and in the dark signs are signs too.
+        w.dim = 0.8;
+        w.signs.push((30.0, 0.0, true));
+        w.at(40.0, 3);
+        assert_eq!(w.told(), (texts(&["A", "B"]), vec![]));
+    }
+    #[test]
+    fn what_a_puzzle_opens() {
+        let shown = json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 }, "explore_grid": { "ids": ["X", "Y"], "near": 30 } });
+        let places = json!([{ "id": "P", "kind": "explore_grid", "chart": "surface", "x": 30.0, "y": 0.0, "opens": ["A"] }, { "id": "A", "kind": "chest_white", "chart": "surface", "x": 24.0, "y": 20.0 }, chest("B", -30.0)]);
+        let mut w = Walk::new(places, shown);
+        w.signs = vec![(30.0, 0.0, true), (-30.0, 0.0, true)];
+        w.at(0.0, 20);
+        assert_eq!(w.told(), (texts(&["P", "B"]), vec![]));
+        // Close to it the sign gives way, and stays away for a while; that is not solved.
+        w.signs.remove(0);
+        for x in [15.0, 0.0] { w.at(x, 20); assert_eq!(w.told().0, texts(&["P", "B"])); }
+        // Solved: now its chest shows. Whoever comes back sees it. Later that is taken too.
+        w.signs.push((24.0, 20.0, true));
+        w.at(-10.0, 1);
+        w.at(2.0, 8);
+        assert_eq!(w.told(), (texts(&["A", "B"]), texts(&["P"])));
+        w.signs.pop();
+        w.at(2.0, 8);
+        assert_eq!(w.told(), (texts(&["B"]), texts(&["A", "P"])));
+    }
+    #[test]
+    fn signs_of_other_things() {
+        let shown = json!({ "explore_LostPackage": { "ids": ["X", "Y"], "near": 25 } });
+        let mut w = Walk::new(json!([{ "id": "L", "kind": "explore_LostPackage", "chart": "surface", "x": 30.0, "y": 0.0 }, { "id": "G", "kind": "gather_paper", "chart": "surface", "x": -30.0, "y": 0.0 }, chest("C", 60.0), chest("D", 62.0)]), shown);
+        // A badge on a package's place, one beside it, one on two chests that stand together.
+        w.signs = vec![(30.0, 0.0, true), (-30.0, 0.0, true), (61.0, 0.0, true)];
+        w.at(0.0, 20);
+        w.at(30.0, 20);
+        assert_eq!(w.told(), (vec![], vec![]));
+        w.signs[0] = (30.0, 2.6, false);
+        w.at(0.0, 20);
+        assert_eq!(w.told(), (vec![], vec![]));
+        w.signs[0] = (30.0, 0.0, false);
+        w.at(0.0, 20);
+        assert_eq!(w.told(), (texts(&["L"]), vec![]));
+    }
+}

@@ -1,0 +1,198 @@
+package overlay:plugin@0.3.0;
+
+/// All a plugin can see or do. No file, network, process, input or clock of its own.
+///
+/// How this file grows: the host may offer NEW functions, NEW interfaces, and NEW types that only those use. Each is marked
+/// `@since(version = …)`, and the version goes up: 1.0.0, 1.1.0. Nothing else, because plugins built before would no longer load:
+/// - A published function or type never changes, nor does what it means. Not even an optional parameter, a field of a
+///   record or a case of an enum can be added; what needs one is a new function or type with a name of its own.
+/// - There is no third export. What the host has to tell is an event.
+/// Whatever may get new members (events, looks, page forms, facts) is a word from names.md, which also says what a
+/// player's host does with one it does not know. A developer's host stops and lists the known ones.
+/// So a plugin runs unchanged in every later 1.x, and in an earlier one that has all it uses, whichever it was built with.
+/// Before 1.0.0 this holds within 0.3.x. 0.4.0 and 1.0.0 may change anything, and every plugin has to be built again,
+/// even if nothing has changed: none loads in a host of another major version. host/tests/growth.rs watches over all this.
+///
+/// Ids are each plugin's own. One used again replaces what had it. Taking away one that is not there does nothing.
+/// Every function may be called in `start` too.
+
+interface types {
+  /// On a sheet or a chart: x grows to the east, y to the south.
+  /// Every `turn` is in degrees clockwise. Of a picture or a view it tells which direction points up in it; 0 is north.
+  record point { x: f64, y: f64 }
+  enum corner { top-left, top, top-right, left, middle, right, bottom-left, bottom, bottom-right }
+  /// A part of the game's picture; x and y lead from the corner to the part's top left:
+  /// from a right corner x is negative, from a bottom one y. `top` is the middle of that edge, `middle` that of the picture.
+  /// 1 is the height of the largest 16:9 picture that fits into the game's: game interfaces scale that way.
+  record area { origin: corner, x: f32, y: f32, w: f32, h: f32 }
+  /// Pixels of a frame.
+  record cut { x: u32, y: u32, w: u32, h: u32 }
+}
+
+/// Reading the screen. All plugins share one capture.
+interface capture {
+  use types.{area, cut};
+  enum format { gray8, rgba8 }
+  /// Stays in the host. Only what is read gets copied.
+  resource frame {
+    /// The game's own pixels: the same area has more of them in a larger picture.
+    size: func() -> tuple<u32, u32>;
+    /// Shrinks by averaging; made larger, pixels repeat. A `part` that reaches out of the frame stops the plugin.
+    read: func(part: cut, scaled-to: tuple<u32, u32>, format: format) -> list<u8>;
+  }
+  /// Width and height of the game's picture in units of `area`.
+  size: func() -> tuple<f32, f32>;
+  /// Looks at an area every so often while the plugin is awake. A `changed` event comes for the first look, also
+  /// after each waking, and when more than `min-change` (a share, 0 to 1) of the area differs from the last reported
+  /// one; with `still-ms` above 0 only once it has then been at rest for that long, the first time too. At rest: no look
+  /// differs from the one before by more than `min-change`. With 0 any one cell is enough. While nothing changes no event comes:
+  /// what was seen last still holds. Time that passes, or a second look to make sure, needs a timer.
+  /// Compared is a grey copy of at most 64 x 64; a cell differs by more than 10 of 255. So watch a small area for small print.
+  /// Looks are at least `every-ms` apart, and later where that lets several watches share a picture.
+  watch: func(id: string, area: area, every-ms: u32, min-change: f32, still-ms: u32) -> result<_, string>;
+  unwatch: func(id: string);
+  /// During a `changed` event, an area inside the watched one is cut from the very picture the event was judged on, at no
+  /// further cost; if several come together, from the newest that holds it.
+  /// Any other comes from a picture up to about 0.1 s old, or one is taken for it, which disturbs the game: at most 8 in 0.1 s, then none.
+  /// To read several places of one moment, look at one area that holds them all.
+  /// Without the overlay's own drawings. The frame is as large as the area: what lies outside the picture is black.
+  /// None if all of it does, or while the game is not in front.
+  look: func(at: area) -> option<frame>;
+}
+
+/// Where is this small picture on that large one? Done on the host's threads; `found` tells when.
+/// A new search replaces a waiting one of the same id, so searches cannot pile up. One already running may still answer first:
+/// where it matters which picture an answer belongs to, use a new id for each.
+interface atlas {
+  use types.{point};
+  use capture.{frame};
+  /// Loaded when made, freed when dropped: keep only the sheets needed now.
+  resource sheets { open: static func(files: list<string>) -> result<sheets, string>; }
+  /// `sheet`: counted from 0, in the order given to `open`. `at`: the sheet's point under the middle of the picture, in
+  /// pixels from the sheet's top left. `scale`: sheet pixels per picture pixel. `score`: 1 is identical; try out
+  /// how much is enough. `runner-up`: the best score at another spot searched on that sheet; 0 if there is none.
+  record place { sheet: u32, at: point, scale: f64, turn: f32, score: f32, runner-up: f32 }
+  /// Square and grey; mask 0 leaves a pixel out.
+  record patch { side: u32, gray: list<u8>, mask: list<u8> }
+  /// Tries exactly these turns and scales; neither list may be empty. `near`: only within `radius` sheet pixels of these
+  /// points, on their sheets; the rest of a `place` does not count here. Empty: all of every sheet.
+  record search { turns: list<f32>, scales: list<f32>, near: list<place>, radius: f32 }
+  /// For a small picture that may be turned, such as a minimap.
+  locate: func(id: string, on: borrow<sheets>, what: patch, how: search);
+  /// For a map that fills the frame and is not turned, such as the open world map; finds the scale too.
+  /// `near`: the last answer, or empty.
+  align: func(id: string, on: borrow<sheets>, view: borrow<frame>, near: list<place>);
+  /// The best place on every sheet searched, best first; empty if nothing was like it. Kept until the next answer of
+  /// that id, or until 16 newer ones have come.
+  places: func(id: string) -> result<list<place>, string>;
+}
+
+/// What one plugin has found out and any other may use: "position@1", "items@1".
+/// Plugins never name each other. The payload is JSON; names.md shows its form.
+interface facts {
+  record fact { payload: string, at-ms: u64 }
+  /// No payload takes it back. The host also takes it back when the publisher stops, though not when it
+  /// sleeps, unless `keep` is set: then it outlasts restarts, written within a few seconds of the last change.
+  /// Each fact of a game has one publisher; if two plugins offer it, the player chooses.
+  /// At most 1 MB; more belongs into a file.
+  publish: func(name: string, payload: option<string>, keep: bool) -> result<_, string>;
+  /// `at-ms`: when it was published, not when the picture was taken: too rough for speeds over less than a second.
+  read: func(name: string) -> option<fact>;
+}
+
+/// Drawing over the game, built from pieces. `look` says what a piece is ("title", "note", "number", "good");
+/// the game's skin turns that into font, size and colour, names.md says how much room each takes. Clicks go through to the game.
+/// A sleeping plugin's drawings are hidden, its marks too, on whosever view they are: to have them on the large map, name
+/// `*:map` in `awake-on`. On waking they are back before its first event, so hide what may be old by then
+/// at `closed`, and at `game` `covered`.
+interface overlay {
+  use types.{area, point};
+  resource panel {
+    /// `at` is the most room it may take. It is only as large as its pieces and stands at that side of `at` from which that is
+    /// measured: with `top-right` in its top right corner, with `bottom` at the middle of its lower edge; pieces lean the same way.
+    /// With an `apart` row or a photo it is always as wide as `at`, however long the texts are, and pieces begin at the left.
+    /// "text" goes over several lines, all other text ends in "…" where there is no more room, the widest piece of a row first.
+    /// If all is too high, photos are cut at top and bottom, down to 40 % of their height or of the area's; then everything is drawn smaller,
+    /// down to 60 %; the rest is cut off. `buoy-dev run --picture` tells how large it came out.
+    /// A `movable` one the player can drag, scale and fade, when they choose to in the program; the host remembers how, by the id.
+    constructor(id: string, at: area, movable: bool);
+    /// Pieces stand one below the other, in a row side by side. They lie on one plate. At most 8 rows and columns within each other.
+    row: func(look: string);
+    column: func(look: string);
+    /// Closes the last row or column. `show` closes those still open.
+    end: func();
+    text: func(text: string, look: string);
+    /// Left out while the file is not there, and drawn as soon as it is; no `file` event tells of it. Made anew with `store.set`,
+    /// it is drawn anew. One that was found with a fact's publisher stays while that fact is gone.
+    image: func(file: string, look: string);
+    /// 0 is up on the screen. To a target: its direction on the chart, less the player's `turn`.
+    /// The host glides to a new value the short way round, so a few a second look smooth, and any number of turns may be in it.
+    arrow: func(turn: f32, look: string);
+    /// The key the player has set for this action. While another program holds it, it is left out, and so is a text right after it:
+    /// that is the place for what it does.
+    key: func(id: string);
+    /// A line around the whole area, for pointing at something on the screen. Other pieces stand in it, at the bottom.
+    outline: func(look: string);
+    /// Replaces the panel of that id. Only what differs is drawn again. More can be added to a panel and `show` called again.
+    show: func();
+  }
+  hide: func(id: string);
+  /// A map on the screen: where it is and what it shows. `origin`: the chart's point under the middle of `on`;
+  /// `scale`: chart units for 1 of `area`; 600 if 120 m are seen across a width of 0.2. The host glides to
+  /// new values here too. Goes away with the plugin that set it.
+  view: func(id: string, chart: string, on: area, round: bool, origin: point, scale: f64, turn: f32);
+  end-view: func(id: string);
+  record mark { at: point, image: string, look: string }
+  /// Sent once, by any plugin; drawn on every view of that chart. An id is one list on one chart: sent again for another
+  /// chart it moves there, an empty list removes it. Without an `image`, or while its file is not there, there is a dot. `path` joins
+  /// them in their order, starting where `position@1` was last if that is on this chart; the first stretch is the clearest.
+  /// `next` lies above `way`, that above `stop`, else the later one above the earlier.
+  marks: func(id: string, chart: string, path: bool, items: list<mark>);
+}
+
+/// The plugin's page in the program window: data only, drawn in the game's own style.
+/// `form` names its shape, such as "choice@1"; the last one of each form stays. What the player does comes back as
+/// `page` events.
+interface page {
+  show: func(form: string, payload: string) -> result<_, string>;
+}
+
+interface store {
+  get: func(key: string) -> option<list<u8>>;
+  /// Costs little, however often it is called: written every few seconds and when the program ends; a crash may lose the last ones. An error means that the value was refused:
+  /// all keys and values together may take 4 MB.
+  set: func(key: string, value: option<list<u8>>) -> result<_, string>;
+  /// Every file name given to a function is looked for in the plugin's folder, in the lists of its data sources, and among its
+  /// own keys of `set`, so a file can also be made, such as a picture for a panel; then in the same places of the publishers of the facts it `needs`, while
+  /// the fact is there. A name found nowhere is an error and asks nobody on the network. An error also while the file is
+  /// being fetched or the player has not agreed to that: a `file` event tells how that ended. Pictures are PNG, JPEG or WebP
+  /// of at most 64 million pixels. Names may hold any letters: "icons/宝箱.png". What the player changes in the folder counts from the next start.
+  file: func(name: string) -> result<list<u8>, string>;
+  /// Fetches files early, such as the photos of the next stops.
+  prepare: func(names: list<string>);
+}
+
+interface timer {
+  /// Once. Set again or cancelled, an event of it that still waits is dropped.
+  after: func(id: string, ms: u32);
+  cancel: func(id: string);
+}
+
+/// plugin.toml says the rest and is read without starting the plugin: the game, how to recognise screens,
+/// on which screens the plugin is awake, facts, keys, settings, data sources.
+/// It runs for the game the player has chosen; each game has its own facts and its own `store`.
+/// Asleep means: no events, no watching, timers paused. So it is whenever the game is not in front or no screen of `awake-on`
+/// is open. The events that put a plugin to sleep still reach it; what changes later it hears on waking.
+/// `setting`, `page` and `file` events come even then, but drawings stay hidden: ask `facts.read` then, for a fact you remember
+/// may be gone. Its keys go to the game meanwhile.
+world plugin {
+  import capture; import atlas; import facts; import overlay; import page; import store; import timer;
+  import log: func(text: string);
+  record event { kind: string, id: string, value: string }
+  /// `now-ms` is Unix time. Limits: 2 s for `start`, 0.5 s for `handle`, not counting the host's work, and a quarter
+  /// of a core over 10 s; 64 MB. There are others, far above what can be meant: 64 watches or panels, 256 timers, 1000 pieces in
+  /// a panel. A plugin that goes beyond one is stopped, and told which.
+  export start: func(now-ms: u64, settings: list<tuple<string, string>>);
+  /// Several events can come at once, in the order in which they happened: go through all, then draw once.
+  export handle: func(now-ms: u64, events: list<event>);
+}

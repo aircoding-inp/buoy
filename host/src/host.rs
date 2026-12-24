@@ -1,0 +1,392 @@
+//! Drives the hub: takes the pictures, hands events to the plugins' threads, and lets time pass, for real or in a replay.
+//!
+//! In a replay time stands still while anything works. Plugins run one after the other in the order of their ids, and
+//! answers and files arrive after a fixed time, so that the same recording always gives the same.
+
+use crate::contract::Event;
+use crate::files::{self, Far, Net};
+use crate::hub::{Copies, Game, Hub, Job, Me, Options, Order, Stage, Want};
+use crate::live::{Sight, show};
+use crate::manifest::Manifest;
+use crate::picture::{Picture, Rect, Shot};
+use crate::plugin::{self, Ctx};
+use std::collections::BTreeMap;
+use std::os::windows::{fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc::channel};
+use std::time::{Duration, Instant};
+use wasmtime::component::Linker;
+use wasmtime::Engine;
+use windows::Win32::{Foundation::HANDLE, System::Threading::*};
+
+/// Where pictures of the game come from: the screen, a recording, a test.
+pub trait Source: Send {
+    /// How the game's window is now, and the size of its picture.
+    fn game(&mut self, now: u64) -> (Game, (u32, u32));
+    /// Parts of the picture, all inside it and all of one moment, in the order asked for. None if it cannot be read now.
+    fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>>;
+}
+
+/// The source, and what it gave last.
+pub struct Eye { source: Box<dyn Source>, size: (u32, u32), last: Vec<(u64, Arc<Picture>)> }
+
+impl Eye {
+    fn game(&mut self, now: u64) -> (Game, (u32, u32)) {
+        let g = self.source.game(now);
+        if g.0 != Game::Front || g.1 != self.size { self.last.clear(); self.size = g.1; }
+        g
+    }
+    fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Arc<Picture>>> {
+        let all: Vec<Arc<Picture>> = self.source.take(now, parts)?.into_iter().map(Arc::new).collect();
+        self.last.retain(|l| l.0 == now);
+        self.last.extend(all.iter().map(|p| (now, p.clone())));
+        Some(all)
+    }
+    /// The latest picture that has this part, if it is younger than `most`: every capture disturbs the game.
+    pub fn last(&self, now: u64, at: &Rect, most: u64) -> Option<Arc<Picture>> { self.last.iter().rev().find(|l| now < l.0 + most && l.1.at.holds(at)).map(|l| l.1.clone()) }
+    pub fn anew(&mut self, now: u64, at: Rect) -> Option<Arc<Picture>> { self.take(now, &[at])?.pop() }
+}
+
+/// Wakes one thread; a ring while nobody waits is not lost.
+pub struct Bell { rung: OwnedHandle, timer: OwnedHandle }
+
+impl Bell {
+    fn new() -> Result<Bell, String> {
+        // The usual ways to wait are up to 15 ms late, too much for a clock of captures.
+        // SAFETY: both are new, and closed by their owner alone.
+        unsafe {
+            let own = |h: windows::core::Result<HANDLE>| h.map(|h| OwnedHandle::from_raw_handle(h.0)).map_err(|e| e.to_string());
+            Ok(Bell { rung: own(CreateEventW(None, false, false, None))?, timer: own(CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0))? })
+        }
+    }
+    pub fn ring(&self) {
+        // SAFETY: it lives as long as this.
+        let _ = unsafe { SetEvent(HANDLE(self.rung.as_raw_handle())) };
+    }
+    /// None: until it rings.
+    pub fn handle(&self) -> HANDLE { HANDLE(self.rung.as_raw_handle()) }
+    fn wait(&self, most: Option<Duration>) {
+        let both = [HANDLE(self.rung.as_raw_handle()), HANDLE(self.timer.as_raw_handle())];
+        // SAFETY: both live as long as this. A negative time counts from now, in steps of 100 ns.
+        unsafe {
+            let timed = most.is_some_and(|m| SetWaitableTimer(both[1], &-(m.as_nanos() as i64 / 100), 0, None, None, false).is_ok());
+            WaitForMultipleObjects(&both[..1 + timed as usize], false, INFINITE);
+        }
+    }
+}
+
+/// A panic elsewhere has been reported there; what it left behind is still in order, because nothing here is changed halfway.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// What the plugins' threads and the host's share.
+pub struct Shared {
+    hub: Mutex<Hub>,
+    eye: Mutex<Eye>,
+    pub engine: Engine,
+    pub linker: Linker<Ctx>,
+    /// For one search.
+    pub threads: usize,
+    pub bell: Bell,
+    pub searches: Bell,
+    fetches: Bell,
+    /// For the overlay's thread.
+    show: Bell,
+    /// What painting the overlay took.
+    painted: Mutex<Painted>,
+    /// None: simulated time.
+    clock: Option<(Instant, u64)>,
+    over: AtomicBool,
+}
+
+/// How often something was painted anew, and how many milliseconds that took in all and at most.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Painted { pub times: u32, pub ms: f64, pub most: f64 }
+
+impl Shared {
+    pub fn show(&self) -> &Bell { &self.show }
+    pub fn painted(&self, ms: f64) { let mut p = lock(&self.painted); *p = Painted { times: p.times + 1, ms: p.ms + ms, most: p.most.max(ms) }; }
+    pub fn over(&self) -> bool { self.over.load(Relaxed) }
+    pub fn hub(&self) -> MutexGuard<'_, Hub> {
+        let mut h = lock(&self.hub);
+        if let Some((at, unix)) = self.clock { h.now = h.now.max(unix + at.elapsed().as_millis() as u64); }
+        h
+    }
+    pub fn eye(&self) -> MutexGuard<'_, Eye> { lock(&self.eye) }
+}
+
+/// How long the host's work takes in simulated time.
+const NEAR_MS: u64 = 20;
+const FAR_MS: u64 = 100;
+const FETCH_MS: u64 = 1500;
+/// How often the game's window is looked for while nothing else happens.
+const SIGHT_MS: u64 = 250;
+
+pub struct Host {
+    shared: Arc<Shared>,
+    net: Arc<Mutex<Box<dyn Net>>>,
+    handles: BTreeMap<String, plugin::Handle>,
+    lives: u64,
+    // In a replay: what is being worked on, and when it will be done.
+    search: Option<(u64, Job)>,
+    fetch: Option<(u64, Far)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    helpers: usize,
+    /// The threads of real time have begun.
+    runs: bool,
+    /// Two hosts would write over each other's stores.
+    _own: std::fs::File,
+}
+
+impl Host {
+    /// `start`: the Unix time in milliseconds at which a replay begins; None runs in real time.
+    pub fn new(options: Options, source: Box<dyn Source>, net: Box<dyn Net>, start: Option<u64>) -> Result<Host, String> {
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        std::fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
+        let lock = options.state.join("lock");
+        let own = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&lock).map_err(|e| format!("{}: another program uses this folder: {e}", lock.display()))?;
+        let engine = plugin::engine()?;
+        let linker = plugin::linker(&engine)?;
+        if options.every_ms == 0 { return Err("the clock of the captures stands still".into()); }
+        // Real games need the cores themselves.
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let threads = if start.is_some() { cores.min(16) } else { (cores / 4).clamp(1, 8) };
+        let shared = Arc::new(Shared {
+            hub: Mutex::new(Hub::new(options, start.unwrap_or(unix))?), eye: Mutex::new(Eye { source, size: (0, 0), last: vec![] }), engine, linker, threads,
+            bell: Bell::new()?, searches: Bell::new()?, fetches: Bell::new()?, show: Bell::new()?, painted: Default::default(), clock: start.is_none().then(|| (Instant::now(), unix)), over: false.into(),
+        });
+        Ok(Host { shared, net: Arc::new(Mutex::new(net)), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, _own: own })
+    }
+    pub fn hub(&self) -> MutexGuard<'_, Hub> { self.shared.hub() }
+    /// After something was changed from outside: do not wait for the next look.
+    pub fn wake(&self) { self.shared.bell.ring(); }
+
+    /// The same from any thread, also when the host may be gone.
+    pub fn waker(&self) -> impl Fn() + Send + Sync + 'static { let s = Arc::downgrade(&self.shared); move || if let Some(s) = s.upgrade() { s.bell.ring(); } }
+    /// A part of the game's picture as it is now.
+    pub fn picture(&self, at: Rect) -> Option<Arc<Picture>> { let now = self.hub().now; self.shared.eye().anew(now, at) }
+
+    /// Shows the overlay over the game's window while `run` runs.
+    pub fn show(&mut self, sight: Arc<Sight>, how: show::Options) {
+        let s = self.shared.clone();
+        self.helpers += 1;
+        self.workers.push(std::thread::spawn(move || show::run(&s, &sight, how)));
+    }
+
+    /// How many plugins' threads are alive, with those that were told to go.
+    pub fn alive(&self) -> usize { Arc::strong_count(&self.shared) - 1 - self.helpers }
+
+    /// Loads the plugin in this folder, or loads it again, and starts it as soon as its facts have a publisher.
+    pub fn add(&mut self, folder: &Path) -> Result<Me, String> {
+        let text = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| format!("{}: {e}", folder.join("plugin.toml").display()))?;
+        let manifest = Manifest::read(&text, self.hub().options.who).map_err(|e| format!("plugin.toml: {e}"))?;
+        let wasm = std::fs::read(folder.join("plugin.wasm")).map_err(|e| format!("{}: {e}", folder.join("plugin.wasm").display()))?;
+        // The fifth byte tells a component from what cargo builds.
+        if wasm.get(4..8) == Some(&[1, 0, 0, 0]) { return Err("plugin.wasm is not a component yet: build it with `buoy-dev build`".into()); }
+        let kept = self.hub().options.state.join(&manifest.id).join("compiled.bin");
+        let component = plugin::compiled(&self.shared.engine, &wasm, &kept)?;
+        plugin::check(&self.shared.linker, &component)?;
+        if self.hub().options.who == crate::words::For::Developer { plugin::named(&self.shared.engine, &component, &manifest.interface)?; }
+        self.lives += 1;
+        let (send, orders) = channel::<Order>();
+        let id = manifest.id.clone();
+        let me = Me { id: id.as_str().into(), life: self.lives };
+        // The thread first: when the hub has the plugin, it may start it at once.
+        let handle = plugin::spawn(self.shared.clone(), me, component, orders)?;
+        let me = self.hub().load(manifest, folder.into(), self.lives, Some(send))?;
+        if self.handles.insert(id, handle).is_some() { self.shared.engine.increment_epoch(); }
+        self.shared.bell.ring();
+        Ok(me)
+    }
+    /// A plugin without a program: a test plays it, by publishing its facts.
+    pub fn puppet(&mut self, manifest: &str, folder: &Path) -> Result<Me, String> {
+        self.lives += 1;
+        let mut h = self.hub();
+        let m = Manifest::read(manifest, h.options.who)?;
+        h.load(m, folder.into(), self.lives, None)
+    }
+    pub fn remove(&mut self, id: &str) {
+        self.hub().unload(id);
+        // It may be in an endless loop: now it looks at the time and sees that it has to go.
+        if self.handles.remove(id).is_some() { self.shared.engine.increment_epoch(); }
+    }
+
+    // ---- one look at everything
+
+    fn turn(&self) {
+        let now = self.hub().now;
+        let (game, size) = self.shared.eye().game(now);
+        let wants = { let mut h = self.hub(); h.advance(now); h.set_game(game, size); h.wants() };
+        if !wants.is_empty() { self.look(now, size, wants); }
+        let pages = self.hub().writes(false);
+        self.write(pages);
+    }
+    fn look(&self, now: u64, size: (u32, u32), wants: Vec<Want>) {
+        // Each part once, and none that lies in another.
+        let mut parts: Vec<Rect> = vec![];
+        let mut inside: Vec<Rect> = wants.iter().filter_map(|w| w.at.inside(size)).collect();
+        inside.sort_by_key(|r| std::cmp::Reverse(r.w as u64 * r.h as u64));
+        for r in inside { if !parts.iter().any(|p| p.holds(&r)) { parts.push(r); } }
+        let taken = if parts.is_empty() { Some(vec![]) } else { self.shared.eye().take(now, &parts) };
+        let Some(taken) = taken else { return };
+        let mut copies = Copies::default();
+        let all = wants.into_iter().map(|w| {
+            let of = w.at.inside(size).and_then(|r| parts.iter().position(|p| p.holds(&r))).and_then(|i| taken.get(i)).cloned();
+            let at = w.at;
+            let t = of.map(|of| copies.of(&w, Shot { of, at }));
+            (w, t)
+        }).collect();
+        self.hub().looked(all);
+    }
+    fn write(&self, pages: Vec<crate::store::Page>) {
+        for p in pages { if let Err(e) = p.write() { let mut h = self.hub(); h.report("", &e); h.write_again(&p); } }
+    }
+
+    // ---- simulated time
+
+    /// Lets time pass.
+    pub fn step(&mut self, ms: u64) {
+        let end = self.hub().now + ms;
+        loop {
+            self.work();
+            self.turn();
+            self.settle();
+            self.begin();
+            let next = [self.hub().due(), self.search.as_ref().map(|s| s.0), self.fetch.as_ref().map(|f| f.0)].into_iter().flatten().min();
+            let mut h = self.hub();
+            // The game may come and go while nothing is due.
+            let next = next.map_or(h.now + SIGHT_MS, |n| n.min(h.now + SIGHT_MS));
+            if next > end { h.now = end; return; }
+            h.now = next.max(h.now);
+        }
+    }
+    /// Takes up the next search and the next file.
+    fn begin(&mut self) {
+        let mut h = self.shared.hub();
+        let now = h.now;
+        if self.search.is_none() { self.search = h.job().map(|j| (now + if j.near { NEAR_MS } else { FAR_MS }, j)); }
+        if self.fetch.is_none() { self.fetch = h.fetch().map(|f| (now + FETCH_MS, f)); }
+    }
+    /// Finishes what is due.
+    fn work(&mut self) {
+        let now = self.hub().now;
+        if let Some((_, j)) = self.search.take_if(|s| s.0 <= now) { search(&self.shared, j); }
+        if let Some((_, f)) = self.fetch.take_if(|f| f.0 <= now) { fetch(&self.shared, &self.net, &f); }
+        self.begin();
+    }
+    /// Until no plugin has anything left to do at this moment.
+    fn settle(&self) {
+        self.quiet();
+        for _ in 0..1000 {
+            let ids: Vec<String> = self.hub().slots.keys().cloned().collect();
+            let mut any = false;
+            for id in ids { if self.hub().deliver(&id) { any = true; self.quiet(); } }
+            if !any { return; }
+        }
+        self.hub().report("", "the plugins keep each other busy without end");
+    }
+    fn quiet(&self) {
+        while self.hub().slots.values().any(|s| s.busy.is_some()) {
+            self.shared.bell.wait(Some(Duration::from_millis(plugin::WATCH_MS)));
+            self.watch();
+        }
+    }
+    /// Makes plugins that have run for a while look at their time.
+    fn watch(&self) -> bool {
+        let busy: Vec<Instant> = self.hub().slots.values().filter_map(|s| s.busy).collect();
+        if busy.iter().any(|b| b.elapsed() >= Duration::from_millis(plugin::WATCH_MS)) { self.shared.engine.increment_epoch(); }
+        !busy.is_empty()
+    }
+
+    // ---- real time
+
+    /// Runs until `until` says so; it is asked at least four times a second.
+    pub fn run(&mut self, mut until: impl FnMut(&Host) -> bool) {
+        if !self.runs {
+            self.runs = true;
+            self.helpers += 2;
+            let s = self.shared.clone();
+            self.workers.push(std::thread::spawn(move || while !s.over.load(Relaxed) {
+                let j = s.hub().job();
+                match j { Some(j) => { search(&s, j); s.bell.ring(); } None => s.searches.wait(None) }
+            }));
+            let (s, net) = (self.shared.clone(), self.net.clone());
+            // Nobody waits for this one at the end: files are written whole or not at all, and a server may take its time.
+            drop(std::thread::spawn(move || while !s.over.load(Relaxed) {
+                let f = s.hub().fetch();
+                match f { Some(f) => { fetch(&s, &net, &f); s.bell.ring(); } None => s.fetches.wait(None) }
+            }));
+        }
+        let mut told = None;
+        while !until(self) {
+            let begun = Instant::now();
+            self.turn();
+            let mut h = self.hub();
+            for id in h.slots.keys().cloned().collect::<Vec<_>>() { h.deliver(&id); }
+            let (now, next) = (h.now, h.due());
+            if h.to_fetch() { self.shared.fetches.ring(); }
+            if told.replace((h.drawn, h.game)) != Some((h.drawn, h.game)) { self.shared.show.ring(); }
+            drop(h);
+            let busy = self.watch();
+            let most = next.map_or(SIGHT_MS, |n| n.saturating_sub(now)).min(if busy { plugin::WATCH_MS } else { SIGHT_MS });
+            self.shared.bell.wait(Some(Duration::from_millis(most)));
+            // However often plugins ring: at most 250 turns a second.
+            if let Some(rest) = Duration::from_millis(4).checked_sub(begun.elapsed()) { std::thread::sleep(rest); }
+        }
+    }
+
+    /// For people: what came of the plugins.
+    pub fn summary(&self) -> String {
+        let h = self.hub();
+        let mut t = String::new();
+        for s in h.slots.values() {
+            let how = match &s.stage { Stage::Ready => "is about to start".into(), Stage::Waits => format!("waits for {}", s.manifest.needs.join(", ")), Stage::Starts => "starts".into(), Stage::Runs => if s.awake { "runs".into() } else { "runs, asleep at the end".into() }, Stage::Stopped(w) => format!("STOPPED: {w}") };
+            let work: Vec<String> = s.stats.work.iter().map(|(n, w)| format!("{n} {} times, {:.1} ms on average, {:.1} ms at most", w.0, w.1 / w.0 as f64, w.2)).collect();
+            let calls: Vec<String> = s.stats.calls.iter().map(|(n, k)| format!("{n} {k}")).collect();
+            t += &format!("{}: {how}\n  start {:.1} ms; {} times events, {:.2} ms on average, {:.1} ms at most; {:.1} MB\n{}  calls: {}\n", s.me.id, s.stats.start_ms, s.stats.handled, s.stats.all_ms / s.stats.handled.max(1) as f64, s.stats.longest_ms, s.stats.memory as f64 / 1048576.0, if work.is_empty() { String::new() } else { format!("  the host for it: {}\n", work.join("; ")) }, calls.join(", "));
+        }
+        for ((n, s), looks) in h.screens().zip(h.looks()) {
+            if s.times == 0 { t += &format!("screen {n}: never seen, best score {:.2}\n", s.high); }
+            else { t += &format!("screen {n}: opened {} times; lowest score while open {:.2}{}, highest while closed {:.2}\n", s.times, s.low, if looks.is_empty() { looks } else { format!(" ({looks})") }, s.high); }
+        }
+        let mut times: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (n, from, to) in &h.times { let s = |t: u64| format!("{:.1}", t as f64 / 1000.0 % 100_000.0); times.entry(n).or_default().push(format!("{}-{}", s(*from), to.map_or(String::new(), s))); }
+        for (n, all) in times { t += &format!("{}: {}\n", if n == crate::hub::AWAY { "the game was not in front".into() } else { format!("{n} was open") }, all.join(", ")); }
+        for s in h.slips() { t += &(s + "\n"); }
+        let p = *lock(&self.shared.painted);
+        if p.times > 0 { t += &format!("the overlay: painted {} times, {:.1} ms on average, {:.1} ms at most\n", p.times, p.ms / p.times as f64, p.most); }
+        for r in &h.reports { t += &format!("{}: {}{}\n", if r.plugin.is_empty() { "host" } else { &r.plugin }, r.text, if r.times > 1 { format!(" ({} times)", r.times) } else { String::new() }); }
+        t
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let pages = self.hub().writes(true);
+        self.write(pages);
+        self.shared.over.store(true, Relaxed);
+        self.shared.searches.ring();
+        self.shared.fetches.ring();
+        self.shared.show.ring();
+        for id in self.handles.keys().cloned().collect::<Vec<_>>() { self.remove(&id); }
+        for w in self.workers.drain(..) { let _ = w.join(); }
+    }
+}
+
+/// None after a panic, which has been printed: one bad search or file must not end all that follow.
+pub fn safely<T>(what: impl FnOnce() -> T) -> Option<T> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(what)).ok() }
+
+fn search(s: &Shared, j: Job) {
+    let t = Instant::now();
+    let answer = safely(j.work).unwrap_or_else(|| Err("the search failed; that is a mistake of the host".into()));
+    let mut h = s.hub();
+    h.worked(&j.me, j.name, t.elapsed().as_secs_f64() * 1000.0);
+    h.found(&j.me, &j.id, j.asked, answer);
+}
+
+fn fetch(s: &Shared, net: &Mutex<Box<dyn Net>>, f: &Far) {
+    let got = safely(|| lock(net).get(&f.url)).unwrap_or_else(|| Err("the network part failed".into())).and_then(|b| files::put(&f.to, &b));
+    s.hub().fetched(f, got);
+}
+
+impl std::fmt::Display for Event { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{} {} {}", self.kind, self.id, self.value) } }

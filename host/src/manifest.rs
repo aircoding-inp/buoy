@@ -1,0 +1,192 @@
+//! plugin.toml: what the host knows of a plugin before it runs. The example in interface/plugin.toml explains it.
+
+use crate::contract::{self, Area, Corner};
+use crate::{keys, picture};
+use crate::words::{self, For};
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub interface: String,
+    #[serde(default)] pub needs: Vec<String>,
+    /// Facts it reads if somebody gives them, and does not wait for.
+    #[serde(default)] pub uses: Vec<String>,
+    #[serde(default)] pub gives: Vec<String>,
+    pub awake_on: Option<Vec<String>>,
+    #[serde(default)] pub key: Vec<Key>,
+    #[serde(default)] pub setting: Vec<Setting>,
+    #[serde(default)] pub screen: Vec<Screen>,
+    #[serde(default)] pub data: Vec<Data>,
+    pub game: Option<Game>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Key { pub id: String, pub name: String, pub default: String }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
+    #[serde(default)] pub choices: Vec<(String, String)> }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screen { pub game: Option<String>, pub id: String, pub looks: Vec<Look> }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look { pub at: (String, f32, f32, f32, f32), pub file: String, pub score: f32 }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Data { pub id: String, /// What the player reads when he is asked whether it may be fetched.
+    #[serde(default)] pub name: String, pub from: String, pub list: String }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Game { pub id: String, pub window: Window, pub skin: Option<String> }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window { pub class: String, pub title: Vec<String> }
+
+/// Names that Windows keeps for devices.
+const RESERVED: &[&str] = &["nul", "con", "aux", "prn"];
+
+impl Manifest {
+    pub fn read(text: &str, who: For) -> Result<Manifest, String> {
+        // The version first: a newer plugin.toml may have parts that are not known here.
+        #[derive(Deserialize)]
+        struct Made { interface: String }
+        let Made { interface } = toml::from_str(text).map_err(|e| e.to_string())?;
+        let v = contract::parts(&interface).ok_or(format!("interface \"{interface}\" is not a version such as \"0.3\""))?;
+        let own = contract::version();
+        // Before 1.0 the second number is what may break.
+        if v.0 != own.0 || (v.0 == 0 && v.1 != own.1) || v > own {
+            return Err(format!("made for interface {interface}, this program offers {}.{}.{}", own.0, own.1, own.2));
+        }
+        let m: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
+        let ids = [("plugin", vec![&m.id]), ("key", m.key.iter().map(|k| &k.id).collect()), ("setting", m.setting.iter().map(|s| &s.id).collect()),
+            ("data source", m.data.iter().map(|d| &d.id).collect()), ("game", m.game.iter().map(|g| &g.id).collect())];
+        for (what, ids) in ids {
+            for (i, id) in ids.iter().enumerate() {
+                if let Some(e) = wrong(what, id) { return Err(e); }
+                if ids[..i].contains(id) { return Err(format!("two {what} ids \"{id}\"")); }
+            }
+        }
+        for s in &m.screen { if let Some(e) = wrong("screen", &s.id) { return Err(e); } }
+        for f in m.needs.iter().chain(&m.uses).chain(&m.gives) {
+            if who == For::Developer && !words::FACTS.contains(&f.as_str()) { return Err(words::unknown("fact", f, words::FACTS)); }
+        }
+        let presses = m.key.iter().map(|k| keys::read(&k.default).map_err(|e| format!("key \"{}\": {e}", k.id))).collect::<Result<Vec<_>, _>>()?;
+        if let Some(i) = (1..presses.len()).find(|i| presses[..*i].contains(&presses[*i])) { return Err(format!("two keys on {}", m.key[i].default)); }
+        for s in &m.setting {
+            let t = s.text().ok_or(format!("setting \"{}\": `default` is true, false, a number or a text", s.id))?;
+            s.takes(&t).map_err(|e| format!("setting \"{}\": `default`: {e}", s.id))?;
+        }
+        for s in &m.screen {
+            if s.looks.is_empty() { return Err(format!("screen \"{}\" has no `looks`", s.id)); }
+            if s.game.is_none() && m.game.is_none() { return Err(format!("screen \"{}\": of which `game`?", s.id)); }
+            for l in &s.looks { l.area()?; if !(0.3..=1.0).contains(&l.score) { return Err(format!("{}: a `score` of {}; from 0.3 to 1, or anything would match", l.file, l.score)); } }
+        }
+        if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
+        if let Some(d) = m.data.iter().find(|d| !d.from.starts_with("https://")) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
+        if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
+        Ok(m)
+    }
+
+    /// The facts it may read.
+    pub fn reads(&self) -> impl Iterator<Item = &String> { self.needs.iter().chain(&self.uses) }
+    /// Whether its `awake-on` names this screen.
+    pub fn names(&self, screen: &str) -> bool { self.awake_on.iter().flatten().any(|w| matches(w, screen)) }
+    /// The names of its screens, `game:screen`.
+    pub fn screens(&self) -> impl Iterator<Item = (String, &Screen)> {
+        let own = self.game.as_ref().map(|g| g.id.as_str());
+        self.screen.iter().map(move |s| (format!("{}:{}", s.game.as_deref().or(own).unwrap_or(""), s.id), s))
+    }
+}
+
+/// They become names of folders and files.
+fn wrong(what: &str, id: &str) -> Option<String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') { return Some(format!("{what} id \"{id}\": letters a to z, digits, - and _ only")); }
+    let device = RESERVED.contains(&id) || ["com", "lpt"].iter().any(|d| id.strip_prefix(d).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok()));
+    (id.len() > 40 || device).then(|| format!("{what} id \"{id}\": Windows takes no such folder, or it is longer than 40"))
+}
+
+impl Setting {
+    /// Whether it can have this value.
+    pub fn takes(&self, value: &str) -> Result<(), String> {
+        if self.choices.is_empty() || self.choices.iter().any(|c| c.0 == value) { return Ok(()); }
+        Err(words::unknown("choice", value, &self.choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()))
+    }
+    /// What the plugin gets.
+    pub fn text(&self) -> Option<String> {
+        match &self.default {
+            toml::Value::String(t) => Some(t.clone()),
+            toml::Value::Boolean(b) => Some(b.to_string()),
+            toml::Value::Integer(n) => Some(n.to_string()),
+            toml::Value::Float(n) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+}
+
+const CORNERS: [(&str, Corner); 9] = [
+    ("top-left", Corner::TopLeft), ("top", Corner::Top), ("top-right", Corner::TopRight), ("left", Corner::Left), ("middle", Corner::Middle),
+    ("right", Corner::Right), ("bottom-left", Corner::BottomLeft), ("bottom", Corner::Bottom), ("bottom-right", Corner::BottomRight),
+];
+
+/// The corner as authors write it.
+pub fn corner(c: Corner) -> &'static str { CORNERS.iter().find(|k| k.1 == c).map_or("", |k| k.0) }
+
+pub fn named(name: &str) -> Result<Corner, String> { CORNERS.iter().find(|c| c.0 == name).map(|c| c.1).ok_or_else(|| words::unknown("corner", name, &CORNERS.map(|c| c.0))) }
+
+impl Look {
+    pub fn area(&self) -> Result<Area, String> {
+        let (corner, x, y, w, h) = &self.at;
+        let origin = named(corner)?;
+        let a = Area { origin, x: *x, y: *y, w: *w, h: *h };
+        if picture::sane(&a) { Ok(a) } else { Err(format!("{}: `at` is [corner, x, y, width, height]; 1 is the height of the screen", self.file)) }
+    }
+}
+
+/// `*:map` stands for the map of every game.
+pub fn matches(want: &str, screen: &str) -> bool {
+    want == screen || want.strip_prefix("*:").is_some_and(|w| screen.split_once(':').is_some_and(|s| s.1 == w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../interface/plugin.toml");
+
+    #[test]
+    fn the_example_is_read_also_with_its_switched_off_parts() {
+        let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
+        assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
+        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if r.starts_with('[') || r.contains(" = ") => r, _ => l }).fold(String::new(), |a, l| a + l + "\n");
+        let m = Manifest::read(&all.replace("default = true", "default = \"long\""), For::Developer).unwrap();
+        assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
+        assert!(Manifest::read(&all, For::Developer).unwrap_err().contains("Known: short, long"));
+        assert_eq!(m.screens().next().unwrap().0, "silver:bag");
+        assert_eq!(m.data[0].list, "files.txt");
+        assert!(m.game.unwrap().window.title.contains(&"SilverPalace".to_string()));
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        let bad = |from: &str, to: &str| Manifest::read(&EXAMPLE.replacen(from, to, 1), For::Developer).unwrap_err();
+        assert!(bad("name = ", "nmae = ").contains("nmae"));
+        assert!(bad("\"0.3\"", "\"0.9\"").contains("0.9"));
+        assert!(Manifest::read(&format!("{EXAMPLE}\n[[data]]\nid = \"a\"\nfrom = \"http://example.org\"\nlist = \"l\""), For::Player).unwrap_err().contains("https://"));
+        assert!(bad("position@1", "positon@1").contains("position@1"));
+        assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
+        assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));
+        assert!(bad("[[setting]]", "[[key]]\nid = \"b\"\nname = \"b\"\ndefault = \"Alt+C\"\n[[setting]]").contains("two keys"));
+        assert!(Manifest::read(&EXAMPLE.replacen("position@1", "weather@1", 1), For::Player).is_ok());
+    }
+
+    #[test]
+    fn a_star_stands_for_every_game() {
+        assert!(matches("*:map", "silver:map") && matches("silver:map", "silver:map"));
+        assert!(!matches("*:map", "silver:bag") && !matches("other:map", "silver:map"));
+    }
+}
