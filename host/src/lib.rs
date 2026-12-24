@@ -17,6 +17,7 @@ pub mod picture;
 pub mod plugin;
 pub mod program;
 pub mod recording;
+pub mod sheets;
 pub mod store;
 pub mod window;
 pub mod words;

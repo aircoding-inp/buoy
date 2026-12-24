@@ -20,7 +20,7 @@ The JSON of a fact or page form never changes, not even by a new name in it: tha
 | `changed` | the id given to `capture.watch` | |
 | `found` | the id given to `atlas.locate` / `align` | |
 | `fact` | a fact that plugin.toml lists under `needs` or `uses` | `new` (at every publish, and when the publisher of a kept one is loaded), `gone` |
-| `file` | a name asked for when it was not there yet, with `store.file`, `store.prepare` or `sheets.open` | `here`, `failed`. Asked for again at once, it is answered after the next try, half a minute later |
+| `file` | a name asked for when it was not there yet, with `store.file`, `store.prepare` or `sheets.open`, the layers of a sheet too | `here`, `failed`. Asked for again at once, it is answered after the next try, half a minute later |
 | `key` | a key from plugin.toml, once for each press, only while the plugin is awake | |
 | `setting` | a setting from plugin.toml | the new value |
 | `page` | what was used on the page | the new value, as JSON |

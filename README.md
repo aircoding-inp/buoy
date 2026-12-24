@@ -14,9 +14,11 @@
 - 这是第三方工具，和游戏官方无关。国服公告禁止使用第三方辅助工具，国际服禁止自动化工具，两边都没有提到叠加层。它会不会被处罚，不知道。
 - 只在一台电脑上用过：Windows 11，2560×1440，无边框窗口。
 
-## 仓库里没有的
+## 地图数据
 
-地图、点位、图标和照片来自玩家项目 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)，界面样图截自游戏，都不放在这里，所以克隆下来不能直接在游戏里用。地图和点位可以用 [tools/silver-data](tools/silver-data/) 在自己电脑上生成，样图要自己截。主程序、接口、例子插件和大部分测试不需要这些。
+第一次进入《白银之城》时点「下载地图」，约 6 MB，只存在自己电脑上。
+
+地图、点位和照片来自玩家项目 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)，图标来自[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion)。程序直接从这两个项目的仓库下载，这里不转存。
 
 ## 从哪里看起
 

@@ -124,8 +124,11 @@ function pick() {
 }
 
 /* ---- a game and what it can do ---- */
+/** What a plugin cannot do without and is not there yet. */
+const lacking = () => open()?.fetch.find(f => f.missing);
 function start() {
-  const p = plugins()[0], o = open(), run = running();
+  const p = plugins()[0], o = open(), run = running(), f = lacking();
+  if (f && !run) return { word: f.on ? '开始' : `下载${f.whole}`, sub: !f.on ? f.from : f.why ? '下载失败，稍后重试' : `正在下载${f.whole} ${f.all - f.missing}/${f.all}`, vx: P[S.game].vx, th: .12, off: !!f.on, why: f.on ? f.why || '' : `${f.name}，来自 ${f.from}` };
   const why = p?.stage === 'stopped' ? p.why : '';
   const sub = why ? '出错了' : !run ? '' : p?.stage === 'starts' ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state];
   return { word: run ? '结束' : '开始', sub, live: run, vx: P[S.game].vx, th: run ? .62 : .12, off: !o, why };
@@ -180,7 +183,7 @@ function choice() {
   if (!now) return h;
   const full = now.kinds.every(k => k.on), n = now.kinds.length, many = n > 6, cy = gy + 62 * u;
   h += `<div class="f tabs" style="${css({ left: gx, top: gy, width: gw })}">${c.groups.length < 2 ? '' : c.groups.map((q, i) => `<button data-g="${i}" class="tab ${q === now ? 'on' : ''} ${q.kinds.some(k => k.on) ? '' : 'none'}" aria-pressed="${q === now}"><span class="t gname">${esc(q.name)}</span><i class="part"></i></button>`).join('')}<button class="t all" data-all>${full ? '全不选' : '全选'}</button></div>`;
-  const image = (k, s) => k.image ? `<img class="ic" src="shelf/${k.image}" width="${s}" height="${s}" alt="">` : `<span class="ic" style="${css({ width: s, height: s })}"></span>`, says = k => `class="kind ${many ? 'line' : ''} f ${k.on ? 'on' : ''} ${k.left ? '' : 'none'}" data-k="${esc(k.id)}" aria-pressed="${k.on}"`;
+  const image = (k, s) => k.image ? `<img class="ic" decoding="sync" src="shelf/${k.image}" width="${s}" height="${s}" alt="">` : `<span class="ic" style="${css({ width: s, height: s })}"></span>`, says = k => `class="kind ${many ? 'line' : ''} f ${k.on ? 'on' : ''} ${k.left ? '' : 'none'}" data-k="${esc(k.id)}" aria-pressed="${k.on}"`;
   if (many) {
     const cw = gw / 3, rows = Math.ceil(n / 3), rh = Math.min(42 * u, (H - cy - m * .5) / rows), s = rh * .76;
     return h + now.kinds.map((k, i) => `<button ${says(k)} style="${css({ left: gx + Math.floor(i / rows) * cw, top: cy + i % rows * rh, width: cw - 8 * u, height: rh })}"><i class="pic" style="${css({ width: s * 1.2, height: s })}">${ring(s * .6, s * .2, `left:50%;top:${px(s - 4 * u)}`)}${image(k, s)}</i><span class="t" style="${css({ 'font-size': Math.max(13, 15 * u), 'max-width': cw - s * 1.2 - 20 * u, overflow: 'hidden', 'text-overflow': 'ellipsis' })}">${esc(k.name)}<span class="left">${k.left}</span></span></button>`).join('');
@@ -290,6 +293,8 @@ const back = () => S.view === 'settings' ? go(S.from) : S.view === 'choice' ? go
 const enter = () => { const g = games()[S.focus]; if (g === ADD) return; tell({ do: 'enter', game: g.id }); go('home', { game: g.id, group: 0 }); };
 function run() {
   if (running()) return tell({ do: 'start', on: false });
+  const f = lacking();
+  if (f) return f.on || mine(() => { f.on = true; tell({ do: 'fetch', plugin: f.plugin, on: true }); });
   const ask = open().fetch.filter(f => f.on === null);
   if (ask.length) { S.ask = ask; return render(false); }
   tell({ do: 'start', on: true });

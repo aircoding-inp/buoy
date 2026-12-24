@@ -62,6 +62,8 @@ pub struct Slot {
     pub me: Me,
     pub manifest: Arc<Manifest>,
     pub stage: Stage,
+    /// Some of what it cannot do without is still to be fetched.
+    pub lacks: bool,
     /// None: a plugin without a program, played by a test.
     orders: Option<Sender<Order>>,
     /// Since when it has been working on an order.
@@ -296,7 +298,7 @@ impl Hub {
         let mut screens = vec![];
         for (name, s) in manifest.screens().filter(|(n, _)| self.options.game.as_deref().is_none_or(|g| n.split(':').next() == Some(g))) {
             let looks = s.looks.iter().map(|l| {
-                let Found::Here(p) = files.find(&l.file) else { return Err(format!("screen {name}: no file \"{}\" in the plugin's folder", l.file)) };
+                let Found::Here(p) = files.find(&l.file, |_| None) else { return Err(format!("screen {name}: no file \"{}\" in the plugin's folder", l.file)) };
                 let shot = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Image::decode(&b)).map_err(|e| format!("{}: {e}", l.file))?.shot();
                 Ok(Look { area: l.area()?, cells: shot.read(shot.whole(), (CELLS, CELLS), crate::contract::Format::Gray8), score: l.score, file: l.file.clone(), low: 1.0 })
             }).collect::<Result<Vec<_>, String>>()?;
@@ -304,7 +306,7 @@ impl Hub {
             screens.push(ScreenDef { serial: self.serial, name, by: id.clone(), looks, seen: Seen { times: 0, low: 1.0, high: 0.0, open: false } });
         }
         let skin = manifest.game.as_ref().and_then(|g| g.skin.as_ref()).map(|name| {
-            let Found::Here(p) = files.find(name) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
+            let Found::Here(p) = files.find(name, |_| None) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
             std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Skin::read(&t)).map(Arc::new).map_err(|e| format!("{name}: {e}"))
         }).transpose()?;
         self.take_out(&id);
@@ -328,7 +330,7 @@ impl Hub {
         for f in self.facts.values_mut().filter(|f| f.by == id) { f.serial = self.serial; }
         let puppet = orders.is_none();
         self.slots.insert(id, Slot {
-            me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, orders, busy: None, awake: false,
+            me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole().1.is_empty(), orders, busy: None, awake: false,
             queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
             panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), lately: (self.now, 0.0),
         });
@@ -359,9 +361,9 @@ impl Hub {
         self.spread();
     }
 
-    /// Starts those that waited only for a fact's publisher.
+    /// Starts those that waited only for a fact's publisher or for their files.
     fn begin(&mut self) {
-        let ready: Vec<String> = self.slots.values().filter(|s| s.stage == Stage::Waits && s.manifest.needs.iter().all(|n| self.facts.contains_key(n) || self.giver(n).is_some())).map(|s| s.me.id.to_string()).collect();
+        let ready: Vec<String> = self.slots.values().filter(|s| s.stage == Stage::Waits && !s.lacks && s.manifest.needs.iter().all(|n| self.facts.contains_key(n) || self.giver(n).is_some())).map(|s| s.me.id.to_string()).collect();
         for id in ready { if let Some(s) = self.slots.get_mut(&id) { s.stage = Stage::Ready; } }
     }
     fn lose(&mut self, names: Vec<String>) {
@@ -489,7 +491,7 @@ impl Hub {
     fn gives_first(&self, id: &str) -> bool {
         let before = |id: &str| -> Vec<String> { self.slots.get(id).into_iter().flat_map(|s| &s.manifest.needs).filter_map(|n| self.giver(n)).filter(|g| *g != id).map(String::from).collect() };
         before(id).into_iter().any(|g| {
-            if !self.slots.get(&g).is_some_and(|s| matches!(s.stage, Stage::Ready | Stage::Starts)) { return false; }
+            if !self.slots.get(&g).is_some_and(|s| matches!(s.stage, Stage::Ready | Stage::Starts) || s.stage == Stage::Waits && s.lacks) { return false; }
             let (mut all, mut i) = (vec![g], 0);
             while let Some(next) = all.get(i).map(|g| before(g)) { for n in next { if !all.contains(&n) { all.push(n); } } i += 1; }
             !all.iter().any(|a| a == id)
@@ -790,8 +792,17 @@ impl Hub {
     }
     /// Whether one of the facts this plugin needs is missing just now, and with it the files of its publisher.
     fn silent(&self, plugin: &str) -> bool { self.slots.get(plugin).is_some_and(|s| s.manifest.needs.iter().any(|n| !self.facts.contains_key(n) && self.giver(n).is_some())) }
+    /// What a plugin cannot do without: how many files there are, how many of them are missing, and why the last try failed.
+    pub fn whole(&self, plugin: &str) -> (usize, usize, Option<String>) {
+        let Some((all, missing)) = self.slots.get(plugin).filter(|s| s.lacks).map(|s| s.files.whole()) else { return (0, 0, None) };
+        (all, missing.len(), missing.iter().find_map(|(_, to)| self.failed.get(to)).map(|f| f.1.clone()))
+    }
     /// For those who wait for this file, or for all.
     fn ask_again(&mut self, came: Option<&PathBuf>) {
+        if came.is_none() {
+            let whole: Vec<(String, String)> = self.slots.iter().filter(|(id, s)| s.lacks && self.options.agreed.contains(*id)).flat_map(|(id, s)| s.files.whole().1.into_iter().map(move |(n, _)| (id.clone(), n))).collect();
+            for (id, name) in whole { let _ = self.file(&id, &name); }
+        }
         let (again, others) = std::mem::take(&mut self.awaited).into_iter().partition(|(_, first)| came.is_none_or(|c| c == first));
         self.awaited = others;
         for ((id, name), before) in BTreeMap::from(again) {
@@ -813,7 +824,8 @@ impl Hub {
         let (mut far, mut unknown) = (None, None);
         for id in std::iter::once(plugin.to_string()).chain(publishers) {
             let Some(s) = self.slots.get_mut(&id) else { continue };
-            let found = s.files.find(name);
+            let store = &s.store;
+            let found = s.files.find(name, |n| store.get(n).cloned());
             if let Found::Here(p) = found { return Ok(Where::Disk(p)); }
             if let Found::Far(f) = found { far = Some((id, f)); break; }
             if let Some(v) = s.store.get(name) { return Ok(Where::Bytes(v.as_slice().into())); }
@@ -842,7 +854,9 @@ impl Hub {
     pub fn to_fetch(&self) -> bool { !self.fetches.is_empty() }
     pub fn fetched(&mut self, far: &Far, result: Result<(), String>) {
         self.fetching.remove(&far.to);
-        match result { Ok(()) => { self.failed.remove(&far.to); } Err(e) => { self.report("", &format!("{}: {e}", far.url)); self.failed.insert(far.to.clone(), (self.now, e)); } }
+        match result { Ok(()) => { self.failed.remove(&far.to); } Err(e) => { self.report("", &e); self.failed.insert(far.to.clone(), (self.now, e)); let at = self.now + RETRY_MS; self.again = Some(self.again.map_or(at, |a| a.min(at))); } }
+        for s in self.slots.values_mut().filter(|s| s.lacks) { s.lacks = !s.files.whole().1.is_empty(); }
+        self.begin();
         self.ask_again(Some(&far.to));
         self.find_pictures(false);
     }
@@ -874,7 +888,8 @@ impl Hub {
         Ok(())
     }
     /// A plugin has made this file, made it anew or taken it away.
-    pub fn made(&mut self, name: &str) {
+    pub fn made(&mut self, by: &str, name: &str) {
+        if let Some(s) = self.slots.get_mut(by) { s.files.made(name); }
         let shown: Vec<_> = self.slots.values().filter(|s| s.images().any(|i| i == name)).map(|s| (s.me.id.to_string(), name.to_string())).collect();
         for key in shown { let _ = self.find_picture(&key); }
     }

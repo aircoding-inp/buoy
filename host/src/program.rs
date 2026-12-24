@@ -367,7 +367,15 @@ impl Program {
                 (stage, why, page("home@1"), page("choice@1"), settings, keys)
             };
             for f in choice.iter_mut().flat_map(images) { let new = f.as_str().filter(|f| !f.is_empty()).and_then(|f| self.image(h, &id, f)); *f = json!(new); }
-            if added { for d in &m.data { asked.push(json!({ "plugin": id, "name": if d.name.is_empty() { &m.name } else { &d.name }, "from": d.from.trim_start_matches("https://").split('/').next(), "on": self.of(&o.game).fetch.get(&id) })); } }
+            // Agreed to for all sources of a plugin at once.
+            if added && !m.data.is_empty() {
+                let names = |whole: bool| { let mut all: Vec<&str> = m.data.iter().filter(|d| d.whole || !whole).map(|d| if d.name.is_empty() { m.name.as_str() } else { &d.name }).collect(); all.dedup(); all.join("、") };
+                let mut from: Vec<&str> = m.data.iter().flat_map(|d| d.from.all()).filter_map(|f| f.trim_start_matches("https://").split('/').next()).collect();
+                from.sort();
+                from.dedup();
+                let (all, missing, why) = h.hub().whole(&id);
+                asked.push(json!({ "plugin": id, "name": names(false), "from": from.join("、"), "on": self.of(&o.game).fetch.get(&id), "whole": names(true), "all": all, "missing": missing, "why": why }));
+            }
             plugins.push(json!({ "id": id, "name": m.name, "function": is_function, "added": added, "stage": stage, "why": why, "home": home, "choice": choice, "settings": settings, "keys": keys }));
         }
         let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();

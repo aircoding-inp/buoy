@@ -340,7 +340,7 @@ impl Host {
         let h = self.hub();
         let mut t = String::new();
         for s in h.slots.values() {
-            let how = match &s.stage { Stage::Ready => "is about to start".into(), Stage::Waits => format!("waits for {}", s.manifest.needs.join(", ")), Stage::Starts => "starts".into(), Stage::Runs => if s.awake { "runs".into() } else { "runs, asleep at the end".into() }, Stage::Stopped(w) => format!("STOPPED: {w}") };
+            let how = match &s.stage { Stage::Ready => "is about to start".into(), Stage::Waits if s.lacks => "waits for its files: --fetch gets them".into(), Stage::Waits => format!("waits for {}", s.manifest.needs.join(", ")), Stage::Starts => "starts".into(), Stage::Runs => if s.awake { "runs".into() } else { "runs, asleep at the end".into() }, Stage::Stopped(w) => format!("STOPPED: {w}") };
             let work: Vec<String> = s.stats.work.iter().map(|(n, w)| format!("{n} {} times, {:.1} ms on average, {:.1} ms at most", w.0, w.1 / w.0 as f64, w.2)).collect();
             let calls: Vec<String> = s.stats.calls.iter().map(|(n, k)| format!("{n} {k}")).collect();
             t += &format!("{}: {how}\n  start {:.1} ms; {} times events, {:.2} ms on average, {:.1} ms at most; {:.1} MB\n{}  calls: {}\n", s.me.id, s.stats.start_ms, s.stats.handled, s.stats.all_ms / s.stats.handled.max(1) as f64, s.stats.longest_ms, s.stats.memory as f64 / 1048576.0, if work.is_empty() { String::new() } else { format!("  the host for it: {}\n", work.join("; ")) }, calls.join(", "));
@@ -385,7 +385,10 @@ fn search(s: &Shared, j: Job) {
 }
 
 fn fetch(s: &Shared, net: &Mutex<Box<dyn Net>>, f: &Far) {
-    let got = safely(|| lock(net).get(&f.url)).unwrap_or_else(|| Err("the network part failed".into())).and_then(|b| files::put(&f.to, &b));
+    let one = |url: &String| safely(|| lock(net).get(url)).unwrap_or_else(|| Err("the network part failed".into())).map_err(|e| format!("{url}: {e}"));
+    let mut got = Err("no address".to_string());
+    for url in &f.urls { got = match (one(url), got) { (Err(e), Err(old)) if *url != f.urls[0] => Err(format!("{old}; {e}")), (r, _) => r }; if got.is_ok() { break; } }
+    let got = got.and_then(|b| files::put(&f.to, &b));
     s.hub().fetched(f, got);
 }
 

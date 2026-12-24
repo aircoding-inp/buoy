@@ -3,9 +3,8 @@
 /CLAUDE.local.md
 target/
 plugin.wasm
-# 从游戏画面和玩家地图来的图片和点位，只留在本机
-/plugins/silver/looks/
-/plugins/silver/sheets/
+# 玩家地图的数据由程序下载，不进仓库
+/plugins/silver/map/
 /plugins/silver/icons/
 /plugins/silver/photos/
 /plugins/silver/photos.txt

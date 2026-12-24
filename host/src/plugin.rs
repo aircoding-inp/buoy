@@ -5,7 +5,8 @@ use crate::draw::layout::{self, Fonts};
 use crate::host::{Shared, safely};
 use crate::hub::{Me, Miss, Order};
 use crate::overlay::{Mark, Marks, Panel, Piece, View};
-use crate::picture::{self, Image, Rect, Shot};
+use crate::picture::{self, Rect, Shot};
+use crate::sheets;
 use crate::words::{self, For};
 use crate::{atlas as search, words::look};
 use sha2::{Digest, Sha256};
@@ -431,13 +432,8 @@ impl atlas::HostSheets for Ctx {
         drop(self.call("sheets.open", || files.join(", ")));
         let t = Instant::now();
         // All are asked for before the first is read, so that all that are missing come.
-        let at: Vec<_> = { let mut h = self.shared.hub(); files.iter().map(|f| h.ask_file(&self.me.id, f)).collect() };
-        let all: Result<Vec<search::Sheet>, String> = files.iter().zip(at).map(|(f, at)| {
-            let at = at.map_err(Miss::why)?;
-            let i = at.read().and_then(|b| Image::decode(&b)).map_err(|e| format!("{f}: {e}"))?;
-            let (gray, mask): (Vec<u8>, Vec<u8>) = i.rgba.chunks_exact(4).map(|p| (((p[0] as u32 * 77 + p[1] as u32 * 151 + p[2] as u32 * 28) >> 8) as u8, p[3])).unzip();
-            search::Sheet::new(i.w as usize, i.h as usize, gray, Some(&mask)).ok_or(format!("{f}: an empty picture"))
-        }).collect();
+        let read = |all: &[String]| -> Vec<_> { let mut h = self.shared.hub(); all.iter().map(|f| h.ask_file(&self.me.id, f)).collect() };
+        let all = sheets::open(&files, read);
         self.shared.hub().worked(&self.me, "open sheets", t.elapsed().as_secs_f64() * 1000.0);
         self.shared.bell.ring();
         let all = match all { Ok(a) => a, Err(e) => return self.noted("sheets.open", Err(e)) };
@@ -551,7 +547,7 @@ impl store::Host for Ctx {
     fn set(&mut self, key: String, value: Option<Vec<u8>>) -> Res<Result<(), String>> {
         let mut h = self.call("store.set", || format!("{key} {:?} bytes", value.as_ref().map(|v| v.len())));
         let r = h.slot(&self.me).map_or(Ok(()), |s| s.store.set(&key, value.as_deref()));
-        if r.is_ok() { h.note_unwritten(); h.made(&key); }
+        if r.is_ok() { h.note_unwritten(); h.made(&self.me.id, &key); }
         drop(h);
         self.noted("store.set", r)
     }

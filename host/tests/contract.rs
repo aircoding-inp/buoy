@@ -473,7 +473,7 @@ fn panels_do_not_wait_for_images() {
     assert!(s.b.host.hub().reports.iter().any(|r| r.plugin == "silver" && r.text.starts_with("panel a: no file \"3.jpg\"")));
     assert_eq!(at(&s, "1.jpg"), None, "nothing shows it any more");
     // One the plugin makes itself, and makes anew.
-    let make = |s: &Set, name: &str, to: &[u8]| { let mut h = s.b.host.hub(); h.slot(&p).unwrap().store.set(name, Some(to)).unwrap(); let before = h.drawn; h.made(name); h.drawn > before };
+    let make = |s: &Set, name: &str, to: &[u8]| { let mut h = s.b.host.hub(); h.slot(&p).unwrap().store.set(name, Some(to)).unwrap(); let before = h.drawn; h.made("silver", name); h.drawn > before };
     assert!(make(&s, "3.jpg", b"one"));
     let one = at(&s, "3.jpg");
     assert!(one.is_some() && !make(&s, "3.jpg", b"one") && !make(&s, "other", b"two") && at(&s, "3.jpg") == one);
@@ -521,7 +521,7 @@ fn a_picture_that_lies_with_a_publisher() {
 /// What is read when this picture is drawn.
 fn seen(h: &Host, plugin: &str, name: &str) -> Option<Vec<u8>> { h.hub().scene().pictures.get(&(plugin.to_string(), name.to_string())).map(|p| p.1.read().unwrap()) }
 /// As `store.set` does.
-fn make(h: &Host, me: &Me, name: &str, to: Option<&[u8]>) { let mut h = h.hub(); h.slot(me).unwrap().store.set(name, to).unwrap(); h.made(name); }
+fn make(h: &Host, me: &Me, name: &str, to: Option<&[u8]>) { let mut h = h.hub(); h.slot(me).unwrap().store.set(name, to).unwrap(); h.made(&me.id, name); }
 fn items() -> serde_json::Value { json!({ "whole": false, "items": [] }) }
 
 /// "Made anew with `store.set`, it is drawn anew", "left out while the file is not there": also when it lies with another plugin.

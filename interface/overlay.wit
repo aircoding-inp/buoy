@@ -66,7 +66,10 @@ interface capture {
 interface atlas {
   use types.{point};
   use capture.{frame};
-  /// Loaded when made, freed when dropped: keep only the sheets needed now.
+  /// Loaded when made, freed when dropped: keep only the sheets needed now. Each is a picture, or a `.json` file that lays several
+  /// upon each other, the lowest first; the sheet is as large as the last one:
+  /// `{"layers":[{"file":"city.webp","x":1945.1,"y":1960.1,"per":0.5,"light":0.4},{"file":"floor.webp"}]}`. x, y: the layer's point at the
+  /// sheet's top left; `per`: its pixels for one of the sheet's; `light`: how bright it is laid. Without them: 0, 0, 1 and 1.
   resource sheets { open: static func(files: list<string>) -> result<sheets, string>; }
   /// `sheet`: counted from 0, in the order given to `open`. `at`: the sheet's point under the middle of the picture, in
   /// pixels from the sheet's top left. `scale`: sheet pixels per picture pixel. `score`: 1 is identical; try out

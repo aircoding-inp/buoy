@@ -32,7 +32,7 @@ i,em{font-style:normal}
 .mast .hit{position:absolute}.mast .q{opacity:0;transition:opacity .15s;text-shadow:0 0 5px #000c,0 0 2px #000}.mast:hover .q,.mast:focus-visible .q{opacity:1}
 .ring .r1{fill:none;stroke:var(--ink);stroke-opacity:.5;stroke-width:1}.on>.ring .r1,.on>.pic .r1{stroke:var(--hi);stroke-opacity:1;stroke-width:2}
 .ring .r2{fill:var(--shade);fill-opacity:.28}.on>.ring .r2,.on>.pic .r2{fill:var(--hi);fill-opacity:.2}
-.kind{display:block;text-align:center}.kind .ic{display:block;margin:0 auto;position:relative;z-index:1;object-fit:contain;transition:transform .25s var(--ease),opacity .2s,filter .2s}
+.kind{display:block;text-align:center}.kind .ic{display:block;border-radius:22%;margin:0 auto;position:relative;z-index:1;object-fit:contain;transition:transform .25s var(--ease),opacity .2s,filter .2s}
 .kind .lb{display:block;position:relative;line-height:1.35}
 .kind:hover .ic{transform:translateY(-5px)}.kind:active .ic{transform:translateY(0)}
 .kind:not(.on) .ic{opacity:.5;filter:saturate(.3)}.kind:not(.on):hover .ic{opacity:.85}

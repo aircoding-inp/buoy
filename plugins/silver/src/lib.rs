@@ -2,10 +2,10 @@
 //! minimap, and where the open map stands.
 //!
 //! All charts share one frame, metres from the top left of the city's map; the sewers lie in it where they lie below the
-//! streets. tools/silver-data makes the sheets,
-//! and the list of what can be collected.
+//! streets. The map is a player's work: the host fetches it from its author, and what others want to know of it is made here.
 mod arrow;
 mod map;
+mod places;
 mod signs;
 
 use arrow::Arrow;
@@ -14,7 +14,10 @@ use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, jso
 
 const WALKING: &str = "silver:walking";
 const MAP: &str = "silver:map";
+/// What the map's scripts come to: made once for each version of them and of this plugin.
 const PLACES: &str = "places.json";
+const PHOTOS: &str = "photos.txt";
+const SCRIPTS: [&str; 3] = ["map/data.js", "map/indoor-data.js", "map/surface-routes.js"];
 /// Kept: of which kinds the game is known to show signs.
 const SHOWN: &str = "shown";
 
@@ -41,14 +44,14 @@ const fn sewer(file: &'static str, name: &'static str, floor: &'static str, x: f
     Chart { file, name, floor, x, y, per: 0.2, sight: 0.107_08 }
 }
 const CHARTS: [Chart; 8] = [
-    Chart { file: "sheets/city.webp", name: "surface", floor: "", x: 0.0, y: 0.0, per: 0.390_625, sight: 0.401_05 },
-    sewer("sheets/11601.png", "tower-b1", "B1", 759.07, 765.65),
-    sewer("sheets/11602.png", "tower-b2", "B2", 759.07, 765.65),
-    sewer("sheets/11603.png", "tower-b3", "B3", 759.07, 765.65),
-    sewer("sheets/11604.png", "tower-b4", "B4", 759.07, 765.65),
-    sewer("sheets/11701.png", "church-south-b1", "B1", 1513.07, 843.35),
-    sewer("sheets/11801.png", "church-north-b1", "B1", 1757.47, 61.35),
-    sewer("sheets/11901.png", "meadow-b1", "B1", 818.68, 192.45),
+    Chart { file: "map/city.webp", name: "surface", floor: "", x: 0.0, y: 0.0, per: 0.390_625, sight: 0.401_05 },
+    sewer("sheets/11601.json", "tower-b1", "B1", 759.07, 765.65),
+    sewer("sheets/11602.json", "tower-b2", "B2", 759.07, 765.65),
+    sewer("sheets/11603.json", "tower-b3", "B3", 759.07, 765.65),
+    sewer("sheets/11604.json", "tower-b4", "B4", 759.07, 765.65),
+    sewer("sheets/11701.json", "church-south-b1", "B1", 1513.07, 843.35),
+    sewer("sheets/11801.json", "church-north-b1", "B1", 1757.47, 61.35),
+    sewer("sheets/11901.json", "meadow-b1", "B1", 818.68, 192.45),
 ];
 /// The minimap shows the city in one size and all sewers in another: each of these is searched on its own.
 const KINDS: [(&str, std::ops::Range<usize>); 2] = [("city", 0..1), ("sewers", 1..CHARTS.len())];
@@ -151,7 +154,6 @@ impl buoy::Plugin for Silver {
                 ("timer", "blind", _) => self.unknown(),
                 ("found", "near", _) => self.near(now),
                 ("found", ..) => self.wide(now),
-                ("file", name, "here") if name.starts_with("sheets/") => { self.load(); self.go(now) }
                 _ => {}
             }
         }
@@ -160,7 +162,6 @@ impl buoy::Plugin for Silver {
 
 impl Silver {
     fn load(&mut self) {
-        if !self.sheets.is_empty() { return }
         let open = |(_, charts): &(&str, std::ops::Range<usize>)| atlas::Sheets::open(&CHARTS[charts.clone()].iter().map(|c| c.file.to_string()).collect::<Vec<_>>());
         match KINDS.iter().map(open).collect() { Ok(s) => self.sheets = s, Err(e) => log(&format!("sheets: {e}")) }
     }
@@ -307,7 +308,11 @@ impl Silver {
 
     /// The list itself is a file; the fact changes with it.
     fn places(&mut self) {
-        let list = match store::file(PLACES) { Ok(b) => b, Err(e) => return log(&format!("{PLACES}: {e}")) };
+        let scripts: Vec<_> = SCRIPTS.iter().map(|f| store::file(f)).collect();
+        let made = scripts.into_iter().collect::<Result<Vec<_>, _>>().and_then(|s| { let s = [&s[0], &s[1], &s[2]].map(|b| String::from_utf8_lossy(b)); places::make(&s[0], &s[1], &s[2]) });
+        let made = match made { Ok(m) => m, Err(e) => return log(&format!("{PLACES}: {e}")) };
+        for (name, of) in [(PHOTOS, &made.photos), (PLACES, &made.places)] { if let Err(e) = store::set(name, Some(of.as_bytes())) { return log(&format!("{name}: {e}")) } }
+        let list = made.places.into_bytes();
         let version = list.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
         let fact = json::json!({ "file": PLACES, "version": format!("{version:016x}") });
         if let Err(e) = facts::publish("places@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }

@@ -39,7 +39,14 @@ pub struct Look { pub at: (String, f32, f32, f32, f32), pub file: String, pub sc
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Data { pub id: String, /// What the player reads when he is asked whether it may be fetched.
-    #[serde(default)] pub name: String, pub from: String, pub list: String }
+    #[serde(default)] pub name: String, pub from: From, pub list: String,
+    /// Without it the plugin can do nothing: it starts when all of it is there.
+    #[serde(default)] pub whole: bool }
+/// One address, or several that have the same; the next one is tried when one fails.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum From { One(String), Any(Vec<String>) }
+impl From { pub fn all(&self) -> &[String] { match self { From::One(a) => std::slice::from_ref(a), From::Any(all) => all } } }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Game { pub id: String, pub window: Window, pub skin: Option<String> }
@@ -87,7 +94,7 @@ impl Manifest {
             for l in &s.looks { l.area()?; if !(0.3..=1.0).contains(&l.score) { return Err(format!("{}: a `score` of {}; from 0.3 to 1, or anything would match", l.file, l.score)); } }
         }
         if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
-        if let Some(d) = m.data.iter().find(|d| !d.from.starts_with("https://")) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
+        if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| !f.starts_with("https://"))) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
         Ok(m)
     }
@@ -167,7 +174,7 @@ mod tests {
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
         assert!(Manifest::read(&all, For::Developer).unwrap_err().contains("Known: short, long"));
         assert_eq!(m.screens().next().unwrap().0, "silver:bag");
-        assert_eq!(m.data[0].list, "files.txt");
+        assert_eq!((m.data[0].list.as_str(), m.data[0].from.all().len(), m.data[0].whole), ("files.txt", 2, true));
         assert!(m.game.unwrap().window.title.contains(&"SilverPalace".to_string()));
     }
 
@@ -177,6 +184,7 @@ mod tests {
         assert!(bad("name = ", "nmae = ").contains("nmae"));
         assert!(bad("\"0.3\"", "\"0.9\"").contains("0.9"));
         assert!(Manifest::read(&format!("{EXAMPLE}\n[[data]]\nid = \"a\"\nfrom = \"http://example.org\"\nlist = \"l\""), For::Player).unwrap_err().contains("https://"));
+        assert!(Manifest::read(&format!("{EXAMPLE}\n[[data]]\nid = \"a\"\nfrom = [\"https://example.org\", \"http://example.org\"]\nlist = \"l\""), For::Player).unwrap_err().contains("https://"));
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));

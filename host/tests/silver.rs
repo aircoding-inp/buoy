@@ -1,5 +1,5 @@
-//! The plugin for 《白银之城》 on a recording of the real game and against a reference made another way. Both, and the sheets, stay
-//! on the owner's PC; without them there is nothing to test here.
+//! The plugin for 《白银之城》 on a recording of the real game and against a reference made another way. Both, and the map as it is
+//! fetched, stay on the owner's PC; without them there is nothing to test here.
 mod bench;
 use bench::*;
 use buoy::contract::Point;
@@ -22,11 +22,14 @@ const CHARTS: [(&str, f64, f64, f64, &str); 8] = [
 fn there() -> Option<(PathBuf, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let (game, plugin) = (root.join("local/framecheck/20261223-233316"), root.join("plugins/silver"));
-    if !game.join("reference.csv").exists() || !plugin.join("sheets/city.webp").exists() { println!("no recording or no sheets on this PC"); return None; }
+    if !game.join("reference.csv").exists() || !map().exists() { println!("no recording or no map on this PC"); return None; }
     buoy::make::build(&plugin).unwrap();
     Some((game, plugin))
 }
+fn map() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/silver/data/map/map") }
+/// With the map already fetched.
 fn host(source: impl Source + 'static, plugin: &Path, state: &Folder) -> Host {
+    for f in std::fs::read_dir(map()).unwrap().flatten() { state.put(&format!("silver/data/map/map/{}", f.file_name().to_string_lossy()), &std::fs::read(f.path()).unwrap()); }
     let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), chosen: BTreeMap::new(), game: None };
     let mut h = Host::new(options, Box::new(source), Box::new(Web::default()), Some(BEGIN)).unwrap();
     h.add(plugin).unwrap();

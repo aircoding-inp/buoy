@@ -1,35 +1,32 @@
 //! All that can be collected, as `places@1` wants it: interface/names.md shows the form.
-use crate::sheets::{FLOORS, PER, Sheet};
-use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+//!
+//! The points are those of Gucia Library, fetched by each player for himself. What tables/ here says beside them are facts about the
+//! game, checked against several maps and worded anew; NOTICE.md names them.
+use crate::{CHARTS, Chart};
+use buoy::json::{self, Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-type Res<T> = Result<T, Box<dyn std::error::Error>>;
-
-/// Metres for a pixel of the city's map.
+/// Metres for a pixel of the city's map, and how many pixels high that is.
 const CITY: f64 = 0.390_625;
+const HIGH: f64 = 4096.0;
 /// World units of the heights, in a metre.
 const UNITS: f64 = 100.0;
-/// The charts of plugins/silver, in the order of FLOORS.
-const CHARTS: [(&str, &str); 7] = [("tower-b1", "B1"), ("tower-b2", "B2"), ("tower-b3", "B3"), ("tower-b4", "B4"), ("church-south-b1", "B1"), ("church-north-b1", "B1"), ("meadow-b1", "B1")];
-/// What the minimap shows of a sewer, in metres around the player: without his arrow and the rim.
-const SEEN: std::ops::Range<f64> = 2.4..10.6;
-/// Two floors that differ by less look the same to plugins/silver.
-const ALIKE: f64 = 0.97;
 /// Of the same kind this close to one that is added, it is that very one, drawn by the map's author meanwhile. In map pixels.
 const SAME: f64 = 60.0;
 
 /// The value that a script gives to a name.
-fn assigned(script: &str, name: &str) -> Res<Value> {
+fn assigned(script: &str, name: &str) -> Result<Value, String> {
     let after = script.split_once(name).ok_or(format!("no {name}"))?.1.trim_start().strip_prefix('=').ok_or(format!("{name}: no value"))?;
-    Ok(serde_json::Deserializer::from_str(after).into_iter().next().ok_or(format!("{name}: no value"))??)
+    json::Deserializer::from_str(after).into_iter().next().ok_or(format!("{name}: no value"))?.map_err(|e| format!("{name}: {e}"))
 }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or("").trim() }
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] { v[key].as_array().map_or(&[], |l| l) }
 fn spot(v: &Value) -> (f64, f64) { (v[1].as_f64().unwrap_or(f64::NAN), v[0].as_f64().unwrap_or(f64::NAN)) }
-fn far(a: (f64, f64), b: (f64, f64)) -> f64 { (a.0 - b.0).hypot(a.1 - b.1) }
+fn far(a: (f64, f64), b: (f64, f64)) -> f64 { buoy::far(a.0 - b.0, a.1 - b.1) }
+fn metres((x, y): (f64, f64)) -> (f64, f64) { (x * CITY, (HIGH - y) * CITY) }
+fn round(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
 
-/// What the tables say against the map. A line names what it corrects; where the map has changed since, the map is right.
+/// What the table says against the map. A line names what it corrects; where the map has changed since, the map is right.
 fn correct(points: &mut Vec<Value>, c: &Value) {
     points.retain(|p| !list(c, "hide").iter().any(|h| h["id"] == p["id"] && far(spot(&h["at"]), spot(&p["pos"])) <= 0.5));
     for p in points.iter_mut() {
@@ -86,42 +83,37 @@ fn skill(p: &Value, codes: &[String]) -> String {
     format!("{kind}{more}")
 }
 
-/// Whether two floors look the same around a place, in their pixels.
-fn alike(a: &Sheet, b: &Sheet, x: f64, y: f64) -> bool {
-    let per = CITY * PER;
-    let (mut n, mut s) = (0.0, [0.0; 5]);
-    let reach = (SEEN.end / per).ceil() as i64;
-    for (j, i) in (-reach..=reach).flat_map(|j| (-reach..=reach).map(move |i| (j, i))) {
-        let (px, py) = (x.floor() as i64 + i, y.floor() as i64 + j);
-        if !SEEN.contains(&((px as f64 + 0.5 - x).hypot(py as f64 + 0.5 - y) * per)) || px < 0 || py < 0 || px >= a.w as i64 || py >= a.h as i64 { continue; }
-        let k = py as usize * a.w + px as usize;
-        let (p, q) = (a.gray[k], b.gray[k]);
-        n += 1.0;
-        for (s, v) in s.iter_mut().zip([p, q, p * p, q * q, p * q]) { *s += v; }
-    }
-    let spread = ((s[2] - s[0] * s[0] / n) * (s[3] - s[1] * s[1] / n)).sqrt();
-    spread > 0.0 && (s[4] - s[0] * s[1] / n) / spread >= ALIKE
-}
-
 fn address(path: &str) -> String {
     path.trim_start_matches("./").bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) -> Res<()> {
-    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    let table = |name: &str| -> Res<Value> { Ok(serde_json::from_str(&read(&tables.join(name))?).map_err(|e| format!("{name}: {e}"))?) };
-    let (data, indoor) = (read(&pack.join("data.js"))?, assigned(&read(&pack.join("indoor-data.js"))?, "window.INDOOR")?);
-    let (tips, opens, heights, levels) = (table("point_tips.json")?, table("chest_links.json")?, table("marker_heights.json")?, table("elevation.json")?);
-    let mut points: Vec<Value> = assigned(&data, "const markersData")?.as_array().ok_or("markersData is no list")?.clone();
-    correct(&mut points, &table("point_corrections.json")?);
+/// How high each point lies: the map's routes say it beside the points they lead to.
+fn heights(routes: &Value) -> HashMap<&str, f64> {
+    let mut all = HashMap::new();
+    for r in routes.as_object().into_iter().flatten().flat_map(|(_, r)| r.as_array().into_iter().flatten()) {
+        let own = [(r["pin"].as_str(), r["z"].as_f64())];
+        for (id, z) in own.into_iter().chain(list(r, "stops").iter().map(|s| (s[0].as_str(), s[1].as_f64()))) { if let (Some(id), Some(z)) = (id, z) { all.entry(id).or_insert(z); } }
+    }
+    all
+}
 
-    let round = |v: f64| (v * 100.0).round() / 100.0;
-    let metres = |(x, y): (f64, f64)| (x * CITY, (high - y) * CITY);
+pub struct Made { pub places: String, /// For the source of the photos: the name of each and its address.
+    pub photos: String }
+
+/// From the three scripts of the map: its points, its sewers, its routes.
+pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
+    let table = |t: &str| json::from_str::<Value>(t).map_err(|e| e.to_string());
+    let (tips, opens, levels, looks_like, own_heights) = (table(include_str!("tables/tips.json"))?, table(include_str!("tables/opens.json"))?, table(include_str!("tables/levels.json"))?, table(include_str!("tables/alike.json"))?, table(include_str!("tables/heights.json"))?);
+    let (indoor, routes) = (assigned(indoor, "window.INDOOR")?, assigned(routes, "const SURFACE_ROUTES")?);
+    let heights = heights(&routes);
+    let Value::Array(mut points) = assigned(data, "const markersData")? else { return Err("markersData is no list".into()) };
+    correct(&mut points, &table(include_str!("tables/corrections.json"))?);
+
     // Every sewer is an area of its own.
-    let regions: Vec<(String, String, Vec<(f64, f64)>)> = assigned(&data, "const DEFAULT_REGIONS")?.as_array().ok_or("DEFAULT_REGIONS is no list")?.iter()
+    let regions: Vec<(String, String, Vec<(f64, f64)>)> = assigned(data, "const DEFAULT_REGIONS")?.as_array().ok_or("DEFAULT_REGIONS is no list")?.iter()
         .map(|r| (text(r, "id").to_string(), text(r, "name").to_string(), list(r, "points").iter().map(|p| metres(spot(p))).collect())).collect();
     let sewers = list(&indoor, "scenes");
-    let floor = |id: &str| FLOORS.iter().position(|f| id.strip_prefix("floor_") == Some(f.0));
+    let floor = |id: &str| -> Option<&Chart> { let sheet = format!("sheets/{}.json", id.strip_prefix("floor_")?); CHARTS.iter().find(|c| c.file == sheet) };
     let mut areas: Vec<Value> = regions.iter().map(|(id, name, shape)| json!({ "id": id, "name": name, "shape": shape.iter().map(|p| json!([round(p.0), round(p.1)])).collect::<Vec<_>>() })).collect();
     let mut charts = vec![json!({ "id": "surface" })];
     let (mut entrances, mut photos) = (vec![], BTreeMap::new());
@@ -134,8 +126,10 @@ pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) 
         let (id, name) = (text(s, "id"), text(s, "name"));
         let above = regions.iter().find(|r| name.starts_with(&r.1)).ok_or(format!("{name} lies below no district"))?;
         areas.push(json!({ "id": id, "name": name, "in": above.0 }));
-        let mine: Vec<usize> = list(s, "floors").iter().map(|f| floor(text(f, "id")).ok_or(format!("{name}: a floor without a sheet"))).collect::<Result<_, _>>()?;
-        for &f in &mine { charts.push(json!({ "id": CHARTS[f].0, "floor": CHARTS[f].1, "area": id })); }
+        for f in list(s, "floors") {
+            let c = floor(text(f, "id")).ok_or(format!("{name}: a floor without a sheet"))?;
+            charts.push(json!({ "id": c.name, "floor": c.floor, "area": id }));
+        }
         for e in list(s, "entries") {
             let ((x, y), id) = (metres(spot(&e["pos"])), text(e, "id"));
             let mut o = json!({ "id": id, "chart": "surface", "to": text(s, "id"), "x": round(x), "y": round(y), "tip": tips["entrance"] });
@@ -145,22 +139,20 @@ pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) 
         }
     }
 
-    let categories = assigned(&data, "const categories")?;
-    let kinds: Vec<Value> = categories.as_array().ok_or("categories is no list")?.iter().flat_map(|c| list(c, "items").iter().filter(|i| i["visible"] != false)
-        .map(|i| {
-            let mut k = json!({ "id": i["id"], "name": i["name"], "group": c["name"], "image": format!("icons/{}.webp", text(i, "id")) });
-            // Plants and ores grow again.
-            if c["id"] == "gather" { k["again"] = true.into(); }
-            k
-        }).collect::<Vec<_>>()).collect();
+    let categories = assigned(data, "const categories")?;
+    let kinds: Vec<Value> = categories.as_array().ok_or("categories is no list")?.iter().flat_map(|c| list(c, "items").iter().filter(|i| i["visible"] != false).map(move |i| {
+        let mut k = json!({ "id": i["id"], "name": i["name"], "group": c["name"], "image": format!("icons/{}.webp", text(i, "id")) });
+        // Plants and ores grow again.
+        if c["id"] == "gather" { k["again"] = true.into(); }
+        k
+    })).collect();
     let known: BTreeSet<&str> = kinds.iter().map(|k| text(k, "id")).collect();
-    std::fs::create_dir_all(to.join("icons"))?;
-    for k in &known { let f = format!("{k}.webp"); std::fs::copy(tables.join("icons").join(&f), to.join("icons").join(&f)).map_err(|e| format!("{f}: {e}"))?; }
 
-    let (mut places, mut skills, mut aside) = (vec![], Map::new(), 0f64);
+    let (mut places, mut skills) = (vec![], Map::new());
     // Kinds that the map leaves switched off, talks and rumours, cannot be collected.
     points.retain(|p| known.contains(text(p, "itemId")));
-    let there: BTreeSet<String> = points.iter().map(|p| text(p, "id").to_string()).collect();
+    points.sort_by(|a, b| text(a, "id").cmp(text(b, "id")));
+    let there: BTreeSet<&str> = points.iter().map(|p| text(p, "id")).collect();
     if there.len() != points.len() { return Err("an id is there twice".into()); }
     for p in &points {
         let id = text(p, "id");
@@ -172,15 +164,11 @@ pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) 
         let below = &p["indoor"];
         let area = if below.is_object() {
             // Where the floor's own sheet shows it: against that the player is placed.
-            let f = floor(text(below, "f")).ok_or(format!("{id}: no floor {}", below["f"]))?;
+            let c = floor(text(below, "f")).ok_or(format!("{id}: no floor {}", below["f"]))?;
             let at = |k: &str| below[k].as_f64().ok_or(format!("{id}: no {k}"));
-            let (fx, fy) = (at("x")?, at("y")?);
-            let on = ((FLOORS[f].1 + fx * PER) * CITY, (FLOORS[f].2 + fy * PER) * CITY);
-            aside = aside.max(far(on, (x, y)));
-            (x, y) = on;
-            put("chart", CHARTS[f].0.into());
-            let or: Vec<&str> = (0..FLOORS.len()).filter(|&g| g != f && FLOORS[g].1 == FLOORS[f].1 && alike(&floors[f], &floors[g], fx, fy)).map(|g| CHARTS[g].0).collect();
-            if !or.is_empty() { put("or", json!(or)); }
+            (x, y) = (c.x + at("x")? * c.per, c.y + at("y")? * c.per);
+            put("chart", c.name.into());
+            put("or", looks_like[id].clone());
             text(below, "s").to_string()
         } else {
             put("chart", "surface".into());
@@ -193,11 +181,10 @@ pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) 
         put("x", round(x).into());
         put("y", round(y).into());
         put("name", name.into());
-        if let Some(z) = heights[id].as_f64() { put("z", round(z / UNITS).into()); }
+        if let Some(z) = own_heights[id].as_f64().or(heights.get(id).copied()) { put("z", round(z / UNITS).into()); }
         if let Some(f) = photo(id, &p["image"]) { put("photo", f.into()); }
-        put("at", match (tips["places"][id].as_str(), levels[id]["l"].as_str()) {
-            (Some(t), _) => t.into(),
-            (None, Some(l)) if l != "unknown" => levels[id]["t"].clone(),
+        put("at", match (tips["places"][id].as_str(), levels[id].as_str()) {
+            (Some(t), _) | (None, Some(t)) => t.into(),
             (None, None) if p["itemId"] == "chest_sky" => "半空气球".into(),
             _ => Value::Null,
         });
@@ -212,18 +199,46 @@ pub fn make(pack: &Path, tables: &Path, to: &Path, high: f64, floors: &[Sheet]) 
         if !chests.is_empty() { put("opens", json!(chests)); }
         places.push(Value::Object(o));
     }
-    places.sort_by(|a, b| text(a, "id").cmp(text(b, "id")));
-    let known = |key: &str| areas.iter().any(|a| places.iter().any(|p| p[key] == a["id"]));
-    if !known("area") { return Err("no place in any area".into()); }
+    if places.is_empty() { return Err("no places".into()); }
+    Ok(Made {
+        places: json!({ "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances, "places": places }).to_string(),
+        photos: photos.iter().map(|(n, a)| format!("{n}\t{a}\n")).collect(),
+    })
+}
 
-    // One line for each, so that two versions can be compared.
-    let lines = |l: &[Value]| l.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",\n");
-    let all = format!("{{\"charts\":[\n{}],\n\"kinds\":[\n{}],\n\"areas\":[\n{}],\n\"skills\":{},\n\"entrances\":[\n{}],\n\"places\":[\n{}]}}\n",
-        lines(&charts), lines(&kinds), lines(&areas), Value::Object(skills), lines(&entrances), lines(&places));
-    serde_json::from_str::<Value>(&all)?;
-    std::fs::write(to.join("places.json"), &all)?;
-    std::fs::write(to.join("photos.txt"), photos.iter().map(|(n, a)| format!("{n}\t{a}\n")).collect::<String>())?;
-    println!("{} places, {} entrances, {} kinds, {} areas, {} photos, {} KB; a sewer's place is up to {aside:.1} m off where the city's map has it",
-        places.len(), entrances.len(), kinds.len(), areas.len(), photos.len(), all.len() / 1024);
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATA: &str = r#"const categories = [{"id":"chest","name":"宝箱","items":[{"id":"chest_safe","name":"保险箱"},{"id":"talk","name":"对话","visible":false}]}];
+const markersData = [{"id":"SF9901","itemId":"chest_safe","name":"保险箱-甲区","region":"甲区","pos":[4095,2],"title":"密码：0123","image":"./assets/图 1.webp"},
+{"id":"SF9902","itemId":"chest_safe","name":"保险箱-甲区·下水道","region":"","pos":[1,1],"indoor":{"s":"tower","f":"floor_11602","x":10,"y":20}},
+{"id":"T1","itemId":"talk","name":"对话","pos":[1,1]}];
+const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[4000,9],[4000,0]]}];"#;
+    const INDOOR: &str = r#"window.INDOOR = {"scenes":[{"id":"tower","name":"甲区·下水道","floors":[{"id":"floor_11602"}],"entries":[{"id":"E","pos":[4094,4]}]}]};"#;
+
+    #[test]
+    fn a_small_map() {
+        let m = make(DATA, INDOOR, r#"const SURFACE_ROUTES = {"甲区":[{"pin":"SF9901","z":1250,"stops":[["SF9902",-300],["SF9901",7]]}]};"#).unwrap();
+        let v: Value = json::from_str(&m.places).unwrap();
+        let at = |id: &str| list(&v, "places").iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!((&at("SF9901")["area"], &at("SF9901")["x"], &at("SF9901")["y"], &at("SF9901")["z"], &at("SF9901")["code"][0]), (&json!("a"), &json!(0.78), &json!(0.39), &json!(12.5), &json!("0123")));
+        assert_eq!((&at("SF9902")["chart"], &at("SF9902")["area"], &at("SF9902")["x"], &at("SF9902")["name"]), (&json!("tower-b2"), &json!("tower"), &json!(761.07), &json!("保险箱")));
+        assert!(!m.places.contains("T1") && v["areas"][1]["in"] == "a" && v["charts"][1]["floor"] == "B2" && v["entrances"][0]["to"] == "tower");
+        assert_eq!(m.photos, "photos/SF9901.webp\tassets/%E5%9B%BE%201.webp\n");
+        assert!(make("", INDOOR, "").is_err());
+    }
+
+    /// The real one, where it is there.
+    #[test]
+    fn the_whole_map() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/silver/data/map/map");
+        let read = |f: &str| std::fs::read_to_string(dir.join(f));
+        let (Ok(data), Ok(indoor), Ok(routes)) = (read("data.js"), read("indoor-data.js"), read("surface-routes.js")) else { return println!("no map on this PC") };
+        let m = make(&data, &indoor, &routes).unwrap();
+        let v: Value = json::from_str(&m.places).unwrap();
+        let n = |k: &str| list(&v, k).len();
+        assert_eq!((n("charts"), n("kinds"), n("areas"), n("entrances"), n("places")), (8, 32, 16, 12, 1459));
+        if let Ok(to) = std::env::var("MADE") { std::fs::write(to, &m.places).unwrap(); std::fs::write(dir.join("../../../../runs/gucia/photos.txt"), &m.photos).unwrap(); }
+    }
 }

@@ -28,7 +28,6 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 - choose the clock for captures, see below;
 - show that its keys work in the real game: they are registered with `RegisterHotKey`, only while the game is in front and the plugin awake. The launcher of Silver Palace asks for administrator rights, so the game most likely runs with them, and then `GetAsyncKeyState` and keyboard hooks tell an ordinary program nothing;
 - fetch lists and files again now and then: today whatever was fetched once stays for ever;
-- let a source have a second address, for when the first cannot be reached;
 - refuse links and junctions in a plugin's folder when installing it;
 - take back a plugin's kept facts and its store when it is removed for good, not when it is only stopped;
 - tell a publisher that was refused because another one had the fact when that one stops;
@@ -37,7 +36,7 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 
 ## Fetching
 
-`net.rs` uses WinHTTP: HTTPS only, the proxy set in Windows, no redirects (the player agreed to one server), no cookies, no name of the program. Only status 200 counts; a web page, an empty file, one that breaks off, more than 64 MB or two minutes are errors, and what failed is tried again after 30 s while somebody waits for it. One file at a time; what is on the screen comes before what is fetched for later.
+`net.rs` uses WinHTTP: HTTPS only, the proxy set in Windows, no redirects (the player agreed to the servers he was shown), no cookies, no name of the program. Only status 200 counts; a web page, an empty file, one that breaks off, more than 64 MB or two minutes are errors, and what failed is tried again after 30 s while somebody waits for it. One file at a time; what is on the screen comes before what is fetched for later. If a source names several addresses, the next is tried when one fails. A plugin with a `whole` source starts when all of it is there, and so do those that need its facts: a plugin asleep would not hear of facts that come later.
 
 ## When to capture
 

@@ -100,7 +100,7 @@ fn a_game_is_chosen_set_up_and_guided() {
     let ids: Vec<&str> = v["open"]["plugins"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["place", "every", "unruly"], "the game first, and only what finds in it what it needs");
     assert_eq!((&v["open"]["state"], &v["open"]["bad"][0]["name"], &plug(&v, "every")["home"], &plug(&v, "place")["function"]), (&json!("off"), &json!("broken"), &json!({ "number": 1, "note": "n" }), &json!(false)));
-    assert_eq!(v["open"]["fetch"][0], json!({ "plugin": "every", "name": "照片", "from": "example.org", "on": null }));
+    assert_eq!(v["open"]["fetch"][0], json!({ "plugin": "every", "name": "照片", "from": "example.org", "on": null, "whole": "", "all": 0, "missing": 0, "why": null }));
 
     // Keys: what is taken from another one gets the old one in exchange.
     assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), &v["open"]["moves"]), (&json!("F8"), &json!("F9"), &json!("Alt+Shift+M")));
@@ -172,6 +172,38 @@ fn a_game_is_chosen_set_up_and_guided() {
     assert_eq!((press(&v, "every", "go"), &v["open"]["moves"], &plug(&v, "unruly")["added"], &plug(&v, "every")["settings"][0]["value"], &v["open"]["fetch"][0]["on"]), (&json!("F9"), &json!("Shift+Alt+K"), &json!(false), &json!("b"), &json!(true)));
     p.tell(json!({ "do": "function", "id": "unruly", "on": true }));
     p.until("there again", |v| plug(v, "unruly")["stage"] == "runs");
+    p.end();
+}
+
+/// A game whose plugin has to fetch a map first: nothing starts without it, then all at once.
+#[test]
+fn a_map_comes_first() {
+    let home = home();
+    let file = "plugins/place/plugin.toml";
+    let toml = std::fs::read_to_string(home.0.join(file)).unwrap();
+    let source = |from: &str| format!("{toml}\n[[data]]\nid = \"m\"\nname = \"地图\"\nfrom = [{from}]\nlist = \"map.txt\"\nwhole = true\n");
+    home.put("plugins/place/map.txt", b"map/one\t1\nmap/two\t2\n");
+    let fetch = |on: Value, missing: u32, all: u32| json!({ "plugin": "place", "name": "地图", "from": "example.org", "on": on, "whole": "地图", "all": all, "missing": missing, "why": null });
+    let waits = |v: &Value| ["place", "every"].iter().all(|id| plug(v, id)["stage"] == "starts");
+
+    // Nobody has it.
+    home.put(file, source("\"https://example.org/missing\"").as_bytes());
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("asked", |v| v["open"]["fetch"][0]["missing"] == 2 && !v["open"]["plugins"].as_array().unwrap().is_empty());
+    assert_eq!((&v["open"]["fetch"][0], waits(&v)), (&fetch(Value::Null, 2, 2), true));
+    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
+    let v = p.until("failed", |v| v["open"]["fetch"][0]["why"].is_string());
+    assert!(waits(&v) && v["open"]["fetch"][0]["why"].as_str().unwrap().contains("404"));
+    p.end();
+
+    // The second address has it; the player has agreed before.
+    home.put(file, source("\"https://example.org/missing\", \"https://example.org/m\"").as_bytes());
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("begun", |v| plug(v, "every")["stage"] == "runs" && plug(v, "place")["stage"] == "runs");
+    assert_eq!(v["open"]["fetch"][0], fetch(json!(true), 0, 0));
+    assert!(["one", "two"].iter().all(|f| home.0.join("data/games/silver/place/data/m/map").join(f).is_file()));
     p.end();
 }
 

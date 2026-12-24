@@ -25,9 +25,24 @@ looks = [
     { at = ["bottom-right", -0.0625, -0.103472, 0.031944, 0.031944], file = "looks/filter.png", score = 0.8 },
 ]
 
-# Photos and drawings of other players: each is fetched when it is first needed, and stays on this PC. The list comes from tools/silver-data.
+# The map and its photos are other players' work and not in this repository: each player fetches them from their authors.
+# One version, as it was checked: src/tables corrects just that one. For another take new ids, or what is there already stays.
+[[data]]
+id = "map"
+name = "地图"
+from = ["https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2", "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2"]
+list = "map.txt"
+whole = true
+
+[[data]]
+id = "icons"
+name = "图标"
+from = ["https://cdn.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1", "https://fastly.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1"]
+list = "icons.txt"
+
+# Each when it is first needed. The plugin makes the list from the map.
 [[data]]
 id = "photos"
 name = "实景照片"
-from = "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@main"
+from = ["https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2", "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2"]
 list = "photos.txt"

@@ -1,10 +1,12 @@
 Required Notice: Copyright 2026 Sims
 
-The licence in LICENSE.md covers this repository. It does not cover what is not in it: the game Silver Palace (白银之城), its pictures and names belong to their owners; maps, points, photos and icons come from the players' project [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) and stay under its own terms.
+The licence in LICENSE.md covers this repository. It does not cover what is not in it: the game Silver Palace (白银之城), its pictures and names belong to their owners; maps, points and photos of the players' project [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) and the icons of [silver-palace-map-companion](https://github.com/XinLinYu/silver-palace-map-companion) are fetched by the program from those repositories and stay under their owners' terms.
 
 ## Work of others
 
-The way `plugins/collect` plans and leads, and the reading of the minimap in `plugins/silver` that began from it, were rewritten from [silver-palace-map-companion](https://github.com/XinLinYu/silver-palace-map-companion):
+The tables in `plugins/silver/src/tables` are facts about the game, worded anew and checked on 2026-12-23 against [SilverPalace_Data](https://github.com/alt3ri/SilverPalace_Data), [silverpalace.gg](https://silverpalace.gg/map/), [spcompanion.com](https://spcompanion.com/map/), [sp.encore.moe](https://sp.encore.moe/map), [gmtreks.com](https://gmtreks.com/silver-palace/map/silver-palace), [silvernia.dev](https://silvernia.dev/map/), [Byeolji](https://github.com/juan-hong/Byeolji) and [svinoponos](https://github.com/gtkdmg/svinoponos). These keep their rights to their own data and text.
+
+The way `plugins/collect` plans and leads, the reading of the minimap in `plugins/silver` that began from it, and `levels.json` among the tables were rewritten from [silver-palace-map-companion](https://github.com/XinLinYu/silver-palace-map-companion):
 
 > MIT License
 >
