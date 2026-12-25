@@ -110,7 +110,7 @@ i,em{font-style:normal}
 .link{font-size:max(13px,calc(var(--u)*15px));padding:6px 0}.link:disabled{opacity:.3;pointer-events:none}
 .txt{font:inherit;color:inherit;background:none;border:1px solid color-mix(in srgb,var(--ink) 45%,transparent);padding:4px 8px;width:9em}
 .low{display:flex;flex-direction:column}.cols{position:relative;flex:1;min-height:0}.cols>*{position:absolute;top:0;bottom:0}
-.keys{flex:none;padding-top:calc(var(--u)*6px);display:flex;flex-wrap:wrap;column-gap:calc(var(--u)*30px);align-items:center;justify-content:space-between;border-top:1px solid color-mix(in srgb,var(--ink) 28%,transparent)}
+.keys{flex:none;padding-top:calc(var(--u)*6px);display:flex;flex-wrap:wrap;column-gap:calc(var(--u)*38px);align-items:center;border-top:1px solid color-mix(in srgb,var(--ink) 28%,transparent)}
 .hot{display:flex;align-items:center;gap:6px;font-size:max(13px,calc(var(--u)*15px));height:calc(var(--u)*46px)}.hot span{margin-right:6px}.hot kbd{min-width:26px;height:26px;padding:0 6px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--ink) 55%,transparent);font:600 13px/1 var(--text)}
 .hot:hover,.hot.asks{color:var(--hi)}.hot:hover kbd,.hot.asks kbd{border-color:var(--hi)}.hot.taken kbd{border-color:#ff8a70;color:#ff8a70}
 
@@ -120,5 +120,5 @@ i,em{font-style:normal}
 .ask{background:color-mix(in srgb,var(--shade) 88%,#fff);border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);padding:calc(var(--u)*30px) calc(var(--u)*36px);font-size:max(15px,calc(var(--u)*18px));line-height:1.6;max-width:70%}
 .ask>div{display:flex;gap:calc(var(--u)*28px);justify-content:flex-end;margin-top:calc(var(--u)*22px)}.ask small{font-size:.82em;opacity:.8}
 .ask button{padding:4px 2px}.ask button:hover{color:var(--hi)}.ask .yes{color:var(--hi)}
-.note .ask{padding:10px 18px;font-size:max(14px,calc(var(--u)*15px))}
+.note .ask{padding:10px 18px;font-size:max(14px,calc(var(--u)*15px))}.note button{pointer-events:auto;margin-left:calc(var(--u)*24px)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

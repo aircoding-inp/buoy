@@ -210,10 +210,10 @@ impl Collect {
         let d = self.data.clone();
         let id = |i: usize| d.places[i].id.clone();
         match key {
-            "collect" => for i in self.route.collect(now, &self.marked) { self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
-            "later" => if let Some(i) = self.route.put_off() { self.later.insert(id(i)); },
+            "collect" => for i in self.route.collect(now, &self.marked) { log(&format!("collected {}", id(i))); self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
+            "later" => if let Some(i) = self.route.put_off() { log(&format!("later {}", id(i))); self.later.insert(id(i)); },
             "undo" => match self.route.undo(now) {
-                Some(Undone::Collected { places, later }) => { self.got.retain(|g| !places.iter().any(|&i| d.places[i].id == *g)); self.doubt.extend(places.into_iter().map(id)); self.later.extend(later.into_iter().map(id)); }
+                Some(Undone::Collected { places, later }) => { log(&format!("not collected {}", places.iter().map(|&i| id(i)).collect::<Vec<_>>().join(", "))); self.got.retain(|g| !places.iter().any(|&i| d.places[i].id == *g)); self.doubt.extend(places.into_iter().map(id)); self.later.extend(later.into_iter().map(id)); }
                 Some(Undone::PutOff(i)) => { self.later.remove(&id(i)); }
                 None => return,
             },

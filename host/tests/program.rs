@@ -1,6 +1,7 @@
 //! The program behind its window, driven as the page drives it: with example plugins, a made-up game and without any window.
 mod bench;
 use bench::*;
+use buoy::journal::Journal;
 use buoy::files::Where;
 use buoy::hub::Game;
 use buoy::picture::Image;
@@ -43,7 +44,9 @@ fn sha(b: &[u8]) -> String { use sha2::Digest; seal::hex(&sha2::Sha256::digest(b
 struct Page { line: Line, news: Receiver<String>, last: Value, screen: Screen, shelf: Shelf, guides: Arc<AtomicBool>, there: Arc<Mutex<Vec<String>>>, thread: Option<std::thread::JoinHandle<()>> }
 
 fn open(home: &Folder) -> Page { open_with(home, &Store::new(), &Again::default()) }
-fn open_with(home: &Folder, store: &Store, again: &Again) -> Page {
+fn open_with(home: &Folder, store: &Store, again: &Again) -> Page { open_all(home, store, again, Journal::default(), channel().0) }
+/// `shown`: the files that the player was shown in their folder.
+fn open_all(home: &Folder, store: &Store, again: &Again, journal: Journal, shown: std::sync::mpsc::Sender<std::path::PathBuf>) -> Page {
     let screen = Screen::new((1920, 1080), Box::new(|x, y| [90, (x / 8) as u8, (y / 8) as u8]));
     let (shelf, guides, there) = (Shelf::default(), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
     let ((out, news), (send, line)) = (channel(), channel());
@@ -52,7 +55,7 @@ fn open_with(home: &Folder, store: &Store, again: &Again) -> Page {
     let (shelf_too, guides_too, there_too) = (shelf.clone(), guides.clone(), there.clone());
     let thread = std::thread::spawn(move || {
         let (p, l) = Program::new(Around {
-            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false,
+            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
             source: Box::new(move |_, _| Box::new(s.clone())),
             there: Box::new(move |all| all.iter().map(|w| there_too.lock().unwrap().iter().any(|t| w.title.contains(t))).collect()),
             shop: store.address(), program, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
@@ -135,12 +138,12 @@ fn a_game_is_chosen_set_up_and_guided() {
     assert_eq!(v["open"]["fetch"][0], json!({ "plugin": "every", "name": "照片", "from": "example.org", "live": null, "on": null, "whole": "", "all": 0, "missing": 0, "why": null }));
 
     // Keys: what is taken from another one gets the old one in exchange.
-    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), &v["open"]["moves"]), (&json!("F8"), &json!("F9"), &json!("Alt+Shift+M")));
+    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), &v["open"]["keys"][0]["press"]), (&json!("F8"), &json!("F9"), &json!("Alt+Shift+M")));
     p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "F9" }));
     let v = p.until("changed", |v| press(v, "every", "go") == "F9");
     assert_eq!(press(&v, "unruly", "act"), "F8");
     p.tell(json!({ "do": "key", "plugin": "", "id": "moves", "press": "Shift+Alt+K" }));
-    p.until("changed", |v| v["open"]["moves"] == "Shift+Alt+K");
+    p.until("changed", |v| v["open"]["keys"][0]["press"] == "Shift+Alt+K");
     p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "K" }));
     let v = p.until("told", |v| v["says"][0] == 1);
     assert_eq!(press(&v, "every", "go"), "F9");
@@ -202,7 +205,7 @@ fn a_game_is_chosen_set_up_and_guided() {
     assert_eq!((&v["last"], &v["games"][0]["home"], v["games"][0]["last"].as_u64().unwrap() > 0), (&json!("silver"), &json!(["every", 1.0, "n"]), true));
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("open", |v| plug(v, "every")["stage"] == "runs");
-    assert_eq!((press(&v, "every", "go"), &v["open"]["moves"], &plug(&v, "unruly")["added"], &plug(&v, "every")["settings"][0]["value"], &v["open"]["fetch"][0]["on"]), (&json!("F9"), &json!("Shift+Alt+K"), &json!(false), &json!("b"), &json!(true)));
+    assert_eq!((press(&v, "every", "go"), &v["open"]["keys"][0]["press"], &plug(&v, "unruly")["added"], &plug(&v, "every")["settings"][0]["value"], &v["open"]["fetch"][0]["on"]), (&json!("F9"), &json!("Shift+Alt+K"), &json!(false), &json!("b"), &json!(true)));
     p.tell(json!({ "do": "get", "game": "silver", "id": "unruly" }));
     p.until("there again", |v| plug(v, "unruly")["stage"] == "runs");
     p.end();
@@ -465,4 +468,43 @@ fn sources_of_data() {
     p.until("told", |v| fetch(v)["live"]["why"].is_string());
     assert_eq!(has("b/points.json"), "b1");
     p.end();
+}
+
+/// A run is written down, one that fell is noticed by the next, and the player gets one file of it all.
+#[test]
+fn what_happened_can_be_sent() {
+    let home = home();
+    let data = home.0.join("data");
+    let begin = || Journal::begin(&data, &home.0).unwrap();
+    let fell = begin();
+    fell.say(|| "and then nothing".into());
+    fell.flush();
+    let log = fell.folder().unwrap().join("log.txt");
+    drop(fell);
+    while std::fs::OpenOptions::new().append(true).open(&log).is_err() { std::thread::sleep(Duration::from_millis(5)); }
+    let (j, (shown, shows)) = (begin(), channel());
+    let mut p = open_all(&home, &Store::new(), &Again::default(), j.clone(), shown);
+    p.tell(json!({ "do": "hello" }));
+    p.until("told that the last run fell", |v| v["crashed"] == true);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| plug(v, "every")["stage"] == "runs");
+    p.tell(json!({ "do": "key", "plugin": "", "id": "note", "press": "Alt+Shift+L" }));
+    p.until("changed", |v| v["open"]["keys"][1] == json!({ "id": "note", "press": "Alt+Shift+L", "taken": false }));
+    p.tell(json!({ "do": "start", "on": true }));
+    p.until("in front", |v| v["open"]["state"] == "front");
+    p.tell(json!({ "do": "again", "plugin": "nothing" }));
+    p.tell(json!({ "do": "ground", "game": "nowhere", "how": "own", "file": "C:/Users/somebody/me.png" }));
+    p.until("told of a mistake", |v| v["says"][1] == "no such game");
+    p.tell(json!({ "do": "feedback" }));
+    p.until("packed", |v| v["crashed"] == false && v["says"][1].as_str().unwrap().contains("QQ"));
+    let file = shows.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(file.starts_with(data.join("feedback")) && file.extension().unwrap() == "zip");
+    let list = std::process::Command::new("tar").arg("-tf").arg(&file).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&list.stdout).lines().filter(|l| l.ends_with("/log.txt")).count(), 2, "both runs");
+    p.end();
+    let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
+    for has in ["the run before this one ended by itself", "> enter game silver", "place    loaded, version", "every    runs, began in", "buoy     > start on true", "the game is front, 1920 x 1080", "every    watch Ok", "key note is Alt+Shift+L", "! said: no such game", "> ground game nowhere how own\n", "of a core"] { assert!(t.contains(has), "{has}: {t}"); }
+    assert!(!t.contains("somebody") && !t.contains(&*home.0.file_name().unwrap().to_string_lossy()), "{t}");
+    j.end();
+    assert!(!begin().crashed());
 }

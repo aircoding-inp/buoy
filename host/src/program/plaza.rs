@@ -220,6 +220,11 @@ impl Program {
     // ---- what the thread that fetches says
 
     pub(super) fn news(&mut self, open: &mut Option<(Host, Open)>, n: News) -> Result<(), String> {
+        self.world.journal.say_if(|| match &n {
+            News::List(Ok((i, _))) => Some(format!("the plaza has list {}", i.serial)), News::List(Err(e)) => Some(format!("! the plaza: {e}")),
+            News::Data { what, new: Ok(n) } => Some(format!("data {what}: {} files are new", n.len())), News::Data { what, new: Err(e) } => Some(format!("! data {what}: {e}")),
+            News::Coming { .. } => None, News::Failed { what, why } => Some(format!("! {} could not be fetched: {why}", if what == SELF { "the program" } else { what })), News::Here { what, version, .. } => Some(format!("{} {version} fetched", if what == SELF { "the program" } else { what })),
+        });
         match n {
             News::List(r) => {
                 self.shop.looks = false;

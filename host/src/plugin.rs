@@ -326,7 +326,7 @@ impl Ctx {
 }
 
 impl PluginImports for Ctx {
-    fn log(&mut self, text: String) -> Res<()> { drop(self.call("log", || text)); Ok(()) }
+    fn log(&mut self, text: String) -> Res<()> { let h = self.call("log", || text.clone()); h.note(&self.me.id, || text); Ok(()) }
 }
 impl types::Host for Ctx {}
 
@@ -350,6 +350,7 @@ impl capture::Host for Ctx {
         let (front, size, now, every) = { let h = self.call("capture.look", || crate::overlay::area(&at)); (h.game == crate::hub::Game::Front, h.size, h.now, h.options.every_ms as u64) };
         let at = picture::place(&at, size);
         let Some(inside) = at.inside(size).filter(|_| front) else { return Ok(None) };
+        self.shared.hub().looked_at(&self.me, inside);
         // A pixel of play, because the edges of the inner area are rounded on their own.
         let near = |s: &Shot| Rect { x: s.at.x - 1, y: s.at.y - 1, w: s.at.w + 2, h: s.at.h + 2 }.holds(&at);
         let of = match self.seen.iter().rev().find(|s| near(s)) {
@@ -376,6 +377,11 @@ impl capture::Host for Ctx {
         let of = if of.at == inside { of } else { Arc::new(of.cut(inside)) };
         self.hold(of.px.len())?;
         Ok(Some(self.table.push(Frame(Shot { of, at }))?))
+    }
+    fn keep(&mut self, what: Resource<Frame>) -> Res<()> {
+        let shot = self.table.get(&what)?.0.clone();
+        let r = self.call("capture.keep", || format!("{} x {}", shot.at.w, shot.at.h)).keep(&self.me, shot);
+        self.noted("capture.keep", r).map(|_| ())
     }
 }
 

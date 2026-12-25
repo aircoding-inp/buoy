@@ -174,3 +174,31 @@ fn what_is_still_to_be_collected() {
     // Both were marked by the player long before. FC0406 has no sign either, but its puzzle is not solved.
     assert_eq!(second, (left.map(String::from).to_vec(), vec!["BC0408".to_string(), "CL0402".into()]));
 }
+
+/// What a player's log holds of a moment is enough to find the same place again on another PC.
+#[test]
+fn a_moment_from_a_log() {
+    let Some((game, plugin)) = there() else { return };
+    let (state, home) = (Folder::new("silver-log"), Folder::new("silver-log-home"));
+    let mut h = host(Recording::open(&game.join("recording")).unwrap().from(60_000), &plugin, &state);
+    let j = buoy::journal::Journal::begin(&home.0, &home.0).unwrap();
+    h.log(j.clone());
+    h.step(60_000);
+    h.hub().noted();
+    h.step(300);
+    let was: serde_json::Value = serde_json::from_str(&h.hub().facts["position@1"].payload).unwrap();
+    drop(h);
+    j.flush();
+    let one = std::fs::read_dir(j.folder().unwrap()).unwrap().flatten().map(|f| f.path()).find(|p| p.to_string_lossy().ends_with("-noted")).unwrap();
+    let size: u64 = std::fs::read_dir(&one).unwrap().flatten().map(|f| f.metadata().unwrap().len()).sum();
+    let count = std::fs::read_dir(&one).unwrap().count() - 2;
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_buoy-dev")).arg("run").arg(&one).arg(&plugin).arg("--play").arg(one.join("play.txt")).arg("--state").arg(&state.0).arg("--trace").output().unwrap();
+    let t = String::from_utf8_lossy(&run.stdout);
+    let told: Vec<serde_json::Value> = t.lines().filter_map(|l| serde_json::from_str(l.split_once("facts.publish position@1 ")?.1).ok()).collect();
+    println!("{count} pictures, {} KB; {} places told again\nwas {was}\nis  {:?}", size / 1024, told.len(), told.last());
+    if let Ok(to) = std::env::var("MOMENT") { for f in std::fs::read_dir(&one).unwrap().flatten() { std::fs::copy(f.path(), Path::new(&to).join(f.file_name())).unwrap(); } }
+    let last = told.last().unwrap_or_else(|| panic!("{t}\n{}", String::from_utf8_lossy(&run.stderr)));
+    let off = |k: &str| (last[k].as_f64().unwrap() - was[k].as_f64().unwrap()).abs();
+    assert!(last["chart"] == was["chart"] && off("x") < 3.0 && off("y") < 3.0, "{last}");
+    j.end();
+}

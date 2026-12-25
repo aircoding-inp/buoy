@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.2;
+package overlay:plugin@0.3.3;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -58,6 +58,12 @@ interface capture {
   /// Without the overlay's own drawings. The frame is as large as the area: what lies outside the picture is black.
   /// None if all of it does, or while the game is not in front.
   look: func(at: area) -> option<frame>;
+  /// For the log on the player's PC, which may be sent to whoever looks after the plugin: this is what the plugin reads all the time, a
+  /// minimap for example. Call it with every frame in which that was recognised, and with no other: under a menu there may be a name or a
+  /// number of the player's. The host keeps a few of the last minute, and writes them down only when something goes wrong or the player
+  /// asks for it. At most an eighth of the game's picture.
+  @since(version = 0.3.3)
+  keep: func(what: borrow<frame>);
 }
 
 /// Where is this small picture on that large one? Done on the host's threads; `found` tells when.

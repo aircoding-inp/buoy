@@ -3,7 +3,7 @@
 use super::{Sight, panes::Panes};
 use crate::host::Shared;
 use crate::hub::Game;
-use crate::keys::{self, Press};
+use crate::keys::Press;
 use crate::overlay::Scene;
 use crate::picture::Rect;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,13 +20,13 @@ const SIGHT_MS: u32 = 250;
 /// After something in Windows has failed.
 const AGAIN: Duration = Duration::from_secs(2);
 
-/// The hot keys held now, and whose each is; None: the one for moving panels.
+/// The hot keys held now, and which key of which plugin each is; without a plugin it is the host's own.
 #[derive(Default)]
-struct Keys { held: BTreeMap<Press, (i32, Option<(String, String)>)>, asked: BTreeMap<Press, Option<(String, String)>>, next: i32 }
+struct Keys { held: BTreeMap<Press, (i32, (String, String))>, asked: BTreeMap<Press, (String, String)>, next: i32 }
 
 impl Keys {
-    /// Holds these and no others. Which keys of plugins could not be had.
-    fn hold(&mut self, wanted: BTreeMap<Press, Option<(String, String)>>) -> Option<BTreeSet<(String, String)>> {
+    /// Holds these and no others. Which of them could not be had.
+    fn hold(&mut self, wanted: BTreeMap<Press, (String, String)>) -> Option<BTreeSet<(String, String)>> {
         if wanted == self.asked { return None; }
         // SAFETY: plain calls; hot keys belong to this thread.
         unsafe {
@@ -37,14 +37,14 @@ impl Keys {
                 self.next = self.next % 0xbfff + 1;
                 match RegisterHotKey(None, self.next, HOT_KEY_MODIFIERS(press.held) | MOD_NOREPEAT, press.key as u32) {
                     Ok(()) => { self.held.insert(*press, (self.next, whose.clone())); }
-                    Err(_) => taken.extend(whose.clone()),
+                    Err(_) => { taken.insert(whose.clone()); }
                 }
             }
             self.asked = wanted;
             Some(taken)
         }
     }
-    fn whose(&self, id: i32) -> Option<&Option<(String, String)>> { self.held.values().find(|h| h.0 == id).map(|h| &h.1) }
+    fn whose(&self, id: i32) -> Option<&(String, String)> { self.held.values().find(|h| h.0 == id).map(|h| &h.1) }
 }
 impl Drop for Keys {
     // SAFETY: as above.
@@ -59,14 +59,15 @@ pub fn run(s: &Shared, sight: &Arc<Sight>, how: Options) {
     while !s.over() {
         let most = if scene.as_ref().is_some_and(|s| !s.panels.is_empty() || !s.views.is_empty()) { SIGHT_MS } else { u32::MAX };
         for id in wait(s, most) {
-            match held.whose(id) {
-                Some(None) => moving = !moving,
-                Some(Some((plugin, key))) => {
+            let Some((plugin, key)) = held.whose(id) else { continue };
+            match (plugin.as_str(), key.as_str()) {
+                ("", "moves") => moving = !moving,
+                ("", _) => { s.hub().noted(); s.bell.ring(); }
+                _ => {
                     let r = s.hub().key(plugin, key);
                     if let Err(e) = r { s.hub().report(plugin, &e); }
                     s.bell.ring();
                 }
-                None => {}
             }
         }
         if let Some(p) = &mut panes {
@@ -80,10 +81,13 @@ pub fn run(s: &Shared, sight: &Arc<Sight>, how: Options) {
             let front = h.game == Game::Front;
             let mut wanted = BTreeMap::new();
             // Two plugins on the same key: the first has it.
-            if how.keys && front { if how.moves { wanted.extend(h.press("", "").and_then(|m| keys::read(m).ok()).map(|m| (m, None))); } for (press, plugin, key) in h.keys() { wanted.entry(press).or_insert(Some((plugin, key))); } }
+            if how.keys && front {
+                for (press, key) in h.host_keys().into_iter().filter(|k| how.moves || k.1 != "moves") { wanted.entry(press).or_insert((String::new(), key)); }
+                for (press, plugin, key) in h.keys() { wanted.entry(press).or_insert((plugin, key)); }
+            }
             (front, wanted)
         };
-        let first: BTreeSet<(String, String)> = wanted.values().flatten().cloned().collect();
+        let first: BTreeSet<(String, String)> = wanted.values().cloned().collect();
         if let Some(mut taken) = held.hold(wanted) && front {
             let mut h = s.hub();
             taken.extend(h.keys().into_iter().map(|k| (k.1, k.2)).filter(|k| how.keys && !first.contains(k)));
@@ -137,11 +141,11 @@ mod tests {
     #[test]
     fn keys_that_others_hold() {
         let press = crate::keys::read("Ctrl+Alt+Shift+F24").unwrap();
-        let own = |p: &str| BTreeMap::from([(press, Some((p.to_string(), "k".to_string())))]);
+        let own = |p: &str| BTreeMap::from([(press, (p.to_string(), "k".to_string()))]);
         let mut a = Keys::default();
         assert_eq!(a.hold(own("a")), Some(BTreeSet::new()));
         assert_eq!(a.hold(own("a")), None);
-        assert_eq!(a.held.values().next().and_then(|h| a.whose(h.0)), Some(&Some(("a".into(), "k".into()))));
+        assert_eq!(a.held.values().next().and_then(|h| a.whose(h.0)), Some(&("a".into(), "k".into())));
         let other = || std::thread::spawn({ let own = own("b"); move || Keys::default().hold(own) }).join().unwrap().unwrap();
         assert_eq!(other().len(), 1);
         a.hold(BTreeMap::new());

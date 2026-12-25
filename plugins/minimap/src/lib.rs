@@ -283,6 +283,7 @@ impl<G: Game> Reader<G> {
         // What is on no map may be a sign on the opened one that looks like the arrow.
         if self.fails == 0 { self.watch_open(now, false); }
         self.turn = turn;
+        capture::keep(&frame);
         if std::mem::replace(&mut self.form, form) != form && let Err(e) = capture::watch("minimap", Self::minimap(form), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
         let what = patch(&frame, &G::LOOK);
         let cell = (Self::SIZE / SIDE as f32) as f64;

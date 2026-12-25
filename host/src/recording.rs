@@ -1,17 +1,20 @@
 //! The game's picture from a recording, as tools/framecheck writes it: whole pictures now and then, and parts of them
-//! more often, listed in index.csv with the time and place of each.
+//! more often, listed in index.csv with the time and place of each. A moment of somebody's log has the same list in kept.csv: few
+//! pictures, seconds apart, and in between the game was in front all the time.
 
 use crate::host::Source;
 use crate::hub::Game;
 use crate::picture::{Picture, Rect};
 use std::path::{Path, PathBuf};
 
-pub struct Recording { folder: PathBuf, all: Vec<Entry>, skip: u64, again: Option<u64>, begin: Option<u64>, next: usize, now: Option<Picture>, still: bool }
+pub struct Recording { folder: PathBuf, all: Vec<Entry>, skip: u64, again: Option<u64>, begin: Option<u64>, next: usize, now: Option<Picture>, still: bool, kept: bool }
 
 struct Entry { ms: f64, file: String, at: Rect, size: (u32, u32) }
 
 /// A longer gap between two pictures means that the game was not in front.
 const GAP_MS: f64 = 700.0;
+/// The list of a moment that a log has kept.
+pub const KEPT: &str = "kept.csv";
 
 impl Recording {
     /// Or one picture of the game, which stands still.
@@ -20,9 +23,10 @@ impl Recording {
             let i = std::fs::read(folder).map_err(|e| e.to_string()).and_then(|b| crate::picture::Image::decode(&b)).map_err(|e| format!("{}: {e}", folder.display()))?;
             let at = Rect { x: 0, y: 0, w: i.w, h: i.h };
             let px = i.rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            return Ok(Recording { folder: folder.into(), all: vec![Entry { ms: 0.0, file: String::new(), at, size: (i.w, i.h) }], skip: 0, again: None, begin: None, next: 1, now: Some(Picture { at, px }), still: true });
+            return Ok(Recording { folder: folder.into(), all: vec![Entry { ms: 0.0, file: String::new(), at, size: (i.w, i.h) }], skip: 0, again: None, begin: None, next: 1, now: Some(Picture { at, px }), still: true, kept: false });
         }
-        let path = folder.join("index.csv");
+        let kept = folder.join(KEPT).is_file();
+        let path = folder.join(if kept { KEPT } else { "index.csv" });
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let all: Vec<Entry> = text.lines().skip(1).filter(|l| !l.is_empty()).map(|l| {
             let f: Vec<&str> = l.split(',').collect();
@@ -30,9 +34,9 @@ impl Recording {
             Ok(Entry { ms: n(0)?, file: f[1].into(), at: Rect { x: n(2)? as i32, y: n(3)? as i32, w: n(4)? as u32, h: n(5)? as u32 }, size: (n(6)? as u32, n(7)? as u32) })
         }).collect::<Result<_, String>>()?;
         if all.is_empty() { return Err(format!("{}: no pictures", path.display())); }
-        Ok(Recording { folder: folder.into(), all, skip: 0, again: None, begin: None, next: 0, now: None, still: false })
+        Ok(Recording { folder: folder.into(), all, skip: 0, again: None, begin: None, next: 0, now: None, still: false, kept })
     }
-    pub fn length_ms(&self) -> u64 { if self.still { 10_000 } else { (self.all[self.all.len() - 1].ms - self.all[0].ms) as u64 } }
+    pub fn length_ms(&self) -> u64 { if self.still { 10_000 } else if self.kept { (self.all[self.all.len() - 1].ms - self.all[0].ms) as u64 + 5_000 } else { (self.all[self.all.len() - 1].ms - self.all[0].ms) as u64 } }
     /// Leaves out the beginning.
     pub fn from(self, ms: u64) -> Recording { Recording { skip: ms, ..self } }
     /// Begins again after so long.
@@ -64,7 +68,7 @@ impl Recording {
         let from = (self.next..=last).rev().find(|i| { let e = &self.all[*i]; (e.at.w, e.at.h) == e.size }).unwrap_or(self.next);
         for e in &self.all[from..=last] {
             let path = self.folder.join(&e.file);
-            let px = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| qoi(&b)).map_err(|w| format!("{}: {w}", path.display()))?;
+            let px = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| if b.starts_with(b"\x89PNG") { crate::picture::Image::decode(&b).map(|i| (i.w, i.h, i.picture().px)) } else { qoi(&b) }).map_err(|w| format!("{}: {w}", path.display()))?;
             if (px.0, px.1) != (e.at.w, e.at.h) { return Err(format!("{}: is not {} x {}", path.display(), e.at.w, e.at.h)); }
             let p = Picture { at: e.at, px: px.2 };
             let all = Rect { x: 0, y: 0, w: e.size.0, h: e.size.1 };
@@ -81,7 +85,7 @@ impl Source for Recording {
     fn game(&mut self, now: u64) -> (Game, (u32, u32)) {
         let (at, last) = self.reach(now);
         let e = &self.all[last];
-        (if at - e.ms > GAP_MS && !self.still { Game::Covered } else { Game::Front }, e.size)
+        (if at - e.ms > GAP_MS && !self.still && !self.kept { Game::Covered } else { Game::Front }, e.size)
     }
     fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
         let last = self.reach(now).1;

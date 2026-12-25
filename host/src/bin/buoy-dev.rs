@@ -38,7 +38,8 @@ buoy-dev picture <recording> <second> <file.png> [<corner> <x> <y> <w> <h>] [--g
 buoy-dev skin <recording> <second> <file.png> [<skin.toml>]
     One of everything that can be drawn, on that picture of the game, in the look of this file.
 buoy-dev run <recording> <plugin folder>... [options]
-    Builds the plugins and plays the recording to them, faster than it was. The same run gives the same. One picture of the
+    Builds the plugins and plays the recording to them, faster than it was. The same run gives the same. A moment
+    from a player's log is such a recording too, with its play.txt for --play. One picture of the
     game, as PNG, JPEG or WebP, does as a recording that stands still.
     At the end: what is on the screen, how each plugin did, which screens were open when, and what is wrong.
     A folder with plugin.wasm but without Cargo.toml is a finished plugin and used as it is.

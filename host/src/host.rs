@@ -5,6 +5,7 @@
 
 use crate::contract::Event;
 use crate::files::{self, Far, Net};
+use crate::journal::Journal;
 use crate::hub::{Copies, Game, Hub, Job, Me, Options, Order, Stage, Want};
 use crate::live::{Sight, show};
 use crate::manifest::Manifest;
@@ -92,20 +93,22 @@ pub struct Shared {
     fetches: Bell,
     /// For the overlay's thread.
     show: Bell,
-    /// What painting the overlay took.
+    /// What painting the overlay took, and taking pictures.
     painted: Mutex<Painted>,
+    taken: Mutex<Painted>,
     /// None: simulated time.
     clock: Option<(Instant, u64)>,
     over: AtomicBool,
 }
 
-/// How often something was painted anew, and how many milliseconds that took in all and at most.
+/// How often something was done, and how many milliseconds that took in all and at most.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Painted { pub times: u32, pub ms: f64, pub most: f64 }
+impl Painted { fn add(&mut self, ms: f64) { *self = Painted { times: self.times + 1, ms: self.ms + ms, most: self.most.max(ms) }; } }
 
 impl Shared {
     pub fn show(&self) -> &Bell { &self.show }
-    pub fn painted(&self, ms: f64) { let mut p = lock(&self.painted); *p = Painted { times: p.times + 1, ms: p.ms + ms, most: p.most.max(ms) }; }
+    pub fn painted(&self, ms: f64) { lock(&self.painted).add(ms); }
     pub fn over(&self) -> bool { self.over.load(Relaxed) }
     pub fn hub(&self) -> MutexGuard<'_, Hub> {
         let mut h = lock(&self.hub);
@@ -123,6 +126,7 @@ const FETCH_MS: u64 = 1500;
 const FETCHERS: usize = 8;
 /// How often the game's window is looked for while nothing else happens.
 const SIGHT_MS: u64 = 250;
+const MINUTE_MS: u64 = 60_000;
 
 pub struct Host {
     shared: Arc<Shared>,
@@ -136,6 +140,9 @@ pub struct Host {
     helpers: usize,
     /// The threads of real time have begun.
     runs: bool,
+    /// Where what happens is written down, and how far everything was at the last summary.
+    journal: Journal,
+    before: Mutex<Before>,
     /// Two hosts would write over each other's stores.
     _own: std::fs::File,
 }
@@ -155,11 +162,13 @@ impl Host {
         let threads = if start.is_some() { cores.min(16) } else { (cores / 4).clamp(1, 8) };
         let shared = Arc::new(Shared {
             hub: Mutex::new(Hub::new(options, start.unwrap_or(unix))?), eye: Mutex::new(Eye { source, size: (0, 0), last: vec![] }), engine, linker, threads,
-            bell: Bell::new()?, searches: Bell::new()?, fetches: Bell::new()?, show: Bell::new()?, painted: Default::default(), clock: start.is_none().then(|| (Instant::now(), unix)), over: false.into(),
+            bell: Bell::new()?, searches: Bell::new()?, fetches: Bell::new()?, show: Bell::new()?, painted: Default::default(), taken: Default::default(), clock: start.is_none().then(|| (Instant::now(), unix)), over: false.into(),
         });
-        Ok(Host { shared, net: net.into(), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, _own: own })
+        Ok(Host { shared, net: net.into(), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, journal: Journal::default(), before: Mutex::default(), _own: own })
     }
     pub fn hub(&self) -> MutexGuard<'_, Hub> { self.shared.hub() }
+    /// Writes down what happens from now on.
+    pub fn log(&mut self, j: Journal) { self.journal = j.clone(); *lock(&self.before) = Before { at: self.hub().now, busy: crate::machine::load().0, ..Default::default() }; self.hub().keep_log(j); }
     /// After something was changed from outside: do not wait for the next look.
     pub fn wake(&self) { self.shared.bell.ring(); }
 
@@ -220,16 +229,15 @@ impl Host {
         let (game, size) = self.shared.eye().game(now);
         let wants = { let mut h = self.hub(); h.advance(now); h.set_game(game, size); h.wants() };
         if !wants.is_empty() { self.look(now, size, wants); }
+        if self.journal.on() { self.keep(now); self.sum_up(now, false); }
         let pages = self.hub().writes(false);
         self.write(pages);
     }
     fn look(&self, now: u64, size: (u32, u32), wants: Vec<Want>) {
-        // Each part once, and none that lies in another.
-        let mut parts: Vec<Rect> = vec![];
-        let mut inside: Vec<Rect> = wants.iter().filter_map(|w| w.at.inside(size)).collect();
-        inside.sort_by_key(|r| std::cmp::Reverse(r.w as u64 * r.h as u64));
-        for r in inside { if !parts.iter().any(|p| p.holds(&r)) { parts.push(r); } }
+        let parts = whole(wants.iter().filter_map(|w| w.at.inside(size)).collect());
+        let begun = Instant::now();
         let taken = if parts.is_empty() { Some(vec![]) } else { self.shared.eye().take(now, &parts) };
+        lock(&self.shared.taken).add(begun.elapsed().as_secs_f64() * 1000.0);
         let Some(taken) = taken else { return };
         let mut copies = Copies::default();
         let all = wants.into_iter().map(|w| {
@@ -239,6 +247,47 @@ impl Host {
             (w, t)
         }).collect();
         self.hub().looked(all);
+    }
+    /// A moment that the log is to have.
+    fn keep(&self, now: u64) {
+        let Some((why, all)) = self.hub().moment() else { return };
+        let mut seen = vec![];
+        if !all.is_empty() {
+            let parts = whole(all.clone());
+            // Not while something of our own lies there: at the next turn.
+            let Some(taken) = self.shared.eye().take(now, &parts) else { return };
+            for at in all { if let Some(of) = taken.iter().find(|p| p.at.holds(&at)) { seen.push(Shot { of: of.clone(), at }); } }
+        }
+        self.hub().keep_moment(why, seen);
+    }
+    /// Once a minute in which there was something to do: how much of it, and what it took.
+    fn sum_up(&self, now: u64, last: bool) {
+        let mut b = lock(&self.before);
+        if now < b.at + MINUTE_MS && !last { return; }
+        let taken = *lock(&self.shared.taken);
+        let (times, ms) = (taken.times - b.taken.times, taken.ms - b.taken.ms);
+        let long = (now.saturating_sub(b.at)).max(1) as f64;
+        let (busy, memory) = crate::machine::load();
+        let share = busy.saturating_sub(b.busy) as f64 / long * 100.0;
+        let mut h = self.hub();
+        let (known, came) = h.lately();
+        if times == 0 && came == 0 { *b = Before { at: now, busy, ..std::mem::take(&mut *b) }; return; }
+        let painted = *lock(&self.shared.painted);
+        let mut t = format!("{:.0} s: {share:.1} % of a core, {} MB; {times} pictures, {:.1} ms each, {:.0} ms at most so far; painted {} times, {:.1} ms at most so far; known {:.0} %", long / 1000.0, memory >> 20, ms / times.max(1) as f64, taken.most, painted.times - b.painted.times, painted.most, known as f64 / long * 100.0);
+        if came > 0 { t += &format!("; {came} files came"); }
+        let mut work = BTreeMap::new();
+        for s in h.slots.values() {
+            let id = s.me.id.to_string();
+            let w = s.stats.work.iter().map(|(n, w)| (*n, w.0, w.1, w.2)).chain([("events", s.stats.handled, s.stats.all_ms, s.stats.longest_ms)]);
+            for (n, times, ms, most) in w {
+                let key = (id.clone(), s.me.life, n);
+                let old = b.work.get(&key).copied().unwrap_or_default();
+                if times > old.0 { t += &format!("; {id} {n} {} times, {:.1} ms each, {most:.0} ms at most so far", times - old.0, (ms - old.1) / (times - old.0) as f64); }
+                work.insert(key, (times, ms));
+            }
+        }
+        h.note("", || t);
+        *b = Before { at: now, busy, taken, painted, work };
     }
     fn write(&self, pages: Vec<crate::store::Page>) {
         for p in pages { if let Err(e) = p.write() { let mut h = self.hub(); h.report("", &e); h.write_again(&p); } }
@@ -372,6 +421,8 @@ impl Drop for Host {
     fn drop(&mut self) {
         let pages = self.hub().writes(true);
         self.write(pages);
+        let now = self.hub().now;
+        if self.journal.on() { self.sum_up(now, true); }
         self.shared.over.store(true, Relaxed);
         self.shared.searches.ring();
         self.shared.fetches.ring();
@@ -379,6 +430,18 @@ impl Drop for Host {
         for id in self.handles.keys().cloned().collect::<Vec<_>>() { self.remove(&id); }
         for w in self.workers.drain(..) { let _ = w.join(); }
     }
+}
+
+/// How much was done until then: of each plugin in each of its lives how often, and for how many milliseconds.
+#[derive(Default)]
+struct Before { at: u64, busy: u64, taken: Painted, painted: Painted, work: BTreeMap<(String, u64, &'static str), (u64, f64)> }
+
+/// Each part once, and none that lies in another.
+fn whole(mut all: Vec<Rect>) -> Vec<Rect> {
+    let mut parts: Vec<Rect> = vec![];
+    all.sort_by_key(|r| std::cmp::Reverse(r.w as u64 * r.h as u64));
+    for r in all { if !parts.iter().any(|p| p.holds(&r)) { parts.push(r); } }
+    parts
 }
 
 /// None after a panic, which has been printed: one bad search or file must not end all that follow.

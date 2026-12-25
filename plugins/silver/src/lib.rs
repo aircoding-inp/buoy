@@ -205,6 +205,7 @@ impl Silver {
         }
         if std::mem::take(&mut self.blind) { timer::cancel("blind"); }
         self.turn = turn;
+        capture::keep(&frame);
         let what = patch(&frame);
         let (w, h) = frame.size();
         self.colours = (now >= self.looked + signs::EVERY_MS).then(|| frame.read(Cut { x: 0, y: 0, w, h }, (signs::SIDE, signs::SIDE), capture::Format::Rgba8));

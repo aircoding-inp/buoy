@@ -1,0 +1,525 @@
+//! What happened while the program ran, for whoever has to find out later what went wrong on somebody else's PC. It stays on the
+//! player's PC; `pack` makes one file of it that the player can look into and send.
+//!
+//! Each run has a folder of its own in `data/logs`, named after its beginning, with `log.txt` and a folder for each moment that was
+//! kept: small pictures of what the plugins read, `kept.csv` that says when and where each was, and `play.txt`, so that
+//! `buoy-dev run <moment> <plugin> --play <moment>/play.txt` shows a plugin the same again.
+//!
+//! Never in it: a picture of the whole screen, the name of the player's account in Windows, where the program lies.
+//! Old runs go away by themselves.
+
+use crate::machine;
+use crate::picture::{Image, Rect, Shot};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, atomic::{AtomicIsize, Ordering::SeqCst}};
+use std::time::Duration;
+
+/// How much of earlier runs stays: the newest, as many and as large in all as this.
+const RUNS: usize = 12;
+const BEFORE: u64 = 12 << 20;
+/// Of this run: the pictures, and the text, of which the end is kept.
+const PICTURES: u64 = 8 << 20;
+const TEXT: u64 = 1 << 20;
+/// Lines a minute of one plugin, and the length of one.
+const LINES: u32 = 200;
+const LONG: usize = 600;
+/// How old the oldest picture may be that is kept with a moment.
+const MINUTE: u64 = 60_000;
+const LOG: &str = "log.txt";
+/// The last line of a run that has ended as it should.
+const END: &str = "end";
+/// Who says what no plugin says.
+const ME: &str = "buoy";
+
+pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+/// Something worth keeping pictures of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why { /// The player said so.
+    Noted, /// He walks, and is not found.
+    Lost, /// He is found far away from one moment to the next, or on one chart and then on another.
+    Jump, /// The opened map showed him elsewhere.
+    Differs, /// Something was seen to be taken.
+    Taken }
+impl Why {
+    pub fn word(self) -> &'static str { match self { Why::Noted => "noted", Why::Lost => "lost", Why::Jump => "jump", Why::Differs => "differs", Why::Taken => "taken" } }
+    /// From how long before the moment on there are pictures.
+    fn back(self) -> u64 { match self { Why::Noted | Why::Lost => MINUTE, Why::Jump | Why::Differs => 20_000, Why::Taken => 6_000 } }
+}
+
+/// `text`: how everything stood; `open`: the screens that were open; `now`: pictures of this very moment.
+pub struct Moment { pub why: Why, pub text: String, pub open: Vec<String>, pub size: (u32, u32), pub now: Vec<Shot> }
+
+enum Line { Note { at: u64, who: String, text: String }, Piece { at: u64, size: (u32, u32), shot: Shot }, Moment(u64, Moment), Flush(Sender<()>), End(Sender<()>) }
+
+/// The way there, from any thread; the default leads nowhere. Nothing here waits for the disk.
+#[derive(Clone, Default)]
+pub struct Journal(Option<Arc<Desk>>);
+struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, clean: Clean, crashed: bool }
+
+impl Journal {
+    /// Begins the log of this run in `<data>/logs`. `home`: the folder of the program.
+    pub fn begin(data: &Path, home: &Path) -> Result<Journal, String> {
+        let all = data.join("logs");
+        std::fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
+        let crashed = runs(&all).last().is_some_and(|r| broke_off(r));
+        sweep(&all);
+        let clock = Clock::new();
+        let name = clock.name(now_ms());
+        let own = (0..100).map(|i| all.join(if i == 0 { name.clone() } else { format!("{name}-{i}") })).find(|p| std::fs::create_dir(p).is_ok()).ok_or(format!("{}: no folder for this run", all.display()))?;
+        let clean = Clean::new(home);
+        let mut w = Writer { own: own.clone(), clean: clean.clone(), clock, head: head(), file: None, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, recent: VecDeque::new(), kept: vec![] };
+        w.open()?;
+        if crashed { w.line(now_ms(), "", "the run before this one ended by itself"); }
+        let (send, inbox) = channel();
+        std::thread::Builder::new().name(WRITER.into()).spawn(move || w.run(inbox)).map_err(|e| e.to_string())?;
+        Ok(Journal(Some(Arc::new(Desk { send: Mutex::new(send), all, own, clean, crashed }))))
+    }
+    pub fn on(&self) -> bool { self.0.is_some() }
+    /// Whether the run before this one ended by itself.
+    pub fn crashed(&self) -> bool { self.0.as_ref().is_some_and(|d| d.crashed) }
+    /// Where the log of this run is.
+    pub fn folder(&self) -> Option<&Path> { self.0.as_ref().map(|d| d.own.as_path()) }
+    fn send(&self, l: Line) { if let Some(d) = &self.0 { let _ = d.send.lock().unwrap_or_else(|e| e.into_inner()).send(l); } }
+    /// `who`: a plugin, or "" for the program.
+    pub fn note(&self, at: u64, who: &str, text: impl FnOnce() -> String) { if self.on() { self.send(Line::Note { at, who: who.into(), text: text() }); } }
+    /// The same now.
+    pub fn say(&self, text: impl FnOnce() -> String) { self.note(now_ms(), "", text); }
+    pub fn say_if(&self, text: impl FnOnce() -> Option<String>) { if self.on() && let Some(t) = text() { self.say(|| t); } }
+    /// What a plugin has read just now. It goes to the disk only with a moment.
+    pub fn piece(&self, at: u64, size: (u32, u32), shot: Shot) { self.send(Line::Piece { at, size, shot }); }
+    pub fn moment(&self, at: u64, m: Moment) { self.send(Line::Moment(at, m)); }
+    fn wait(&self, l: impl FnOnce(Sender<()>) -> Line) { if self.on() { let (done, heard) = channel(); self.send(l(done)); let _ = heard.recv_timeout(Duration::from_secs(2)); } }
+    /// All that was said until now is on the disk when this returns.
+    pub fn flush(&self) { self.wait(Line::Flush); }
+    /// The run ends as it should. Nothing after this is written.
+    pub fn end(&self) { self.wait(Line::End); }
+
+    /// All that there is, in one file for the player to send.
+    pub fn pack(&self, to: &Path) -> Result<PathBuf, String> {
+        let d = self.0.as_ref().ok_or("no log")?;
+        self.flush();
+        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        // Those made before hold nothing that this one does not.
+        for f in std::fs::read_dir(to).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("浮标反馈-")) { let _ = std::fs::remove_file(f.path()); }
+        let mut z = Zip::default();
+        for r in runs(&d.all) {
+            let name = name(&r);
+            let mut files: Vec<(String, PathBuf)> = vec![];
+            for f in std::fs::read_dir(&r).into_iter().flatten().flatten().map(|f| f.path()) {
+                if f.is_dir() { files.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|g| (format!("{name}/{}/{}", self::name(&f), g.file_name().to_string_lossy()), g.path()))); } else { files.push((format!("{name}/{}", self::name(&f)), f)); }
+            }
+            files.sort();
+            // One that has just gone away is no reason to send nothing.
+            for (n, f) in files { if let Ok(b) = std::fs::read(&f) { z.add(&n, &b)?; } }
+        }
+        let file = to.join(format!("浮标反馈-{}.zip", Clock::new().name(now_ms())));
+        crate::files::put(&file, &z.end())?;
+        Ok(file)
+    }
+
+    /// From now on what makes the program end by itself is written down too.
+    pub fn guard(&self) {
+        let (me, before) = (self.clone(), std::panic::take_hook());
+        std::panic::set_hook(Box::new(move |i| {
+            let what = i.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| i.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+            me.say(|| format!("PANIC in {}: {what}, at {}", std::thread::current().name().unwrap_or("a thread"), i.location().map(|l| l.to_string()).unwrap_or_default()));
+            // The thread that writes cannot wait for itself.
+            if std::thread::current().name() != Some(WRITER) { me.flush(); }
+            before(i);
+        }));
+        machine::on_crash(&CRASH);
+    }
+    /// For a line that comes from the player's PC: without his name and folders.
+    pub fn clean(&self, text: &str) -> String { self.0.as_ref().map_or_else(|| text.into(), |d| d.clean.of(text)) }
+}
+
+/// The open file of the log, for the one line that is written while the program falls.
+static CRASH: AtomicIsize = AtomicIsize::new(0);
+const WRITER: &str = "the log";
+
+fn name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+/// The folders of all runs, the oldest first. No other folder is touched.
+fn runs(all: &Path) -> Vec<PathBuf> {
+    let is_run = |n: &str| { let b = n.as_bytes(); b.len() >= 15 && b[8] == b'-' && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) };
+    let mut runs: Vec<PathBuf> = std::fs::read_dir(all).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir() && is_run(&name(p))).collect();
+    runs.sort();
+    runs
+}
+/// Whether that run is over and never said so. While it lasts nobody else can write to its log: after an update the old program may
+/// still be on its way out when the new one looks.
+fn broke_off(run: &Path) -> bool {
+    let log = run.join(LOG);
+    let over = File::options().append(true).open(&log).is_ok();
+    over && std::fs::read_to_string(log).is_ok_and(|t| t.lines().last().is_some_and(|l| l.get(19..) != Some(&format!("{ME:<8} {END}"))))
+}
+fn size(p: &Path) -> u64 { std::fs::read_dir(p).into_iter().flatten().flatten().map(|f| if f.path().is_dir() { size(&f.path()) } else { f.metadata().map_or(0, |m| m.len()) }).sum() }
+fn sweep(all: &Path) {
+    let mut sum = 0;
+    for (i, r) in runs(all).iter().rev().enumerate() { sum += size(r); if i + 1 >= RUNS || sum > BEFORE { let _ = std::fs::remove_dir_all(r); } }
+}
+
+fn head() -> String { format!("buoy {}\n{}", env!("CARGO_PKG_VERSION"), machine::about()) }
+
+// ------------------------------------------------------------------------------------------------ what must not be in it
+
+/// Each with what stands for it, the longest first.
+#[derive(Clone)]
+struct Clean(Vec<(String, &'static str)>);
+impl Clean {
+    fn new(home: &Path) -> Clean {
+        let env = |n: &str| std::env::var(n).unwrap_or_default();
+        let folder = |p: String, is: &'static str| { let p = p.trim_end_matches(['\\', '/']).to_string(); [p.replace('\\', "/"), p.replace('/', "\\"), p.replace('/', "\\").replace('\\', "\\\\")].map(|p| (p, is)) };
+        let mut all: Vec<(String, &str)> = folder(home.display().to_string(), "<buoy>").into_iter().chain(folder(env("USERPROFILE"), "<user>")).collect();
+        all.extend([(env("USERNAME"), "<name>"), (env("COMPUTERNAME"), "<pc>")]);
+        all.retain(|a| a.0.chars().count() > 2);
+        all.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        Clean(all)
+    }
+    fn of(&self, text: &str) -> String {
+        let mut t = text.to_string();
+        for (what, is) in &self.0 {
+            // As long as before, so that places in it stay the same.
+            let (small, what) = (t.to_ascii_lowercase(), what.to_ascii_lowercase());
+            if !small.contains(&what) { continue; }
+            let mut out = String::new();
+            let mut from = 0;
+            for (at, w) in small.match_indices(&what) { out.push_str(&t[from..at]); out.push_str(is); from = at + w.len(); }
+            out.push_str(&t[from..]);
+            t = out;
+        }
+        t
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- the clock
+
+/// The time on the player's clock, as it was set when this was made.
+#[derive(Clone, Copy)]
+struct Clock(i64);
+impl Clock {
+    fn new() -> Clock { Clock(machine::ahead_of_utc_ms()) }
+    /// Year, month, day, and the milliseconds of that day.
+    fn parts(self, at: u64) -> (i64, u32, u32, u64) {
+        let ms = at as i64 + self.0;
+        let (day, ms) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000) as u64);
+        // Years that begin in March, in eras of 400: the usual way to count days.
+        let z = day + 719_468;
+        let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let (d, m) = ((doy - (153 * mp + 2) / 5 + 1) as u32, (if mp < 10 { mp + 3 } else { mp - 9 }) as u32);
+        (yoe + era * 400 + (m <= 2) as i64, m, d, ms)
+    }
+    /// For folders and files.
+    fn name(self, at: u64) -> String { let (y, m, d, ms) = self.parts(at); let s = ms / 1000; format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", s / 3600, s / 60 % 60, s % 60) }
+    fn line(self, at: u64) -> String { let (_, m, d, ms) = self.parts(at); let s = ms / 1000; format!("{m:02}-{d:02} {:02}:{:02}:{:02}.{:03}", s / 3600, s / 60 % 60, s % 60, ms % 1000) }
+}
+
+// --------------------------------------------------------------------------------------------------- the thread that writes
+
+struct Held { at: u64, on: Rect, size: (u32, u32), png: Arc<[u8]> }
+struct Writer {
+    own: PathBuf, clean: Clean, clock: Clock,
+    /// The first lines of every file of the log.
+    head: String,
+    file: Option<File>, written: u64, last: String,
+    /// How many lines each has written in this minute.
+    lines: BTreeMap<String, u32>, minute: u64,
+    /// Small pictures of the last minute.
+    recent: VecDeque<Held>,
+    /// The folders of the moments that were kept, and how large they are.
+    kept: Vec<(PathBuf, Why, u64)>,
+}
+
+impl Writer {
+    fn run(mut self, inbox: Receiver<Line>) {
+        for l in inbox {
+            match l {
+                Line::Note { at, who, text } => self.note(at, &who, &text),
+                Line::Piece { at, size, shot } => self.piece(at, size, &shot),
+                Line::Moment(at, m) => { let word = m.why.word(); if let Err(e) = self.moment(at, m) { self.line(at, "", &format!("{word}: the pictures could not be kept: {e}")); } }
+                Line::Flush(done) => { let _ = done.send(()); }
+                Line::End(done) => { self.line(now_ms(), "", END); CRASH.store(0, SeqCst); drop(self); let _ = done.send(()); return; }
+            }
+        }
+    }
+    fn open(&mut self) -> Result<(), String> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        const READ_AND_DELETE: u32 = 5;
+        let path = self.own.join(LOG);
+        let f = File::options().append(true).create(true).share_mode(READ_AND_DELETE).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        CRASH.store(f.as_raw_handle() as isize, SeqCst);
+        self.file = Some(f);
+        self.written = 0;
+        let head = self.clean.of(&self.head);
+        self.write(&format!("{head}\n"));
+        Ok(())
+    }
+    fn write(&mut self, t: &str) { if let Some(f) = &mut self.file { let _ = f.write_all(t.as_bytes()); self.written += t.len() as u64; } }
+    fn note(&mut self, at: u64, who: &str, text: &str) {
+        if at / MINUTE != self.minute { self.minute = at / MINUTE; let over: Vec<(String, u32)> = std::mem::take(&mut self.lines).into_iter().filter(|l| l.1 > LINES).collect(); for (w, n) in over { self.line(at, &w, &format!("{} more lines left out", n - LINES)); } }
+        let n = self.lines.entry(who.into()).or_default();
+        *n += 1;
+        if *n > LINES { return; }
+        self.line(at, who, text);
+    }
+    fn line(&mut self, at: u64, who: &str, text: &str) {
+        let text = self.clean.of(text);
+        let short: String = text.chars().take(LONG).collect();
+        let more = if short.len() < text.len() { format!(" … ({} letters)", text.chars().count()) } else { String::new() };
+        // A second line is part of the first.
+        let short = short.trim_end().replace('\r', "").replace('\n', "\n    ");
+        let who = if who.is_empty() { ME } else { who };
+        if self.written > TEXT { self.turn(); }
+        let l = format!("{} {who:<8} {short}{more}\n", self.clock.line(at));
+        self.last.clone_from(&l);
+        self.write(&l);
+    }
+    /// The file is full: it stays beside a new one, and the one before it goes.
+    fn turn(&mut self) {
+        self.file = None;
+        let _ = std::fs::rename(self.own.join(LOG), self.own.join("log-before.txt"));
+        let _ = self.open();
+    }
+
+    fn piece(&mut self, at: u64, size: (u32, u32), shot: &Shot) {
+        while self.recent.front().is_some_and(|h| h.at + MINUTE < at) || self.recent.len() >= 40 { self.recent.pop_front(); }
+        if let Ok(png) = png(shot) { self.recent.push_back(Held { at, on: shot.at, size, png: png.into() }); }
+    }
+    fn moment(&mut self, at: u64, m: Moment) -> Result<(), String> {
+        let word = m.why.word();
+        let name = format!("{}-{word}", &self.clock.name(at)[9..]);
+        self.line(at, "", &format!("{}: {name}\n{}", word.to_uppercase(), m.text));
+        let folder = self.own.join(&name);
+        if self.kept.iter().any(|k| k.0 == folder) { return Ok(()); }
+        for s in &m.now { self.piece(at, m.size, s); }
+        let all: Vec<&Held> = self.recent.iter().filter(|h| h.at + m.why.back() >= at && h.size == m.size).collect();
+        // Of what was taken the last one is enough.
+        let all = if m.why == Why::Taken { &all[all.len().saturating_sub(1)..] } else { &all[..] };
+        let Some(first) = all.first().map(|h| h.at) else { return Ok(()) };
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let mut index = String::from("ms,file,x,y,w,h,width,height\n");
+        let mut sum = 0;
+        for (i, h) in all.iter().enumerate() {
+            let file = format!("{i:02}.png");
+            crate::files::put(&folder.join(&file), &h.png)?;
+            sum += h.png.len() as u64;
+            let _ = writeln!(index, "{},{file},{},{},{},{},{},{}", h.at - first, h.on.x, h.on.y, h.on.w, h.on.h, h.size.0, h.size.1);
+        }
+        crate::files::put(&folder.join(crate::recording::KEPT), index.as_bytes())?;
+        crate::files::put(&folder.join("play.txt"), m.open.iter().map(|o| format!("0 screen {o} open\n")).collect::<String>().as_bytes())?;
+        self.kept.push((folder, m.why, sum));
+        self.spare();
+        Ok(())
+    }
+    /// The oldest goes when there are too many; of those that were seen to be taken only the last ten stay, and what the player has
+    /// noted goes last.
+    fn spare(&mut self) {
+        loop {
+            let taken = self.kept.iter().filter(|k| k.1 == Why::Taken).count();
+            let full = self.kept.iter().map(|k| k.2).sum::<u64>() > PICTURES;
+            let old = if taken > 10 { self.kept.iter().position(|k| k.1 == Why::Taken) } else if full { self.kept.iter().position(|k| k.1 != Why::Noted).or(Some(0)) } else { None };
+            let Some(i) = old.filter(|_| self.kept.len() > 1) else { return };
+            let _ = std::fs::remove_dir_all(self.kept.remove(i).0);
+        }
+    }
+}
+
+fn png(s: &Shot) -> Result<Vec<u8>, String> {
+    let p = s.of.cut(s.at);
+    Image { w: p.at.w, h: p.at.h, rgba: p.px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect() }.png()
+}
+
+// ------------------------------------------------------------------------------------------------------ one file of many
+
+/// The plainest kind of zip: names in UTF-8, each file packed by itself.
+#[derive(Default)]
+struct Zip { out: Vec<u8>, list: Vec<u8>, count: u16 }
+impl Zip {
+    fn add(&mut self, name: &str, b: &[u8]) -> Result<(), String> {
+        let mut crc = flate2::Crc::new();
+        crc.update(b);
+        let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::default());
+        let packed = e.write_all(b).and_then(|()| e.finish()).map_err(|e| e.to_string())?;
+        let (how, body): (u16, &[u8]) = if packed.len() < b.len() { (8, &packed) } else { (0, b) };
+        let at = self.out.len() as u32;
+        // Version 2.0, names in UTF-8, how it is packed, no time (the first of January 1980).
+        let mut head = vec![];
+        for n in [20u16, 1 << 11, how, 0, 0x21] { head.extend(n.to_le_bytes()); }
+        for n in [crc.sum(), body.len() as u32, b.len() as u32] { head.extend(n.to_le_bytes()); }
+        for n in [name.len() as u16, 0] { head.extend(n.to_le_bytes()); }
+        self.out.extend(b"PK\x03\x04");
+        self.out.extend(&head);
+        self.out.extend(name.as_bytes());
+        self.out.extend(body);
+        self.list.extend(b"PK\x01\x02\x14\x00");
+        self.list.extend(&head);
+        self.list.extend([0u8; 10]);
+        self.list.extend(at.to_le_bytes());
+        self.list.extend(name.as_bytes());
+        self.count += 1;
+        Ok(())
+    }
+    fn end(mut self) -> Vec<u8> {
+        let (at, long) = (self.out.len() as u32, self.list.len() as u32);
+        self.out.append(&mut self.list);
+        self.out.extend(b"PK\x05\x06\0\0\0\0");
+        for n in [self.count, self.count] { self.out.extend(n.to_le_bytes()); }
+        for n in [long, at] { self.out.extend(n.to_le_bytes()); }
+        self.out.extend([0, 0]);
+        self.out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::Game;
+    use crate::picture::Picture;
+
+    fn folder(name: &str) -> PathBuf { let f = std::env::temp_dir().join(format!("buoy-journal-{name}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&f); f }
+    fn shot(red: u8) -> Shot { let at = Rect { x: 10, y: 20, w: 8, h: 6 }; Shot { of: Arc::new(Picture { at, px: [0, 0, red, 0].repeat(48) }), at } }
+    fn text(j: &Journal) -> String { j.flush(); std::fs::read_to_string(j.folder().unwrap().join(LOG)).unwrap() }
+
+    #[test]
+    fn a_run_that_broke_off_is_noticed_once() {
+        let f = folder("runs");
+        let a = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(!a.crashed(), "the first of all");
+        a.end();
+        let b = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(!b.crashed(), "the one before ended as it should");
+        b.say(|| "the end".into());
+        b.flush();
+        let c = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(!c.crashed(), "the one before is still there");
+        c.say(|| "the end".into());
+        let gone = |j: Journal| { let log = j.folder().unwrap().join(LOG); drop(j); while File::options().append(true).open(&log).is_err() { std::thread::sleep(Duration::from_millis(5)); } };
+        gone(b);
+        gone(c);
+        let c = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(c.crashed(), "the one before is gone and did not end");
+        c.end();
+        c.say(|| "after the end".into());
+        assert!(!Journal::begin(&f, Path::new("D:\\Buoy")).unwrap().crashed());
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    /// Falls for real, in a process of its own that is this same program.
+    #[test]
+    fn what_made_it_fall_is_the_last_line() {
+        const HOW: &str = "BUOY_TEST_FALLS";
+        if let Some((how, f)) = std::env::var(HOW).ok().as_deref().and_then(|v| v.split_once(' ')) {
+            let j = Journal::begin(Path::new(f), Path::new("D:\\Buoy")).unwrap();
+            j.guard();
+            j.say(|| "still well".into());
+            j.flush();
+            // SAFETY: none, that is the point.
+            if how == "fault" { unsafe { std::ptr::null_mut::<u32>().write_volatile(1); } }
+            panic!("on purpose");
+        }
+        for (how, last) in [("fault", "CRASH 0xc0000005 in buoy-"), ("panic", "PANIC in ")] {
+            let f = folder(how);
+            let me = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "journal::tests::what_made_it_fall_is_the_last_line"]).env(HOW, format!("{how} {}", f.display())).output().unwrap();
+            assert!(!me.status.success());
+            let t = std::fs::read_to_string(runs(&f.join("logs"))[0].join("log.txt")).unwrap();
+            let end = t.lines().last().unwrap();
+            println!("{end}");
+            assert!(t.contains("still well") && end.contains(last), "{t}");
+            let next = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+            assert!(next.crashed());
+            next.end();
+            std::fs::remove_dir_all(f).unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_says_whose_pc_it_is() {
+        let f = folder("clean");
+        let j = Journal::begin(&f, Path::new("D:\\Games\\Buoy")).unwrap();
+        let (user, name) = (std::env::var("USERPROFILE").unwrap(), std::env::var("USERNAME").unwrap());
+        j.say(|| format!("d:/games/buoy/data/x, D:\\\\Games\\\\Buoy\\\\y, {user}\\Desktop\\图.png, {}/z, {}", user.to_uppercase().replace('\\', "/"), name.to_uppercase()));
+        let t = text(&j);
+        assert!(t.contains("<buoy>/data/x, <buoy>\\\\y, <user>\\Desktop\\图.png, <user>/z, <name>"), "{t}");
+        assert!(!t.to_lowercase().contains(&name.to_lowercase()) && t.starts_with(&format!("buoy {}\n", env!("CARGO_PKG_VERSION"))), "{t}");
+        j.end();
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn one_that_talks_too_much_is_cut_short() {
+        let f = folder("much");
+        let j = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        for i in 0..LINES + 50 { j.note(60_000, "p", || format!("line {i}")); }
+        j.note(60_000, "q", || "x".repeat(LONG + 1));
+        j.note(120_000, "p", || "later".into());
+        let t = text(&j);
+        assert!(t.contains(&format!("line {}\n", LINES - 1)) && !t.contains(&format!("line {LINES}\n")) && t.contains(" 50 more lines left out") && t.contains("later") && t.contains("x … (601 letters)"), "{t}");
+        // A full file goes on in a new one, with the same beginning.
+        for m in 3..40 { for _ in 0..LINES { j.note(m * 60_000, "p", || "y".repeat(LONG)); } }
+        assert!(text(&j).starts_with("buoy ") && size(j.folder().unwrap()) < 2 * TEXT + 10_000);
+        j.end();
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn a_moment_can_be_played_again() {
+        use crate::host::Source;
+        let f = folder("moment");
+        let j = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        for i in 0..30u64 { j.piece(100_000 + i * 3000, (320, 180), shot(i as u8)); }
+        j.moment(187_500, Moment { why: Why::Noted, text: "how it was".into(), open: vec!["city:walking".into()], size: (320, 180), now: vec![shot(200)] });
+        for i in 0..14 { j.moment(190_000 + i * 1000, Moment { why: Why::Taken, text: String::new(), open: vec![], size: (320, 180), now: vec![shot(100)] }); }
+        let t = text(&j);
+        assert!(t.contains("-noted\n    how it was"), "{t}");
+        let all: Vec<PathBuf> = std::fs::read_dir(j.folder().unwrap()).unwrap().flatten().map(|f| f.path()).filter(|p| p.is_dir()).collect();
+        let noted: Vec<&PathBuf> = all.iter().filter(|p| name(p).ends_with("-noted")).collect();
+        assert_eq!((noted.len(), all.len()), (1, 11));
+        assert_eq!(std::fs::read_to_string(noted[0].join("play.txt")).unwrap(), "0 screen city:walking open\n");
+        let mut r = crate::recording::Recording::open(noted[0]).unwrap();
+        // The minute before it, and the moment itself. In between the game was in front all the time.
+        let red = |r: &mut crate::recording::Recording, ms| { assert_eq!(r.game(ms), (Game::Front, (320, 180))); r.take(ms, &[Rect { x: 10, y: 20, w: 1, h: 1 }, Rect { x: 0, y: 0, w: 1, h: 1 }]).unwrap().iter().map(|p| p.px[2]).collect::<Vec<_>>() };
+        assert_eq!((red(&mut r, 0), red(&mut r, 5000), red(&mut r, 58_500), red(&mut r, 90_000)), (vec![10, 0], vec![11, 0], vec![200, 0], vec![200, 0]));
+
+        let z = j.pack(&f.join("feedback")).unwrap();
+        let b = std::fs::read(&z).unwrap();
+        let has = |w: &[u8]| b.windows(w.len()).filter(|x| *x == w).count();
+        let run = name(j.folder().unwrap());
+        // Each file twice: where it is, and in the list at the end.
+        assert_eq!((has(format!("{run}/log.txt").as_bytes()), has(b"-noted/kept.csv"), has(b"PK\x05\x06")), (2, 2, 1));
+        // Tools that everybody has can open it.
+        let out = std::process::Command::new("tar").arg("-tf").arg(&z).output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("-taken/")).count() == 30, "{out:?}");
+        assert_eq!(j.pack(&f.join("feedback")).map(|_| std::fs::read_dir(f.join("feedback")).unwrap().count()), Ok(1));
+        j.end();
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn old_runs_go_away() {
+        let f = folder("old");
+        for i in 0..20 { std::fs::create_dir_all(f.join(format!("logs/202501{:02}-000000", i + 1))).unwrap(); }
+        std::fs::create_dir_all(f.join("logs/mine")).unwrap();
+        std::fs::write(f.join("logs/20250118-000000/log.txt"), vec![b'x'; BEFORE as usize]).unwrap();
+        std::fs::write(f.join("logs/20250117-000000/log.txt"), b"x").unwrap();
+        let j = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        let left: Vec<String> = std::fs::read_dir(f.join("logs")).unwrap().flatten().map(|f| name(&f.path())).collect();
+        assert!(left.len() == 5 && left.contains(&"mine".into()) && left.contains(&"20250118-000000".into()) && !left.contains(&"20250117-000000".into()), "{left:?}");
+        j.end();
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn the_time_on_the_clock() {
+        let c = Clock(8 * 3_600_000);
+        assert_eq!((c.name(1_766_500_000_000), c.line(1_766_500_000_123)), ("20251223-222640".into(), "12-23 22:26:40.123".into()));
+        assert_eq!(Clock(0).name(951_782_400_000), "20000229-000000");
+    }
+}

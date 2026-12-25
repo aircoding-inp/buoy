@@ -51,6 +51,7 @@ impl Every {
         atlas::locate("l", s, &atlas::Patch { side, gray, mask: vec![255; (side * side) as usize] }, &atlas::Search { turns: vec![0.0], scales: vec![1.0], near: near.clone(), radius: 40.0 });
         atlas::align("a", s, &f, &near);
         atlas::survey("s", s, &f, &near, 0.8, 1.25);
+        capture::keep(&f);
         capture::unwatch("w");
     }
 }

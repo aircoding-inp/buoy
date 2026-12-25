@@ -1284,3 +1284,53 @@ fn damaged_settings() {
     s.puppet("p", "[[setting]]\nid = \"s\"\nname = \"s\"\ndefault = 1");
     assert!(s.b.host.hub().reports.iter().any(|r| r.text.contains("settings.json")));
 }
+
+/// What goes to the log when the player says so, and that nothing large does.
+#[test]
+fn a_moment_for_the_log() {
+    let (state, home) = (Folder::new("state-log"), Folder::new("log"));
+    let gray = |x: u32, y: u32| (40.0 + 200.0 * mix((x / 6) as i64, (y / 6) as i64, 7)) as u8;
+    let picture = |x0: u32, y0: u32, w: u32, h: u32| png(w, h, &(0..w * h).map(|i| gray(x0 + i % w, y0 + i / w)).collect::<Vec<_>>());
+    let every = plugin("every");
+    every.put("sign.png", &picture(108, 108, 216, 216));
+    every.put("sheet.png", &picture(0, 0, 400, 400));
+    let screen = Screen::new((1920, 1080), Box::new(move |x, y| [gray(x, y); 3]));
+    let mut b = Bench::new(&state, screen.clone(), For::Player, Some(BEGIN));
+    let j = buoy::journal::Journal::begin(&home.0, &home.0).unwrap();
+    b.host.log(j.clone());
+    b.host.puppet("id = \"p\"\nname = \"p\"\nversion = \"0\"\ninterface = \"0.3\"\ngives = [\"position@1\"]", &state.0).unwrap();
+    b.fact("p", "position@1", Some(json!({ "chart": "city", "floor": "", "or": [], "x": 1, "y": 2, "turn": 3, "sure": 1 })));
+    b.host.add(&every.0).unwrap();
+    b.open("city:walking", true);
+    b.host.step(3000);
+    let folders = || { j.flush(); std::fs::read_dir(j.folder().unwrap()).unwrap().flatten().map(|f| f.path()).filter(|p| p.is_dir()).collect::<Vec<_>>() };
+    assert!(folders().is_empty(), "nothing went wrong");
+    let quiet = b.host.hub().scene().panels.len();
+    b.host.hub().noted();
+    b.host.step(200);
+    let sign = b.host.hub().scene().panels.pop().unwrap();
+    assert_eq!((b.host.hub().scene().panels.len(), sign.0.as_str(), sign.1.texts().next()), (quiet + 1, "", Some("已记下这一刻")));
+    b.host.step(3000);
+    assert_eq!(b.host.hub().scene().panels.len(), quiet, "and gone again");
+    let [one] = &folders()[..] else { panic!("{:?}", folders()) };
+    let list = std::fs::read_to_string(one.join("kept.csv")).unwrap();
+    assert!(list.lines().skip(1).count() > 0 && list.lines().skip(1).all(|l| l.ends_with(",108,108,216,216,1920,1080")), "{list}");
+    assert_eq!(std::fs::read_to_string(one.join("play.txt")).unwrap(), "0 screen city:sign open\n0 screen city:walking open\n");
+    // He is where nobody can get so fast.
+    b.fact("p", "position@1", Some(json!({ "chart": "city", "floor": "", "or": [], "x": 1, "y": 2, "turn": 3, "sure": 1 })));
+    b.host.step(100);
+    b.fact("p", "position@1", Some(json!({ "chart": "city", "floor": "", "or": [], "x": 900, "y": 2, "turn": 3, "sure": 1 })));
+    b.host.step(100);
+    assert!(folders().iter().any(|f| f.to_string_lossy().ends_with("-jump")), "{:?}", folders());
+    // Without the game in front there is no picture to be had, and the words are kept all the same.
+    screen.game(Game::Covered);
+    b.host.step(60_000);
+    b.host.hub().noted();
+    b.host.step(500);
+    assert_eq!(folders().len(), 2);
+    let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
+    assert_eq!(t.matches("NOTED: ").count(), 2, "{t}");
+    assert!(t.contains("position city 900.0 2.0, sure 1, 899 from where he was") && t.contains("the game is covered") && t.contains("% of a core"), "{t}");
+    drop(b);
+    j.end();
+}

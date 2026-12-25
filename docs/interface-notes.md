@@ -8,8 +8,8 @@ The files in `interface/` are the contract. `host/` runs plugins by it, on recor
 | `growth` | a plugin built with 0.3.0, kept as a file, runs in every later 0.3.x and says so when it cannot |
 | `limits`, `hurt` | loops, crashes, too much memory, too much of anything, panics in the host, damaged files: only the plugin at fault stops |
 | `collect`, `reader` | whole plugins, the real one for collecting on a made-up city and an example that reads the minimap, on drawn pictures |
-| `program` | what is behind the window, driven as the page drives it: choosing a game, keys, panels, downloads, functions on and off, what is kept; no picture before the player begins |
-| `silver` | the real plugin on the real recording, against a reference made another way; passes without testing where these are missing |
+| `program` | what is behind the window, driven as the page drives it: choosing a game, keys, panels, downloads, functions on and off, what is kept, the log and what is sent of it; no picture before the player begins |
+| `silver` | the real plugin on the real recording, against a reference made another way, and again on what a log kept of it; passes without testing where these are missing |
 | `live` | real windows over a stand-in for the game: they look as painted, are never in our own pictures, take no click, slide, can be moved. Only with `BUOY_SCREEN=1`; the one for sliding needs a monitor that is awake |
 
 How the overlay is made: `draw/` lays a scene out and paints it, in one picture for the developer or piece by piece for the windows; `live/` has one DirectComposition window for each panel and each view, on a thread of its own. The painter uses the processor (WARP), Windows moves arrows and maps between updates. A map is painted somewhat larger than its view, so that it can slide; marks held at the rim lie on a layer of their own that does not. A window that lies over something a plugin looks at is excluded from captures before it is moved there.
@@ -42,6 +42,20 @@ Three things renew themselves, each on its own: the program, the plugins, the da
 ## The plaza
 
 `shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists every game, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
+
+## The log
+
+`journal.rs` writes, on a thread of its own, into `data/logs/<when the program began>/`; `machine.rs` says what PC it is, `moments.rs` when something seems wrong. Nothing leaves the PC by itself: 反馈问题 makes a zip of all runs in `data/feedback` and shows it to the player, who sends it.
+
+- `log.txt`: versions, Windows, graphics card, screens and window; then only what changes: screens, places found and lost, keys, settings, downloads, what plugins log, why one stopped. Once a minute a line with the processor, memory, captures, painting and searches. The last line of a run that ended well is `end`; if it is missing, the next start says 上次意外退出 once. A panic and a fault in any module (`CRASH … in <module>+<offset>`) are written down while the program falls; the offset is read with the symbols of that release, so keep its `buoy.pdb`.
+- A moment is a folder beside it with the pictures of the last minute, `kept.csv` and `play.txt`. It is written when the player presses 记下这一刻, when he walks and is not found for 30 s, is suddenly far away, or the opened map and the minimap disagree, and when the game showed that something was taken. Each reason counts four times a run at most, two minutes apart; of what was taken the newest ten are kept.
+- `buoy-dev run <moment> <plugin> --play <moment>/play.txt` plays one again. On the recording it finds the place within a metre (test in `silver`).
+- Pictures are only what the plugin looks at. What it reads all the time it gives with `capture.keep`, and only when it has recognised it: a menu in the same place may show the player's name or number. Of an opened map the last picture goes in when the player pressed the key, and only then. The parts that the plugins look at end above the number of the player in each game (looked up on screenshots, 2026-12-25); look again for a new game.
+- Names of the player, of the PC and the program's folder are replaced before a line is written.
+- Limits: 12 runs, 12 MB of earlier ones, 8 MB of pictures and 2 MB of text a run, 200 lines a minute from each plugin.
+- Cost, measured on 60 s of the recording, four runs with the log and three without: 2.27 to 2.64 s of processor time against 2.30 to 2.44 s, so less than the runs differ.
+
+What it cannot show: a mark taken by mistake that the player takes back leaves a line, and the picture only if the mark came from the game's own sign and was one of the last ten.
 
 ## When to capture
 

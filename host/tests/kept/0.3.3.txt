@@ -1,0 +1,33 @@
+start 1766480000000 [("word", "a")] (1.7777778, 1.0)
+watch Ok(())
+position Some(("{\"chart\":\"city\",\"floor\":\"\",\"or\":[],\"sure\":1,\"turn\":3,\"x\":1,\"y\":2}", 1766480000000))
+pages Ok(()) Ok(())
+laid true
+> game  front
+> screen city:sign open
+> fact position@1 new
+> changed w
+frame 216 216, 4096 grey, [137, 137, 137, 255]
+> found l
+places Ok(Some((0, 216.0, 216.0, 1.0, 0.0, true, true)))
+> found a
+aligned true
+> found s
+places Ok(Some((0, 216.0, 216.0, 1.0, 0.0, true, true)))
+> timer t
+> key go
+before None
+set Ok(()), Some([49, 50])
+there false, false
+publish Ok(())
+> screen city:listed open
+> page area {}
+> setting word b
+> file nowhere.bin failed
+file None
+> file photos/001.jpg here
+file Some(67)
+> file photos/002.jpg here
+file Some(67)
+> screen city:walking open
+> fact position@1 gone

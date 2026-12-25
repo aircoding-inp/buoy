@@ -163,7 +163,7 @@ function plaza() {
   const how = p.done !== null && p.done !== undefined ? coming(p.done, '更新') : p.new ? `<button class="yes" data-renew="program" title="${esc(p.why || mb(p.size))}">${p.why ? '更新失败，重试' : `更新到 ${esc(p.new)}`}</button>` : s.looks ? '<span class="dim">正在检查</span>' : `<button data-do="look" title="${esc(s.why || '')}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
   const busy = p.done >= 0 && p.done !== null || all.some(g => g.plugins.some(q => q.done !== null)), size = sum(some, g => sum(g.plugins, q => q.new ? q.size : 0)) + (p.new ? p.size : 0);
   return display('插件广场', f, m, Y - 13 * u, TITLE * u * .94, 160 * u) + `<div class="hz f" style="${css({ top: Y, right: W - x })}"></div>
-   <div class="f col about" style="${css({ left: m, top: Y + 12 * u, width: TITLE * u * .94 })}"><div class="row"><span>浮标 ${esc(p.version || '')}</span>${how}</div>${lever('data-quiet', '自动检查更新', !s.quiet)}</div>
+   <div class="f col about" style="${css({ left: m, top: Y + 12 * u, width: TITLE * u * .94 })}"><div class="row"><span>浮标 ${esc(p.version || '')}</span>${how}</div>${lever('data-quiet', '自动检查更新', !s.quiet)}<div class="row"><button data-do="feedback" title="把运行日志打成一个压缩包">反馈问题</button></div></div>
    ${s.news > 1 && !busy ? goButton({ word: '全部更新', g: ADD, sub: mb(size), vx: P[S.game].vx, th: .12 }) : ''}
    <div class="shelf f scroll" style="${css({ left: x, right: 0, top: 44, bottom: 0, padding: `${14 * u}px ${m}px ${m * .7}px ${26 * u}px` })}">${rows}${soon}${bad}<button class="link" data-do="folder">插件文件夹</button></div>`;
 }
@@ -239,8 +239,10 @@ function previews() {
     return `<img src="shelf/${p.image}" alt="" style="${css({ left: at(i), top, width: w, height: h })}"><i class="pole" style="${css({ position: 'absolute', left: at(i) + 18 * u, top: top + h, height: Y - top - h })};width:1px"></i>`;
   }).join('');
 }
+/** The keys of the program itself. */
+const OWN = { moves: { name: '移动面板' }, note: { name: '记下这一刻', tip: '定位出错时按一下，当时的画面会留进日志' } };
 function settings() {
-  const o = open(), { list, last, at } = columns(), ks = plugins().filter(p => p.added).flatMap(p => p.keys.map(k => ({ ...k, plugin: p.id }))).concat(o ? [{ id: 'moves', plugin: '', name: '移动面板', press: o.moves }] : []);
+  const o = open(), { list, last, at } = columns(), ks = plugins().filter(p => p.added).flatMap(p => p.keys.map(k => ({ ...k, plugin: p.id }))).concat((o?.keys || []).map(k => ({ ...k, plugin: '', ...OWN[k.id] })));
   const several = plugins().filter(p => p.settings.length).length > 1;
   const rows = plugins().filter(p => p.added).flatMap(p => p.settings.map(s => {
     const at = `data-set="${esc(s.id)}" data-plugin="${esc(p.id)}"`, name = several ? `${p.name} · ${s.name}` : s.name;
@@ -252,7 +254,7 @@ function settings() {
   return `<div class="desk" style="top:${Y}px"></div><div class="pv">${previews()}</div><div class="low" style="${css({ top: Y + 20 * u, left: 0, right: 0, bottom: m * .5 })}"><div class="cols">`
     + list.map((p, i) => `<div class="f col" style="${css({ left: at(i), width: columns().each })}">${slider(p, 'size', '大小', Math.round(p.size * 100), 60, 200)}${slider(p, 'shade', '底色', Math.round(p.shade * 100), 0, 100)}<div class="row"><button class="link" data-reset="${esc(p.id)}" data-plugin="${esc(p.plugin)}" ${p.own ? '' : 'disabled'}>还原</button></div></div>`).join('')
     + `<div class="f col scroll" style="${css({ left: list.length ? W - m - last : m, width: last })}">${rows.join('')}${fetches.join('')}${ground}</div></div>`
-    + `<div class="keys f" style="margin:0 ${px(m)}">${ks.map(k => { const asks = S.key?.plugin === k.plugin && S.key.id === k.id; return `<button class="hot ${asks ? 'asks' : ''} ${k.taken ? 'taken' : ''}" data-h="${esc(k.id)}" data-plugin="${esc(k.plugin)}" title="${k.taken ? '被其他程序占用' : ''}"><span>${esc(k.name)}</span>${asks ? '<kbd>…</kbd>' : k.press.split('+').map(t => `<kbd>${esc(t)}</kbd>`).join('')}</button>`; }).join('')}</div></div>`;
+    + `<div class="keys f" style="margin:0 ${px(m)}">${ks.map(k => { const asks = S.key?.plugin === k.plugin && S.key.id === k.id; return `<button class="hot ${asks ? 'asks' : ''} ${k.taken ? 'taken' : ''}" data-h="${esc(k.id)}" data-plugin="${esc(k.plugin)}" title="${k.taken ? '被其他程序占用' : k.tip || ''}"><span>${esc(k.name)}</span>${asks ? '<kbd>…</kbd>' : k.press.split('+').map(t => `<kbd>${esc(t)}</kbd>`).join('')}</button>`; }).join('')}</div></div>`;
 }
 
 /* ---- the frame ---- */
@@ -268,6 +270,7 @@ function chromeOf() {
 function question() {
   if (S.sure) return ['', `<div class="look ask" role="dialog" aria-modal="true" style="${skin(ADD)}"><p>${esc(S.sure.text)}</p><p><small>${esc(S.sure.small)}</small></p><div><button data-sure="0">取消</button><button class="yes" data-sure="1">${esc(S.sure.word)}</button></div></div>`];
   if (S.ask) return ['', `<div class="look ask" role="dialog" aria-modal="true" style="${skin(game())}"><p>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</p><p><small>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</small></p><div><button data-let="0">不用</button><button class="yes" data-let="1">允许</button></div></div>`];
+  if (M.crashed && !S.note && (S.view === 'pick' || S.view === 'home')) return ['note', `<div class="look ask" role="status" style="${skin(game())}"><span>上次意外退出</span><button data-do="calm">忽略</button><button class="yes" data-do="feedback">反馈问题</button></div>`];
   return S.note ? ['note', `<div class="look ask" role="status" style="${skin(game())}">${esc(S.note)}</div>`] : ['', ''];
 }
 /** The focused control stays focused when it is drawn anew. */
@@ -366,6 +369,7 @@ document.addEventListener('click', e => {
   if (b.id === 'back') return back();
   if (b.id === 'cfg') return go('settings');
   if (b.id === 'count' || b.id === 'rback') { S.recent = !S.recent; return again(); }
+  if (d.do === 'feedback' && e.detail > 1) return;
   if (d.do) return tell({ do: d.do, plugin: S.fn });
   if (d.plus !== undefined) return go('plaza');
   if (d.p) {

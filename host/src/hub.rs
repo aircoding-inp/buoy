@@ -5,8 +5,10 @@ use crate::contract::{Area, Event};
 use crate::atlas::Place;
 use crate::draw::skin::Skin;
 use crate::files::{self, Far, Files, Found, Where};
+use crate::journal::{Journal, Moment, Why};
 use crate::keys;
 use crate::manifest::{self, Manifest};
+use crate::moments::{Moments, Said};
 use crate::overlay::{Marks, Own, Panel, Pictures, Piece, Scene, View};
 use crate::picture::{self, Image, Rect, Shot};
 use crate::store::{Page, Store};
@@ -90,6 +92,10 @@ pub struct Slot {
     pub marks: BTreeMap<String, Arc<Marks>>,
     pub pages: BTreeMap<String, String>,
     pub stats: Stats,
+    /// Where it has looked besides, and when last; what it gave for the log last, and when a copy of that went there, with its grey cells.
+    looks: Vec<(Rect, u64)>,
+    gave: Option<(u64, Shot)>,
+    logged: (u64, Vec<u8>),
     /// Since when, and how much of its own time it has used since then.
     lately: (u64, f64),
 }
@@ -180,8 +186,17 @@ const SCREENS_MS: u32 = 250;
 pub const AWAY: &str = "";
 /// How long something new may stay unwritten.
 const WRITE_MS: u64 = 2000;
-/// Until the player takes another one.
-const MOVES: &str = "Alt+Shift+M";
+/// The keys of the host itself, until the player takes others: for moving panels, and for keeping a moment in the log.
+const OWN: [(&str, &str); 2] = [("moves", "Alt+Shift+M"), ("note", "Alt+Shift+J")];
+/// How often a picture for the log is taken, at most; what a plugin gives for it may not be larger than this share of the game's, and what
+/// is kept because the player says so not larger than that one: never the whole.
+const LOG_MS: u64 = 3000;
+const SMALL: u64 = 8;
+const LARGE: f32 = 0.75;
+/// How long ago a plugin may have looked somewhere for that to count as what it reads now.
+const LOOKED_MS: u64 = 20_000;
+/// How long the sign stays that a moment is kept.
+const SIGN_MS: u64 = 2500;
 /// When a file that could not be fetched may be asked for again.
 const RETRY_MS: u64 = 30_000;
 
@@ -222,8 +237,16 @@ pub struct Hub {
     awaited: BTreeMap<(String, String), PathBuf>,
     /// Keys that another program holds, by plugin and key.
     keys_taken: BTreeSet<(String, String)>,
-    /// The key with which the player begins and ends moving panels.
-    moves: String,
+    /// The host's own keys that the player has changed.
+    own_keys: BTreeMap<String, String>,
+    /// The log, what is judged for it, a moment that is to be kept, how often that was tried, and until when it is shown that it was.
+    journal: Journal,
+    moments: Moments,
+    moment: Option<(Why, u32)>,
+    sign: Option<u64>,
+    /// When a fact was written down last, and how many files have come since the last summary.
+    said: BTreeMap<String, u64>,
+    came: u32,
     unwritten: Option<u64>,
     serial: u64,
     pub drawn: u64,
@@ -265,11 +288,11 @@ impl Hub {
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let mut hub = Hub {
             now, game: Game::Gone, size: (0, 0), open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, looked_on: None,
-            jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), moves: MOVES.into(),
+            jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
         for t in [told, told_too].into_iter().flatten() { hub.report("", &t); }
-        if let Some(m) = hub.own_keys("").remove("moves") { hub.moves = m; }
+        hub.own_keys = hub.changed_keys("");
         hub.own = hub.places.iter().filter_map(|(n, v)| Some((n.split_once('/').map(|(p, i)| (p.to_string(), i.to_string()))?, serde_json::from_slice::<Own>(v).ok()?.sane()))).collect();
         for (name, v) in hub.kept.iter() {
             let Ok((by, at, payload)) = serde_json::from_slice::<(String, u64, String)>(v) else { continue };
@@ -281,14 +304,112 @@ impl Hub {
 
     /// Something worth knowing for whoever looks after the plugins. The same one again is only counted.
     pub fn report(&mut self, plugin: &str, text: &str) {
-        if let Some(r) = self.reports.iter_mut().find(|r| r.plugin == plugin && r.text == text) { r.times += 1; return; }
+        if let Some(r) = self.reports.iter_mut().find(|r| r.plugin == plugin && r.text == text) {
+            r.times += 1;
+            if let n @ (10 | 100 | 1000) = r.times { self.note(plugin, || format!("! {n} times: {text}")); }
+            return;
+        }
         if text != MORE && self.reports.iter().filter(|r| r.plugin == plugin).count() >= REPORTS { return self.report(plugin, MORE); }
         self.trace(plugin, || format!("! {text}"));
+        self.note(plugin, || format!("! {text}"));
         self.reports.push(Report { at: self.now, plugin: plugin.into(), text: text.into(), times: 1 });
     }
     pub fn trace(&mut self, plugin: &str, text: impl FnOnce() -> String) {
         if let Some(t) = &mut self.trace { t(format!("{:9.2} {plugin:<10} {}", self.now as f64 / 1000.0 % 100_000.0, text())); }
     }
+
+    // ---- the log
+
+    pub fn keep_log(&mut self, j: Journal) {
+        self.journal = j;
+        for r in &self.reports { self.note(&r.plugin, || format!("! {}", r.text)); }
+    }
+    /// For the log on the player's PC. What happens many times a second does not belong there.
+    pub fn note(&self, plugin: &str, text: impl FnOnce() -> String) { self.journal.note(self.now, plugin, text); }
+    pub fn logs(&self) -> bool { self.journal.on() }
+    fn judged_by(&mut self, (text, why): Said) {
+        if let Some(t) = text { self.note("", || t); }
+        // The player's own word counts more.
+        if let Some(w) = why && self.moment.is_none() { self.moment = Some((w, 0)); }
+    }
+    /// A fact is new, or gone.
+    fn note_fact(&mut self, name: &str, payload: Option<&str>) {
+        if !self.logs() { return; }
+        let v = || payload.and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
+        let said = match name {
+            "position@1" => self.moments.position(self.now, v().as_ref()),
+            "map@1" => self.moments.map(self.now, v().as_ref()),
+            "taken@1" => self.moments.taken(self.now, v().as_ref()),
+            _ => {
+                if payload.is_some() && self.said.get(name).is_some_and(|t| self.now < t + WHILE_MS) { return; }
+                self.said.insert(name.into(), self.now);
+                (Some(format!("{name} {}", payload.map_or("gone".into(), |p| p.chars().take(200).collect::<String>()))), None)
+            }
+        };
+        self.judged_by(said);
+    }
+    /// The player wants this moment in the log.
+    pub fn noted(&mut self) { if self.logs() { self.moment = Some((Why::Noted, 0)); } }
+    /// A plugin has read this just now, and it shows nothing else.
+    pub fn keep(&mut self, me: &Me, shot: Shot) -> Result<(), String> {
+        let (now, all) = (self.now, self.size.0 as u64 * self.size.1 as u64);
+        if shot.at.w as u64 * shot.at.h as u64 * SMALL > all { return Err(format!("a frame of {} x {} is more than an eighth of the picture", shot.at.w, shot.at.h)); }
+        if !self.logs() { return Ok(()); }
+        let size = self.size;
+        let Some(s) = self.slot(me) else { return Ok(()) };
+        s.gave = Some((now, shot.clone()));
+        if now < s.logged.0 + LOG_MS { return Ok(()); }
+        let gray = shot.read(shot.whole(), (32, 32), crate::contract::Format::Gray8);
+        s.logged.0 = now;
+        if s.logged.1.len() == gray.len() && picture::differs(&s.logged.1, &gray) < 0.02 { return Ok(()); }
+        s.logged.1 = gray;
+        self.journal.piece(now, size, shot);
+        let why = self.moments.piece(now);
+        self.judged_by((None, why));
+        Ok(())
+    }
+    /// A plugin has looked there.
+    pub fn looked_at(&mut self, me: &Me, at: Rect) {
+        let now = self.now;
+        if !self.logs() { return; }
+        let Some(s) = self.slot(me) else { return };
+        s.looks.retain(|l| l.0 != at && now < l.1 + LOOKED_MS);
+        if s.looks.len() < 8 { s.looks.push((at, now)); }
+    }
+    /// A moment that is to be kept, and for one the player has noted, the parts of the picture that belong to it: what the plugins read.
+    pub fn moment(&mut self) -> Option<(Why, Vec<Rect>)> {
+        let m = self.moment.as_mut()?;
+        m.1 += 1;
+        let (why, tries) = *m;
+        // Not in front any more, or something of our own lies over it all the time: then without.
+        if why != Why::Noted || self.game != Game::Front || tries > 20 { return Some((why, vec![])); }
+        let most = self.size.0 as f32 * self.size.1 as f32 * LARGE;
+        let mut all: Vec<Rect> = vec![];
+        for s in self.slots.values().filter(|s| s.awake) {
+            let looks = s.looks.iter().filter(|l| self.now < l.1 + LOOKED_MS).map(|l| l.0);
+            for r in s.watches.values().map(|w| picture::place(&w.area, self.size)).chain(looks).filter_map(|r| r.inside(self.size)) { if r.w as f32 * r.h as f32 <= most && !all.contains(&r) { all.push(r); } }
+        }
+        Some((why, all))
+    }
+    /// It goes to the log, with what was just seen for it.
+    pub fn keep_moment(&mut self, why: Why, mut now: Vec<Shot>) {
+        self.moment = None;
+        if why != Why::Noted { now = self.slots.values().filter_map(|s| s.gave.as_ref()).filter(|g| self.now < g.0 + LOG_MS).map(|g| g.1.clone()).collect(); }
+        self.journal.moment(self.now, Moment { why, text: self.stands(), open: self.open.iter().cloned().collect(), size: self.size, now });
+        if why == Why::Noted { self.sign = Some(self.now + SIGN_MS); self.drawn += 1; }
+    }
+    /// How everything stands, a line each.
+    fn stands(&self) -> String {
+        let mut t = format!("the game is {}, {} x {}; open: {}", self.game.word(), self.size.0, self.size.1, self.open.iter().cloned().collect::<Vec<_>>().join(", "));
+        for (n, f) in self.facts.iter().filter(|(n, _)| ["position@1", "map@1"].contains(&n.as_str())) { t += &format!("\n{n}, {} ms old: {}", self.now.saturating_sub(f.at), f.payload); }
+        for s in self.slots.values() {
+            let how = match &s.stage { Stage::Waits => if s.lacks { "waits for files" } else { "waits" }, Stage::Ready => "ready", Stage::Starts => "starts", Stage::Runs => if s.awake { "awake" } else { "asleep" }, Stage::Stopped(_) => "stopped" };
+            t += &format!("\n{} {}: {how}; watches {}; {} waiting events", s.me.id, s.manifest.version, s.watches.keys().cloned().collect::<Vec<_>>().join(", "), s.queue.len());
+        }
+        t
+    }
+    /// For the summary of a while: for how long the player was known, in milliseconds, and how many files have come.
+    pub fn lately(&mut self) -> (u64, u32) { (self.moments.known(self.now), std::mem::take(&mut self.came)) }
 
     // ---- loading and stopping
 
@@ -323,7 +444,7 @@ impl Hub {
         self.take_out(&id);
         let (store, told) = Store::open(state.join("store.bin"))?;
         if let Some(t) = told { self.report(&id, &t); }
-        let mut keys = self.own_keys(&id);
+        let mut keys = self.changed_keys(&id);
         // One of an earlier version may be gone.
         keys.retain(|k, _| manifest.key.iter().any(|m| m.id == *k));
         self.screens.extend(screens);
@@ -332,10 +453,11 @@ impl Hub {
         self.serial += 1;
         for f in self.facts.values_mut().filter(|f| f.by == id) { f.serial = self.serial; }
         let puppet = orders.is_none();
+        self.note(&id, || format!("loaded, version {}{}", manifest.version, settings.iter().map(|(k, v)| format!(", {k} = {v}")).collect::<String>()));
         self.slots.insert(id, Slot {
             me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole(None).1.is_empty(), made: Default::default(), orders, busy: None, awake: false,
             queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
-            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), lately: (self.now, 0.0),
+            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), looks: vec![], gave: None, logged: (0, vec![]), lately: (self.now, 0.0),
         });
         // What another plugin said before the one came that is to say it.
         let old: Vec<String> = self.facts.iter().filter(|(n, f)| !f.keep && self.giver(n).is_some_and(|g| g != f.by)).map(|(n, _)| n.clone()).collect();
@@ -370,7 +492,7 @@ impl Hub {
         for id in ready { if let Some(s) = self.slots.get_mut(&id) { s.stage = Stage::Ready; } }
     }
     fn lose(&mut self, names: Vec<String>) {
-        for n in names { if self.facts.remove(&n).is_some() { self.serial += 1; self.lost.insert(n, self.serial); } }
+        for n in names { if self.facts.remove(&n).is_some() { self.serial += 1; self.note_fact(&n, None); self.lost.insert(n, self.serial); } }
         self.follow_facts();
     }
     /// The one plugin that may publish this fact.
@@ -395,7 +517,7 @@ impl Hub {
             s.lately = (self.now, 0.0);
         }
         match result {
-            Ok(()) => if s.stage == Stage::Starts { s.stage = Stage::Runs; self.spread(); },
+            Ok(()) => if s.stage == Stage::Starts { s.stage = Stage::Runs; self.note(&me.id, || format!("runs, began in {spent_ms:.0} ms")); self.spread(); },
             Err(why) => { self.stop(&me.id, &why); }
         }
     }
@@ -427,6 +549,7 @@ impl Hub {
 
     pub fn set_game(&mut self, game: Game, size: (u32, u32)) {
         if (game, size) == (self.game, self.size) { return; }
+        if game != self.game || game != Game::Gone { self.note("", || format!("the game is {}, {} x {}", game.word(), size.0, size.1)); }
         // The last size stays while there is no window.
         if size.0 > 0 && size.1 > 0 { self.size = size; }
         if game == Game::Front { self.end_time(AWAY); } else { self.begin_time(AWAY); }
@@ -451,6 +574,7 @@ impl Hub {
     /// Whether that is something new.
     fn change(&mut self, name: &str, open: bool) -> bool {
         if open == self.open.contains(name) { return false; }
+        self.note("", || format!("{name} {}", if open { "open" } else { "closed" }));
         if open { self.open.insert(name.into()); self.known.insert(name.into()); self.begin_time(name); } else { self.open.remove(name); self.end_time(name); }
         true
     }
@@ -540,6 +664,7 @@ impl Hub {
 
     pub fn key(&mut self, plugin: &str, id: &str) -> Result<(), String> {
         let front = self.game == Game::Front;
+        self.note(plugin, || format!("key {id}"));
         let s = self.runs(plugin)?;
         if !s.manifest.key.iter().any(|k| k.id == id) { return Err(words::unknown("key", id, &s.manifest.key.iter().map(|k| k.id.as_str()).collect::<Vec<_>>())); }
         if s.awake { s.tell(news("key", id, "")); return Ok(()); }
@@ -547,6 +672,7 @@ impl Hub {
         Ok(())
     }
     pub fn page(&mut self, plugin: &str, id: &str, value: &str) -> Result<(), String> {
+        self.note(plugin, || if value.len() > 200 { format!("page {id}, {} bytes", value.len()) } else { format!("page {id} {value}") });
         self.runs(plugin)?.tell(news("page", id, value));
         Ok(())
     }
@@ -555,6 +681,7 @@ impl Hub {
         let s = self.slots.get_mut(plugin).ok_or(format!("no plugin \"{plugin}\""))?;
         let def = s.manifest.setting.iter().find(|d| d.id == id).ok_or_else(|| words::unknown("setting", id, &s.manifest.setting.iter().map(|d| d.id.as_str()).collect::<Vec<_>>()))?;
         def.takes(value).map_err(|e| format!("setting \"{id}\": {e}"))?;
+        self.journal.note(self.now, plugin, || format!("setting {id} = {value}"));
         s.settings.insert(id.into(), value.into());
         if s.stage == Stage::Runs || s.stage == Stage::Starts { s.tell(news("setting", id, value)); }
         let text = serde_json::to_vec_pretty(&s.settings).map_err(|e| e.to_string())?;
@@ -573,9 +700,9 @@ impl Hub {
         Ok(())
     }
     pub fn own(&self, plugin: &str, panel: &str) -> Own { self.own.get(&(plugin.to_string(), panel.to_string())).copied().unwrap_or_default() }
-    /// What the player presses for this key of a plugin; without a plugin: for moving panels.
+    /// What the player presses for this key of a plugin; without a plugin, of the host itself.
     pub fn press(&self, plugin: &str, id: &str) -> Option<&str> {
-        if plugin.is_empty() { return Some(&self.moves); }
+        if plugin.is_empty() { return self.own_keys.get(id).map(String::as_str).or(OWN.iter().find(|k| k.0 == id).map(|k| k.1)); }
         let s = self.slots.get(plugin)?;
         s.keys.get(id).or(s.manifest.key.iter().find(|k| k.id == id).map(|k| &k.default)).map(String::as_str)
     }
@@ -583,17 +710,19 @@ impl Hub {
     pub fn set_key(&mut self, plugin: &str, id: &str, press: &str) -> Result<(), String> {
         let new = keys::read(press)?;
         let old = self.press(plugin, id).ok_or(format!("no key \"{id}\" of \"{plugin}\""))?.to_string();
-        let all = self.slots.iter().flat_map(|(p, s)| s.manifest.key.iter().map(move |k| (p.clone(), k.id.clone()))).chain([(String::new(), "moves".into())]);
+        let all = self.slots.iter().flat_map(|(p, s)| s.manifest.key.iter().map(move |k| (p.clone(), k.id.clone()))).chain(OWN.map(|k| (String::new(), k.0.to_string())));
         let had: Vec<_> = all.filter(|(p, k)| (p.as_str(), k.as_str()) != (plugin, id) && self.press(p, k).is_some_and(|t| keys::read(t) == Ok(new))).collect();
         for (p, k, t) in had.into_iter().map(|(p, k)| (p, k, old.as_str())).chain([(plugin.into(), id.into(), press)]) {
-            let file = if p.is_empty() { self.moves = t.into(); BTreeMap::from([("moves", t)]).into_iter().map(|(k, t)| (k.to_string(), t.to_string())).collect() }
-                else { let Some(s) = self.slots.get_mut(&p) else { continue }; s.keys.insert(k, t.into()); s.keys.clone() };
+            self.note(&p, || format!("key {k} is {t}"));
+            let keys = if p.is_empty() { &mut self.own_keys } else { let Some(s) = self.slots.get_mut(&p) else { continue }; &mut s.keys };
+            keys.insert(k, t.into());
+            let file = keys.clone();
             files::put(&self.options.state.join(&p).join("keys.json"), &serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?)?;
         }
         self.drawn += 1;
         Ok(())
     }
-    fn own_keys(&mut self, plugin: &str) -> BTreeMap<String, String> {
+    fn changed_keys(&mut self, plugin: &str) -> BTreeMap<String, String> {
         let Ok(b) = std::fs::read(self.options.state.join(plugin).join("keys.json")) else { return BTreeMap::new() };
         let mut all = serde_json::from_slice::<BTreeMap<String, String>>(&b).unwrap_or_else(|e| { self.report(plugin, &format!("keys.json: {e}; the keys are as they were at first")); BTreeMap::new() });
         all.retain(|_, t| keys::read(t).is_ok());
@@ -603,6 +732,8 @@ impl Hub {
     pub fn keys(&self) -> Vec<(keys::Press, String, String)> {
         self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
     }
+    /// The same for the keys of the host itself, by id.
+    pub fn host_keys(&self) -> Vec<(keys::Press, String)> { OWN.iter().filter(|k| k.0 != "note" || self.logs()).filter_map(|k| Some((keys::read(self.press("", k.0)?).ok()?, k.0.to_string()))).collect() }
     pub fn held_by_others(&self, plugin: &str, id: &str) -> bool { self.keys_taken.contains(&(plugin.to_string(), id.to_string())) }
     /// Which of them another program holds.
     pub fn taken(&mut self, keys: BTreeSet<(String, String)>) {
@@ -629,6 +760,7 @@ impl Hub {
             // Paths begin there.
             if self.slots.values().any(|s| s.marks.values().any(|m| m.path)) { self.drawn += 1; }
         }
+        if payload.is_some() { self.note_fact(name, payload.as_deref()); }
         match payload {
             // Files may lie with whoever publishes it from now on.
             Some(payload) => if self.facts.insert(name.into(), Fact { payload, at: self.now, by: by.into(), keep, serial: self.serial }).is_none_or(|f| f.by != by) { self.look_anew(); },
@@ -655,6 +787,7 @@ impl Hub {
         for s in self.slots.values() { for (id, t) in &s.timers { if let Timer::At(at) = t { if *at <= now { due.push((*at, s.me.id.to_string(), id.clone())); } } } }
         due.sort();
         for (_, plugin, id) in due { if let Some(s) = self.slots.get_mut(&plugin) { s.timers.remove(&id); s.tell(news("timer", &id, "")); } }
+        if self.sign.take_if(|t| *t <= now).is_some() { self.drawn += 1; }
         if self.again.take_if(|t| *t <= now).is_some() { self.ask_again(None); self.find_pictures(false); }
     }
     /// When something is due next that is known now.
@@ -664,7 +797,7 @@ impl Hub {
         let looks = self.slots.values().filter(|s| s.awake).flat_map(|s| s.watches.values()).map(|w| w.next);
         let looks = looks.chain(self.looks_for_screens().then_some(self.screens_next)).min().filter(|_| self.game == Game::Front);
         let free = self.looked_on.map_or(0, |t| t + 1);
-        timers.chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).min()
+        timers.chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).chain(self.sign).chain(self.moment.map(|_| self.now + every)).min()
     }
     /// What is to be written to the disk by now; everything if `all`.
     pub fn writes(&mut self, all: bool) -> Vec<Page> {
@@ -867,7 +1000,7 @@ impl Hub {
     pub fn to_fetch(&self) -> bool { !self.fetches.is_empty() }
     pub fn fetched(&mut self, far: &Far, result: Result<(), String>) {
         self.fetching.remove(&far.to);
-        match result { Ok(()) => { self.failed.remove(&far.to); } Err(e) => { self.report("", &e); self.failed.insert(far.to.clone(), (self.now, e)); let at = self.now + RETRY_MS; self.again = Some(self.again.map_or(at, |a| a.min(at))); } }
+        match result { Ok(()) => { self.came += 1; self.failed.remove(&far.to); } Err(e) => { self.report("", &e); self.failed.insert(far.to.clone(), (self.now, e)); let at = self.now + RETRY_MS; self.again = Some(self.again.map_or(at, |a| a.min(at))); } }
         for s in self.slots.values_mut(){ s.made.1.remove(&far.to); if s.lacks { s.lacks = !s.files.whole(None).1.is_empty(); } }
         self.begin();
         self.ask_again(Some(&far.to));
@@ -948,6 +1081,10 @@ impl Hub {
             all.panels.extend(s.panels.values().map(|p| (id.clone(), if p.pieces.iter().any(|p| matches!(p, Piece::Key(..))) { Arc::new(Panel { pieces: left(&p.pieces), ..(**p).clone() }) } else { p.clone() })));
             all.views.extend(s.views.iter().map(|(k, v)| (id.clone(), k.clone(), v.clone())));
             all.marks.extend(s.marks.iter().map(|(k, m)| (id.clone(), k.clone(), m.clone())));
+        }
+        if self.sign.is_some() {
+            let at = Area { origin: crate::contract::Corner::Bottom, x: -0.2, y: -0.2, w: 0.4, h: 0.08 };
+            all.panels.push((String::new(), Arc::new(Panel { id: "noted".into(), at, movable: false, pieces: vec![Piece::Text("已记下这一刻".into(), "text")] })));
         }
         all
     }

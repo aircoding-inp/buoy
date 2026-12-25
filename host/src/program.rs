@@ -12,6 +12,7 @@ use crate::draw::{paint::Painter, skin::Skin};
 use crate::files::{self, Files, Net, Where};
 use crate::host::{Host, Source};
 use crate::hub::{Game, Hub, Options, Stage};
+use crate::journal::Journal;
 use crate::live::{Sight, show};
 use crate::manifest::{Manifest, Window};
 use crate::overlay::{Own, Panel, Pictures, Scene};
@@ -70,6 +71,9 @@ pub struct World {
     /// The page's JSON.
     pub out: Box<dyn Fn(String) + Send>,
     pub shelf: Shelf,
+    /// Where what happens is written down, and how a file is shown to the player in its folder.
+    pub journal: Journal,
+    pub reveal: Box<dyn Fn(&Path) + Send>,
     /// Whether a game is being guided, with the window or without.
     pub guides: Arc<AtomicBool>,
 }
@@ -108,6 +112,9 @@ struct Found { folder: PathBuf, is: Result<Manifest, String>, face: Value }
 struct Open {
     game: String,
     on: Arc<AtomicBool>,
+    sight: Arc<Sight>,
+    /// How its window was written down last.
+    window: String,
     /// Why a plugin could not be loaded.
     faults: BTreeMap<String, String>,
     /// Panels as they were seen last, each at its fullest: a sleeping plugin shows none, and the player sets them up here.
@@ -162,6 +169,8 @@ pub struct Program {
     looked: Option<Instant>,
     told: (Option<Instant>, String),
     says: (u64, String),
+    /// The last run ended by itself, and the player has not said anything to that yet.
+    crashed: bool,
 }
 
 fn name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
@@ -182,7 +191,9 @@ impl Program {
             }),
         };
         let line = Line { send, wake };
-        let mut p = Program { world, line: line.clone(), shop: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says };
+        let crashed = world.journal.crashed();
+        if says.0 > 0 { world.journal.say(|| format!("! {}", says.1)); }
+        let mut p = Program { world, line: line.clone(), shop: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
         p.scan();
         p.remember();
         (p, line)
@@ -216,14 +227,28 @@ impl Program {
                     self.told.1.clear();
                     if !on { self.show_panels(false); self.told.0 = None; }
                 }
-                Some(Msg::Shop(n)) => { if let Err(e) = self.news(&mut open, n) { self.says = (self.says.0 + 1, e); } }
+                Some(Msg::Shop(n)) => { if let Err(e) = self.news(&mut open, n) { self.say(e); } }
                 Some(Msg::Do(v)) => {
                     self.told.0 = None;
-                    if let Err(e) = self.order(&mut open, &v) { self.says = (self.says.0 + 1, e); }
+                    self.note_order(&v);
+                    if let Err(e) = self.order(&mut open, &v) { self.say(e); }
                 }
             }
         }
         self.close(&mut open);
+    }
+
+    /// To the player.
+    fn say(&mut self, text: String) {
+        self.world.journal.say(|| format!("! said: {text}"));
+        self.says = (self.says.0 + 1, text);
+    }
+    /// What the player does, without files of his and long texts.
+    fn note_order(&self, v: &Value) {
+        let short = |v: &Value| match v { Value::String(s) if s.len() > 60 => None, Value::String(s) => Some(s.clone()), Value::Bool(_) | Value::Number(_) => Some(v.to_string()), _ => None };
+        // Those that the page sends by itself all the time, and what the hub writes down anyway.
+        if ["hello", "scan", "say", "page"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
+        self.world.journal.say(|| format!("> {}{}", v["do"].as_str().unwrap_or("?"), ["game", "plugin", "id", "what", "how", "on", "value", "press", "size", "shade"].iter().filter_map(|k| Some(format!(" {k} {}", short(&v[*k])?))).collect::<String>()));
     }
 
     // ---- what there is
@@ -258,7 +283,7 @@ impl Program {
     fn of(&mut self, game: &str) -> &mut Of { self.kept.games.entry(game.into()).or_default() }
     fn keep(&mut self) {
         let r = serde_json::to_vec_pretty(&self.kept).map_err(|e| e.to_string()).and_then(|b| files::put(&self.world.data.join("program.json"), &b));
-        if let Err(e) = r { self.says = (self.says.0 + 1, format!("没能保存：{e}")); }
+        if let Err(e) = r { self.say(format!("没能保存：{e}")); }
     }
 
     // ---- the game that is open
@@ -273,10 +298,11 @@ impl Program {
         let agreed = self.of(game).fetch.iter().filter(|f| *f.1).map(|f| f.0.clone()).collect();
         let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()) };
         let mut host = Host::new(options, Box::new(gate), (self.world.net)()?, None)?;
-        if self.world.overlay { host.show(sight, show::Options { keys: true, moves: true }); }
+        host.log(self.world.journal.clone());
+        if self.world.overlay { host.show(sight.clone(), show::Options { keys: true, moves: true }); }
         *self.line.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(host.waker()));
         let seen = panels(&std::fs::read(self.state(game).join("panels.json")).unwrap_or_default());
-        let mut o = Open { game: game.into(), on, faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None };
+        let mut o = Open { game: game.into(), on, sight, window: String::new(), faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None };
         self.kept.game = game.into();
         self.keep();
         // The page shows the game at once; what its plugins have to say follows.
@@ -291,7 +317,7 @@ impl Program {
     fn add(&self, host: &mut Host, o: &mut Open, id: &str) {
         o.faults.remove(id);
         let Some(f) = self.plugins.get(id) else { return };
-        if let Err(e) = host.add(&f.folder) { o.faults.insert(id.into(), e); }
+        if let Err(e) = host.add(&f.folder) { host.hub().report(id, &format!("cannot be loaded: {e}")); o.faults.insert(id.into(), e); }
     }
     fn close(&mut self, open: &mut Option<(Host, Open)>) {
         let Some((host, mut o)) = open.take() else { return };
@@ -322,6 +348,10 @@ impl Program {
             let (state, size, walks) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking"))) };
             if state != o.state {
                 o.state = state;
+                if state == Game::Front && self.world.journal.on() && let Some((w, _)) = o.sight.game() {
+                    let now = crate::machine::window(w);
+                    if now != o.window { self.world.journal.say(|| format!("the game's window: {now}")); o.window = now; }
+                }
                 if state == Game::Front { o.front.get_or_insert_with(Instant::now); } else if o.front.is_some() { self.left(h, o); }
             }
             let due = o.front.is_some_and(|f| f.elapsed() >= FIRST) && o.taken.is_none_or(|t| t.elapsed() >= AGAIN);
@@ -344,7 +374,7 @@ impl Program {
     }
     fn tell(&mut self, open: Option<(&Host, &Open)>) {
         if !self.window { return; }
-        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1] }).to_string();
+        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1], "crashed": self.crashed }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -403,8 +433,8 @@ impl Program {
         }
         let on = o.on.load(Relaxed);
         let state = match o.state { _ if !on => "off", Game::Gone => "gone", Game::Covered => "covered", Game::Front => "front" };
-        let moves = h.hub().press("", "").unwrap_or_default().to_string();
-        json!({ "game": o.game, "state": state, "plugins": plugins, "fetch": asked, "moves": moves, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
+        let own: Vec<Value> = { let hub = h.hub(); hub.host_keys().into_iter().map(|(_, id)| json!({ "id": id, "press": hub.press("", &id), "taken": hub.held_by_others("", &id) })).collect() };
+        json!({ "game": o.game, "state": state, "plugins": plugins, "fetch": asked, "keys": own, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
     }
     /// The page's name for a picture of a plugin.
     fn image(&mut self, h: &Host, plugin: &str, file: &str) -> Option<String> {
@@ -477,6 +507,9 @@ impl Program {
             "scan" => { self.scan(); return Ok(()) }
             "plaza" => { self.scan(); return self.plaza_opened() }
             "look" => return self.look(),
+            // The log in one file, for the player to send.
+            "feedback" => { self.crashed = false; let f = self.world.journal.pack(&self.world.data.join("feedback")).map_err(|e| format!("没能打包：{e}"))?; (self.world.reveal)(&f); self.say("已打包，把它发到 QQ 群".into()); return Ok(()) }
+            "calm" => { self.crashed = false; return Ok(()) }
             "quiet" => { self.kept.quiet = on; self.keep(); return Ok(()) }
             "get" => return self.get(open, t("game"), t("id")),
             "remove" => return self.remove(open, t("game"), t("id")),

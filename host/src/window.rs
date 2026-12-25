@@ -4,7 +4,9 @@
 //! The page and all its pictures come from this program. Nothing the page asks for goes to the network.
 
 use crate::host::Source;
+use crate::journal::Journal;
 use crate::live::{self, Sight};
+use crate::machine;
 use crate::manifest;
 use crate::mark::mark;
 use crate::files::Net;
@@ -67,6 +69,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_el
 
 struct App {
     line: Line,
+    journal: Journal,
     desk: Desk,
     data: PathBuf,
     plugins: PathBuf,
@@ -115,6 +118,9 @@ pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::res
     live::real_pixels();
     if other(&data) { return Ok(()); }
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    // Without a log the program does all else.
+    let journal = Journal::begin(&data, &home).unwrap_or_default();
+    journal.guard();
     let desk = Desk::new();
     let (send, line) = std::sync::mpsc::channel();
     let (d, at) = (desk.clone(), (plugins.clone(), data.clone()));
@@ -126,21 +132,27 @@ pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::res
         unsafe { PostMessageW(Some(HWND(*lock(&tray) as _)), LEAVE, WPARAM(0), LPARAM(0)) }.map_err(|e| e.message())
     };
     // The painter for the previews belongs to one thread, so the program is made in the one where it runs.
+    let log = journal.clone();
     let program = std::thread::spawn(move || {
         let (shelf, guides) = (d.shelf.clone(), d.guides.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), program, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), journal: log, reveal: Box::new(reveal), program, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
         let _ = send.send(line);
         p.run();
     });
     let line = line.recv().map_err(|e| e.to_string())?;
-    let done = run(line.clone(), desk, plugins, data).map_err(|e| e.message());
+    let done = run(line.clone(), journal.clone(), desk, plugins, data).map_err(|e| e.message());
+    if let Err(e) = &done { journal.say(|| format!("! the window: {e}")); }
     line.tell(Msg::Quit);
     let ended = program.join().map_err(|_| "程序出错了，已停止".to_string());
+    // One that fell did not end as it should.
+    if ended.is_ok() { journal.end(); } else { journal.flush(); }
     done.and(ended)
 }
+/// When it is only tried out no window comes up.
+fn reveal(file: &Path) { if std::env::var_os("BUOY_ASIDE").is_none() { machine::reveal(file); } }
 
 /// Shows the window and serves it until the program is to end.
-fn run(line: Line, desk: Desk, plugins: PathBuf, data: PathBuf) -> Result<()> {
+fn run(line: Line, journal: Journal, desk: Desk, plugins: PathBuf, data: PathBuf) -> Result<()> {
     // SAFETY: plain calls; all windows belong to this thread, and what they use lives in `APP` until the loop has ended.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -153,7 +165,7 @@ fn run(line: Line, desk: Desk, plugins: PathBuf, data: PathBuf) -> Result<()> {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, TRAY, &HSTRING::from(data.as_path()), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
         *lock(&desk.tray) = h.0 as isize;
-        let a = App { line, desk, data, plugins, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), view: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None) };
+        let a = App { line, journal, desk, data, plugins, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), view: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None) };
         APP.with(|s| *s.borrow_mut() = Some(Rc::new(a)));
         if let Some(a) = app() { a.show_icon(NIM_ADD); a.open()?; }
         let mut m = MSG::default();
@@ -280,6 +292,7 @@ impl App {
     fn complain(&self, e: &windows::core::Error) {
         // Closing the window while it is being made is no fault.
         if self.window.get().is_invalid() { return; }
+        self.journal.say(|| format!("! the page: {}", e.message()));
         // SAFETY: a plain call.
         unsafe { MessageBoxW(Some(self.window.get()), &HSTRING::from(format!("窗口打不开：{}", e.message())), w!("浮标"), MB_ICONERROR); }
     }
@@ -337,6 +350,7 @@ impl App {
             v.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 if let Some(a) = args { a.ProcessFailedKind(&mut kind)?; }
+                me.journal.say(|| format!("! the browser: a process of kind {} fell", kind.0));
                 // Others are begun anew by the browser itself.
                 if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED { let _ = PostMessageW(Some(me.window.get()), SHOW, WPARAM(0), LPARAM(0)); }
                 Ok(())
@@ -427,7 +441,7 @@ unsafe extern "system" fn tray(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         LEAVE => unsafe { PostQuitMessage(0) },
         ICON => match l.0 as u32 & 0xffff { WM_LBUTTONUP => { let _ = a.open(); } WM_RBUTTONUP => a.menu(), _ => {} },
         // Windows is about to end: what is not written yet has to be.
-        WM_ENDSESSION if w.0 != 0 => a.line.tell(Msg::Quit),
+        WM_ENDSESSION if w.0 != 0 => { a.line.tell(Msg::Quit); a.journal.end(); }
         m if m == a.bar => a.show_icon(NIM_ADD),
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     }
