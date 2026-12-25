@@ -300,7 +300,7 @@ fn moved_by_the_player() {
 fn the_whole_program() {
     use buoy::{files::Net, host::Host, hub::Options, live::show, words::For};
     struct None_;
-    impl Net for None_ { fn get(&self, _: &str) -> Result<Vec<u8>, String> { Err("no network here".into()) } }
+    impl Net for None_ { fn get(&self, _: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { Err("no network here".into()) } }
     /// The screen, with the game in front only while the test says so.
     struct Switch { screen: Screen, front: Arc<std::sync::atomic::AtomicBool> }
     impl Source for Switch {

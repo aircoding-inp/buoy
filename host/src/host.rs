@@ -119,17 +119,19 @@ impl Shared {
 const NEAR_MS: u64 = 20;
 const FAR_MS: u64 = 100;
 const FETCH_MS: u64 = 1500;
+/// A map can be hundreds of small pictures.
+const FETCHERS: usize = 8;
 /// How often the game's window is looked for while nothing else happens.
 const SIGHT_MS: u64 = 250;
 
 pub struct Host {
     shared: Arc<Shared>,
-    net: Arc<Mutex<Box<dyn Net>>>,
+    net: Arc<dyn Net>,
     handles: BTreeMap<String, plugin::Handle>,
     lives: u64,
     // In a replay: what is being worked on, and when it will be done.
     search: Option<(u64, Job)>,
-    fetch: Option<(u64, Far)>,
+    fetch: Option<(u64, Vec<Far>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
     helpers: usize,
     /// The threads of real time have begun.
@@ -155,7 +157,7 @@ impl Host {
             hub: Mutex::new(Hub::new(options, start.unwrap_or(unix))?), eye: Mutex::new(Eye { source, size: (0, 0), last: vec![] }), engine, linker, threads,
             bell: Bell::new()?, searches: Bell::new()?, fetches: Bell::new()?, show: Bell::new()?, painted: Default::default(), clock: start.is_none().then(|| (Instant::now(), unix)), over: false.into(),
         });
-        Ok(Host { shared, net: Arc::new(Mutex::new(net)), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, _own: own })
+        Ok(Host { shared, net: net.into(), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, _own: own })
     }
     pub fn hub(&self) -> MutexGuard<'_, Hub> { self.shared.hub() }
     /// After something was changed from outside: do not wait for the next look.
@@ -265,13 +267,17 @@ impl Host {
         let mut h = self.shared.hub();
         let now = h.now;
         if self.search.is_none() { self.search = h.job().map(|j| (now + if j.near { NEAR_MS } else { FAR_MS }, j)); }
-        if self.fetch.is_none() { self.fetch = h.fetch().map(|f| (now + FETCH_MS, f)); }
+        if self.fetch.is_none() { let f: Vec<Far> = std::iter::from_fn(|| h.fetch()).take(FETCHERS).collect(); self.fetch = (!f.is_empty()).then_some((now + FETCH_MS, f)); }
     }
     /// Finishes what is due.
     fn work(&mut self) {
         let now = self.hub().now;
         if let Some((_, j)) = self.search.take_if(|s| s.0 <= now) { search(&self.shared, j); }
-        if let Some((_, f)) = self.fetch.take_if(|f| f.0 <= now) { fetch(&self.shared, &self.net, &f); }
+        if let Some((_, all)) = self.fetch.take_if(|f| f.0 <= now) {
+            // Together from the network, and told in the order they were asked for, so that every replay is the same.
+            let got: Vec<_> = std::thread::scope(|s| { let net = &*self.net; let all: Vec<_> = all.iter().map(|f| s.spawn(move || get(net, f))).collect(); all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("the network part failed".into()))).collect() });
+            for (f, got) in all.iter().zip(got) { self.shared.hub().fetched(f, got); }
+        }
         self.begin();
     }
     /// Until no plugin has anything left to do at this moment.
@@ -304,18 +310,20 @@ impl Host {
     pub fn run(&mut self, mut until: impl FnMut(&Host) -> bool) {
         if !self.runs {
             self.runs = true;
-            self.helpers += 2;
+            self.helpers += 1 + FETCHERS;
             let s = self.shared.clone();
             self.workers.push(std::thread::spawn(move || while !s.over.load(Relaxed) {
                 let j = s.hub().job();
                 match j { Some(j) => { search(&s, j); s.bell.ring(); } None => s.searches.wait(None) }
             }));
-            let (s, net) = (self.shared.clone(), self.net.clone());
-            // Nobody waits for this one at the end: files are written whole or not at all, and a server may take its time.
-            drop(std::thread::spawn(move || while !s.over.load(Relaxed) {
-                let f = s.hub().fetch();
-                match f { Some(f) => { fetch(&s, &net, &f); s.bell.ring(); } None => s.fetches.wait(None) }
-            }));
+            // Nobody waits for these at the end: files are written whole or not at all, and a server may take its time.
+            for _ in 0..FETCHERS {
+                let (s, net) = (self.shared.clone(), self.net.clone());
+                drop(std::thread::spawn(move || while !s.over.load(Relaxed) {
+                    let f = s.hub().fetch();
+                    match f { Some(f) => { let got = get(&*net, &f); s.hub().fetched(&f, got); s.bell.ring(); } None => s.fetches.wait(None) }
+                }));
+            }
         }
         let mut told = None;
         while !until(self) {
@@ -384,12 +392,6 @@ fn search(s: &Shared, j: Job) {
     h.found(&j.me, &j.id, j.asked, answer);
 }
 
-fn fetch(s: &Shared, net: &Mutex<Box<dyn Net>>, f: &Far) {
-    let one = |url: &String| safely(|| lock(net).get(url)).unwrap_or_else(|| Err("the network part failed".into())).map_err(|e| format!("{url}: {e}"));
-    let mut got = Err("no address".to_string());
-    for url in &f.urls { got = match (one(url), got) { (Err(e), Err(old)) if *url != f.urls[0] => Err(format!("{old}; {e}")), (r, _) => r }; if got.is_ok() { break; } }
-    let got = got.and_then(|b| files::put(&f.to, &b));
-    s.hub().fetched(f, got);
-}
+fn get(net: &dyn Net, f: &Far) -> Result<(), String> { safely(|| f.get(net)).unwrap_or_else(|| Err("the network part failed".into())).and_then(|b| files::put(&f.to, &b)) }
 
 impl std::fmt::Display for Event { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{} {} {}", self.kind, self.id, self.value) } }

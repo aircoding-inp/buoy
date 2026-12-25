@@ -1,16 +1,20 @@
 //! What there is to collect, as `places@1` gives it, and how far it is from one spot to another. All lengths in metres.
 use buoy::far;
-use buoy::json::Value;
+use buoy::json::{self, Value, json, value::RawValue};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// A metre up or down costs as much as this many more on the way.
 const CLIMB: f64 = 0.525;
 /// What it costs to go to the next floor, or through an entrance.
 const FLOOR: f64 = 23.4;
+/// Into another world no way leads: it comes after all of this one.
+const APART: f64 = 1e6;
 
+/// `world`: what is on charts of another one lies nowhere near, whatever its x and y.
 /// `group`: charts that are the floors of one place have the same one, `level` counts them from the top.
 #[derive(Default)]
-pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32 }
+pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32, pub world: String }
 /// `again`: grows again once it is taken, so it can never be complete.
 #[derive(Default)]
 pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool }
@@ -19,9 +23,8 @@ pub struct Area { pub id: String, pub name: String, pub within: String, shape: V
 /// From a chart into the area of others; on which of its floors one comes out is not known.
 #[derive(Default)]
 pub struct Entrance { pub at: Spot, into: usize, pub photo: String, pub way: String, pub tip: String }
-#[derive(Default)]
 pub struct Place {
-    pub id: String, pub kind: usize, pub area: usize, pub name: String, pub at: Spot,
+    pub id: String, pub kind: usize, pub area: usize, pub name: Rc<str>, pub at: Spot,
     /// The place in words, how to get there, how it is done here, how its like are done.
     pub words: String, pub way: String, pub tip: String, pub skill: String,
     pub code: Vec<String>, pub photo: String,
@@ -31,18 +34,35 @@ pub struct Place {
     pub opened_by: Option<usize>, pub opens: Vec<usize>,
 }
 
-/// `or`: other charts, one bit for each, that look the same there, so that it may as well be on one of them.
+/// Some charts, of which there are never many.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Few([u16; 7]);
+impl Default for Few { fn default() -> Few { Few([u16::MAX; 7]) } }
+impl Few {
+    /// Those beyond the seventh are left out.
+    pub fn of(all: impl Iterator<Item = usize>) -> Few { let mut f = Few::default(); for (to, c) in f.0.iter_mut().zip(all) { *to = c as u16; } f }
+    fn all(self) -> impl Iterator<Item = usize> { self.0.into_iter().take_while(|c| *c != u16::MAX).map(usize::from) }
+}
+
+/// `or`: other charts that look the same there, so that it may as well be on one of them.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub struct Spot { pub x: f64, pub y: f64, pub z: Option<f64>, pub chart: usize, pub or: u64 }
+pub struct Spot { pub x: f64, pub y: f64, pub z: Option<f64>, pub chart: usize, pub or: Few }
 
 impl Spot {
     pub fn flat(&self, to: &Spot) -> f64 { far(self.x - to.x, self.y - to.y) }
-    pub fn is_on(&self, chart: usize) -> bool { self.chart == chart || self.or & (1 << chart) != 0 }
-    pub fn charts(self) -> impl Iterator<Item = usize> { (0..64).filter(move |c| self.is_on(*c)) }
+    pub fn is_on(&self, chart: usize) -> bool { self.charts().any(|c| c == chart) }
+    pub fn charts(self) -> impl Iterator<Item = usize> { std::iter::once(self.chart).chain(self.or.all().filter(move |c| *c != self.chart)) }
 }
 
 #[derive(Default)]
-pub struct Data { pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place> }
+pub struct Data { /// How many metres a length is was only guessed.
+    pub rough: bool, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place> }
+
+/// The places are looked at one by one: all at once some ten thousand take many times what is kept of them.
+#[derive(serde::Deserialize)]
+struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(borrow)] places: Vec<&'a RawValue> }
+#[derive(serde::Deserialize)]
+struct Named { id: String }
 
 fn text(v: &Value, key: &str) -> String { v[key].as_str().unwrap_or("").to_string() }
 fn texts(v: &Value, key: &str) -> Vec<String> { list(v, key).iter().filter_map(|t| t.as_str().map(str::to_string)).collect() }
@@ -50,25 +70,29 @@ fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] { v[key].as_array().map_or(&
 fn number(v: &Value, key: &str, of: &str) -> Result<f64, String> { v[key].as_f64().ok_or_else(|| format!("{of}: no `{key}`")) }
 
 impl Data {
-    pub fn read(v: &Value) -> Result<Data, String> {
+    pub fn read(b: &[u8]) -> Result<Data, String> {
+        let e = |e: json::Error| e.to_string();
+        let Parts { rough, charts, kinds, areas, skills, entrances, places: all } = json::from_slice(b).map_err(e)?;
+        let v = &json!({ "rough": rough, "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances });
         let mut d = Data::default();
         let ids = |key: &str| -> HashMap<String, usize> { list(v, key).iter().enumerate().map(|(i, o)| (text(o, "id"), i)).collect() };
-        let (charts, kinds, areas, entrances, places) = (ids("charts"), ids("kinds"), ids("areas"), ids("entrances"), ids("places"));
+        let (charts, kinds, areas, entrances) = (ids("charts"), ids("kinds"), ids("areas"), ids("entrances"));
+        let places = all.iter().enumerate().map(|(i, p)| Ok((json::from_str::<Named>(p.get()).map_err(e)?.id, i))).collect::<Result<HashMap<_, _>, String>>()?;
         let find = |all: &HashMap<String, usize>, o: &Value, key: &str| all.get(o[key].as_str().unwrap_or("")).copied().ok_or_else(|| format!("{}: `{key}` {} is not on the list", o["id"], o[key]));
-        if charts.len() > 64 { return Err("more than 64 charts".into()); }
+        d.rough = v["rough"] == true;
         for (i, c) in list(v, "charts").iter().enumerate() {
             let area = if c["area"].is_string() { Some(find(&areas, c, "area")?) } else { None };
             let group = d.charts.iter().position(|o| area.is_some() && o.area == area).unwrap_or(i);
             let level = d.charts.iter().filter(|o| o.group == group).count() as i32;
-            d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level });
+            d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level, world: text(c, "world") });
         }
         d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true }).collect();
         d.areas = list(v, "areas").iter().map(|a| Area { id: text(a, "id"), name: text(a, "name"), within: text(a, "in"), shape: list(a, "shape").iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect() }).collect();
         d.skills = v["skills"].as_object().into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect();
         let spot = |o: &Value| -> Result<Spot, String> {
             let of = text(o, "id");
-            let mut or = 0;
-            for c in texts(o, "or") { or |= 1 << charts.get(&c).ok_or_else(|| format!("{of}: `or` {c} is not on the list"))?; }
+            let or = texts(o, "or").iter().map(|c| charts.get(c).copied().ok_or_else(|| format!("{of}: `or` {c} is not on the list"))).collect::<Result<Vec<_>, _>>()?;
+            let or = Few::of(or.into_iter());
             Ok(Spot { x: number(o, "x", &of)?, y: number(o, "y", &of)?, z: o["z"].as_f64(), chart: find(&charts, o, "chart")?, or })
         };
         for e in list(v, "entrances") {
@@ -76,9 +100,13 @@ impl Data {
             let into = d.charts.iter().find(|c| c.area == Some(into)).ok_or_else(|| format!("{}: no chart is of the area {}", e["id"], e["to"]))?.group;
             d.entrances.push(Entrance { at: spot(e)?, into, photo: text(e, "photo"), way: text(e, "way"), tip: text(e, "tip") });
         }
-        for p in list(v, "places") {
+        // As they grow, a list this long would be there twice; and most are called what their kind is.
+        d.places = Vec::with_capacity(all.len());
+        let names: Vec<Rc<str>> = d.kinds.iter().map(|k| k.name.as_str().into()).collect();
+        for p in all {
+            let p = &json::from_str::<Value>(p.get()).map_err(e)?;
             let kind = find(&kinds, p, "kind")?;
-            let name = p["name"].as_str().unwrap_or(&d.kinds[kind].name).to_string();
+            let name = p["name"].as_str().map_or(names[kind].clone(), Rc::from);
             let opens = texts(p, "opens").iter().map(|o| places.get(o).copied().ok_or_else(|| format!("{}: `opens` {o} is not on the list", p["id"]))).collect::<Result<_, _>>()?;
             let by = if p["by"].is_string() { Some(find(&entrances, p, "by")?) } else { None };
             d.places.push(Place {
@@ -122,7 +150,9 @@ impl Data {
         let e = &self.entrances[gate];
         if self.group(from) == e.into { e.at } else { Spot { chart: to.chart, or: to.or, ..e.at } }
     }
+    pub fn apart(&self, a: &Spot, b: &Spot) -> bool { self.charts[a.chart].world != self.charts[b.chart].world }
     pub fn walk(&self, from: &Spot, to: &Spot, by: Option<usize>) -> f64 {
+        if self.apart(from, to) { return APART; }
         let leg = |a: &Spot, b: &Spot| a.flat(b) + a.z.zip(b.z).map_or(0.0, |(a, b)| (a - b).abs() * CLIMB);
         match self.gate(from, to, by) {
             Some(g) => leg(from, &self.entrances[g].at) + FLOOR + self.walk(&self.behind(g, from, to), to, by),
@@ -131,6 +161,8 @@ impl Data {
     }
     pub fn walk_to(&self, from: &Spot, place: usize) -> f64 { self.walk(from, &self.places[place].at, self.places[place].by) }
 
+    /// Whether anything says where an area ends.
+    pub fn has_shapes(&self) -> bool { self.areas.iter().any(|a| !a.shape.is_empty()) }
     pub fn area_at(&self, s: &Spot) -> Option<usize> { self.charts[s.chart].area.or_else(|| self.areas.iter().position(|a| inside(&a.shape, s.x, s.y))) }
 }
 
@@ -144,7 +176,6 @@ fn inside(shape: &[(f64, f64)], x: f64, y: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use buoy::json;
 
     /// What authors read has to be what is read here.
     #[test]
@@ -152,11 +183,12 @@ mod tests {
         let text = include_str!("../../../interface/names.md");
         let example = text.split("```json").find(|t| t.contains("\"entrances\"")).and_then(|t| t.split("```").next()).unwrap();
         let mut v: Value = json::from_str(example).unwrap();
-        let d = Data::read(&v).unwrap();
+        let d = Data::read(v.to_string().as_bytes()).unwrap();
         let p = &d.places[0];
         assert_eq!((p.by, p.at.z, p.code.len(), &p.opens[..], d.places[1].opened_by, d.kinds[1].again), (Some(0), Some(12.0), 1, &[1][..], Some(0), true));
         assert!(["tower-b1", "tower-b2"].iter().all(|c| p.at.is_on(d.chart(c).unwrap())));
         v["places"][0]["kind"] = "hat".into();
-        assert!(Data::read(&v).err().unwrap().contains("hat"));
+        assert!(Data::read(v.to_string().as_bytes()).err().unwrap().contains("hat"));
+        assert!(Data::read(b"{\"data\":[]}").err().unwrap().contains("charts"), "another file is not taken for an empty one");
     }
 }

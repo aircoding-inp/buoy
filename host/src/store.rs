@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"BUOYKV1\n";
 /// All values of one plugin together: they are written as a whole at every change. Photos belong into a data source.
-const MOST: usize = 4 << 20;
+const MOST: usize = 8 << 20;
 
 pub struct Store { path: PathBuf, all: BTreeMap<String, Vec<u8>>, size: usize, changed: bool }
 

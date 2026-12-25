@@ -1,0 +1,54 @@
+id = "starrail"
+name = "崩坏：星穹铁道"
+version = "0.1.0"
+interface = "0.3.2"
+
+gives = ["position@1", "places@1", "map@1"]
+
+[game]
+id = "starrail"
+skin = "skin.toml"
+window = { class = "UnityWndClass", title = ["崩坏：星穹铁道", "Honkai: Star Rail"] }
+
+[[screen]]
+id = "walking"
+fact = "position@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map as somebody has kept it, of July 2026. The map itself answers only its own page.
+[[data]]
+id = "places"
+name = "地图"
+from = ["https://cdn.jsdelivr.net/gh/CodeNomad42-0/StarRailMap@c1c444227404dd9cf1443a531f6a0a28eb0a227e/sr_maps", "https://fastly.jsdelivr.net/gh/CodeNomad42-0/StarRailMap@c1c444227404dd9cf1443a531f6a0a28eb0a227e/sr_maps", "https://raw.githubusercontent.com/CodeNomad42-0/StarRailMap/c1c444227404dd9cf1443a531f6a0a28eb0a227e/sr_maps"]
+list = "places.txt"
+whole = true
+
+# The pictures are where they always were: those of the first two worlds on the older of its two hosts.
+[[data]]
+id = "small"
+name = "地图"
+from = "https://act-upload.mihoyo.com"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "small-old"
+name = "地图"
+from = "https://uploadstatic.mihoyo.com"
+list = "small-old.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://act-upload.mihoyo.com"
+list = "large.txt"
+
+[[data]]
+id = "large-old"
+name = "地图"
+from = "https://uploadstatic.mihoyo.com"
+list = "large-old.txt"

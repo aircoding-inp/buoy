@@ -1,0 +1,47 @@
+id = "nikki"
+name = "无限暖暖"
+version = "0.1.0"
+interface = "0.3.2"
+
+gives = ["position@1", "places@1", "map@1"]
+
+[game]
+id = "nikki"
+skin = "skin.toml"
+window = { class = "UnrealWindow", title = ["无限暖暖", "Infinity Nikki"] }
+
+[[screen]]
+id = "walking"
+fact = "position@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The game's own map. It answers only with the number its page uses: the owner of this project decided to send that.
+[[data]]
+id = "places"
+name = "地图"
+from = "https://myl-api.nuanpaper.com/v1/strategy/map"
+list = "places.txt"
+whole = true
+live = true
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://assets.papegames.com"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://assets.papegames.com"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://webstatic.papegames.com"
+list = "icons.txt"

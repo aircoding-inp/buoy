@@ -1,0 +1,35 @@
+# Dark, square, with a thin white and a pale gold.
+[plate]
+fill = "#16181fe0"
+corner = 3
+[text]
+color = "#eceae4"
+[title]
+font = ["Noto Sans SC", "Microsoft YaHei UI"]
+weight = 700
+color = "#ffffff"
+[note]
+color = "#b4b5bd"
+[number]
+color = "#e3c98f"
+weight = 700
+[arrow]
+color = "#e3c98f"
+[pick]
+color = "#fff0c9"
+[path]
+color = "#fff0c9"
+[next]
+fill = "#16181fe6"
+color = "#fff0c9"
+[way]
+fill = "#16181fe6"
+color = "#7fd6f5"
+
+[window]
+title = ["Noto Sans SC", "Microsoft YaHei UI"]
+color = "#ffffff"
+accent = "#e3c98f"
+shade = "#0d0f15"
+sky = "#3f4a6b"
+ground = "#252a3a"

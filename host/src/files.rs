@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 pub struct Files { folder: PathBuf, sources: Vec<Source> }
 
-struct Source { data: Data, dir: PathBuf, list: Option<HashMap<String, String>> }
+struct Source { data: Data, dir: PathBuf, list: Option<List> }
+/// The address of each file, and if it is asked for with a POST, what is sent along.
+type List = HashMap<String, (String, Option<String>)>;
 
 pub enum Found {
     Here(PathBuf),
@@ -26,10 +28,26 @@ impl Where { pub fn read(&self) -> Result<Vec<u8>, String> { match self { Where:
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Far { /// Where it can be had, the first choice first.
-    pub urls: Vec<String>, pub to: PathBuf }
+    pub urls: Vec<String>, /// What to send along, if it takes a POST; mostly nothing.
+    pub post: Option<String>, pub to: PathBuf }
 
 /// Fetches from the network. The host asks only for what stands on a list.
-pub trait Net: Send { fn get(&self, url: &str) -> Result<Vec<u8>, String>; }
+pub trait Net: Send + Sync {
+    /// `so_far` hears how many bytes are there.
+    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String>;
+    /// The same with a POST, which some servers want for a plain question. `body` is JSON or empty.
+    fn post(&self, url: &str, _body: &str) -> Result<Vec<u8>, String> { Err(format!("{url}: no POST here")) }
+}
+impl Far {
+    /// From the first that has it.
+    pub fn get(&self, net: &dyn Net) -> Result<Vec<u8>, String> {
+        let mut why = vec![];
+        for url in &self.urls {
+            match match &self.post { Some(body) => net.post(url, body), None => net.get(url, &mut |_| ()) } { Ok(b) => return Ok(b), Err(e) => why.push(format!("{url}: {e}")) }
+        }
+        Err(if why.is_empty() { "no address".into() } else { why.join("; ") })
+    }
+}
 
 /// Whole or not at all, also when the power fails: a file that is there counts as good.
 pub fn put(to: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -41,7 +59,16 @@ pub fn put(to: &Path, bytes: &[u8]) -> Result<(), String> {
 impl Files {
     /// `data`: the folder for what is fetched.
     pub fn new(folder: PathBuf, sources: &[Data], data: PathBuf) -> Files {
-        Files { folder, sources: sources.iter().map(|d| Source { data: d.clone(), dir: data.join(&d.id), list: None }).collect() }
+        let sources = sources.iter().map(|d| {
+            let dir = data.join(&d.id);
+            // What came from elsewhere, such as an earlier version, is not what the plugin means now.
+            let (note, from) = (data.join(format!("{}.from", d.id)), d.from.all().first().cloned().unwrap_or_default());
+            let was = std::fs::read_to_string(&note).ok();
+            if was.as_ref().is_some_and(|w| *w != from) { let _ = std::fs::remove_dir_all(&dir); }
+            if was.is_none_or(|w| w != from) { let _ = put(&note, from.as_bytes()); }
+            Source { data: d.clone(), dir, list: None }
+        }).collect();
+        Files { folder, sources }
     }
     /// `made`: what the plugin has made itself, which can be a list too.
     pub fn find(&mut self, name: &str, made: impl Fn(&str) -> Option<Vec<u8>>) -> Found {
@@ -57,9 +84,9 @@ impl Files {
             }
             match &s.list {
                 None => list = list.or(Some(s.far(&s.data.list, &s.data.list))),
-                Some(l) => if let Some(address) = l.get(name) {
-                    let to = s.dir.join(name);
-                    return if to.is_file() { Found::Here(to) } else { Found::Far(s.far(address, name)) };
+                Some(l) => if let Some((address, post)) = l.get(name) {
+                    let to = s.dir.join(local(name));
+                    return if to.is_file() { Found::Here(to) } else { Found::Far(Far { post: post.clone(), ..s.far(address, name) }) };
                 },
             }
         }
@@ -68,30 +95,59 @@ impl Files {
     /// The plugin has made this file anew: if it is a list, what stood on it no longer counts.
     pub fn made(&mut self, name: &str) { for s in &mut self.sources { if s.data.list == name { s.list = None; } } }
     /// Of the sources that are fetched as a whole: how many files there are, and those still missing: the name and where it goes.
-    pub fn whole(&self) -> (usize, Vec<(String, PathBuf)>) {
+    /// Those whose list lies in the plugin's folder, or those whose list the plugin has `made`: without the first it cannot even start.
+    pub fn whole(&self, made: Option<&dyn Fn(&str) -> Option<Vec<u8>>>) -> (usize, Vec<(String, PathBuf)>) {
         let mut all = (0, vec![]);
         for s in self.sources.iter().filter(|s| s.data.whole) {
-            let names = std::fs::read(self.folder.join(&s.data.list)).map(|b| self::list(&b)).unwrap_or_default();
+            let own = std::fs::read(self.folder.join(&s.data.list)).ok();
+            let names = match made { None => own, Some(made) => if own.is_none() { made(&s.data.list) } else { None } }.map(|b| self::list(&b)).unwrap_or_default();
             all.0 += names.len();
-            all.1.extend(names.into_keys().map(|n| { let to = s.dir.join(&n); (n, to) }).filter(|(n, to)| !self.folder.join(n).is_file() && !to.is_file()));
+            all.1.extend(names.into_keys().map(|n| { let to = s.dir.join(local(&n)); (n, to) }).filter(|(n, to)| !self.folder.join(n).is_file() && !to.is_file()));
         }
         all.1.sort();
         all
     }
+    /// Of the sources that change in place: all their files, where each comes from and lies, as far as they were fetched, and when that was.
+    pub fn live(&self) -> Option<(Vec<Far>, std::time::SystemTime)> {
+        let mut all = vec![];
+        for s in self.sources.iter().filter(|s| s.data.live) {
+            let l = self::list(&std::fs::read(self.folder.join(&s.data.list)).ok()?);
+            all.extend(l.iter().map(|(n, (a, post))| Far { post: post.clone(), ..s.far(a, n) }).filter(|f| f.to.is_file()));
+        }
+        let when = all.iter().filter_map(|f| f.to.metadata().ok()?.modified().ok()).min()?;
+        all.sort_by(|a, b| a.to.cmp(&b.to));
+        Some((all, when))
+    }
+    /// Takes away what is on none of the lists any more, such as the pictures of an earlier map.
+    pub fn sweep(&mut self, made: impl Fn(&str) -> Option<Vec<u8>>) {
+        for s in self.sources.iter().filter(|s| s.data.whole) {
+            let Some(l) = std::fs::read(self.folder.join(&s.data.list)).ok().or_else(|| made(&s.data.list)).map(|b| self::list(&b)).filter(|l| !l.is_empty()) else { continue };
+            let known: std::collections::HashSet<PathBuf> = l.keys().map(|n| s.dir.join(local(n))).collect();
+            let mut folders = vec![s.dir.clone()];
+            while let Some(d) = folders.pop() {
+                for f in std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()) {
+                    if f.is_dir() { folders.push(f); } else if !known.contains(&f) { let _ = std::fs::remove_file(f); }
+                }
+            }
+        }
+    }
 }
 
 impl Source {
-    fn far(&self, address: &str, name: &str) -> Far { Far { urls: self.data.from.all().iter().map(|f| format!("{}/{address}", f.trim_end_matches('/'))).collect(), to: self.dir.join(name) } }
+    fn far(&self, address: &str, name: &str) -> Far { Far { urls: self.data.from.all().iter().map(|f| format!("{}/{address}", f.trim_end_matches('/'))).collect(), post: None, to: self.dir.join(local(name)) } }
 }
 
-/// A line for each file: its name, a tab, its address.
-fn list(b: &[u8]) -> HashMap<String, String> {
-    String::from_utf8_lossy(b).lines().filter_map(|l| l.split_once('\t')).map(|(n, a)| (n, a.trim())).filter(|(n, a)| plain(n) && plain(a)).map(|(n, a)| (n.to_string(), a.to_string())).collect()
+/// A line for each file: its name, a tab, its address; and after more tabs `post` and what is sent along.
+fn list(b: &[u8]) -> List {
+    String::from_utf8_lossy(b).lines().filter_map(|l| { let mut p = l.split('\t').map(str::trim); Some((p.next()?, p.next()?, (p.next() == Some("post")).then(|| p.next().unwrap_or_default().to_string()))) })
+        .filter(|(n, a, _)| plain(n) && plain(a)).map(|(n, a, post)| (n.to_string(), (a.to_string(), post))).collect()
 }
+/// Names of files that Windows does not take.
+fn local(name: &str) -> String { name.replace(['?', '*', '"', '<', '>', '|'], "_") }
 
 /// A name below a folder, not a way out of it.
-fn plain(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('/') && !name.contains([':', '\\']) && !name.split('/').any(|p| p == ".." || p == "." || p.is_empty())
+pub fn plain(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('/') && !name.contains([':', '\\', '\0']) && !name.split('/').any(|p| p == ".." || p == "." || p.is_empty())
 }
 
 #[cfg(test)]
@@ -107,7 +163,7 @@ mod tests {
         std::fs::create_dir_all(d.join("own/looks")).unwrap();
         std::fs::write(d.join("own/looks/a.png"), "x").unwrap();
         std::fs::write(d.join("secret"), "x").unwrap();
-        let data = Data { id: "map".into(), name: String::new(), from: From::Any(vec!["https://example.org/x/".into(), "https://example.net".into()]), list: "files.txt".into(), whole: false };
+        let data = Data { id: "map".into(), name: String::new(), from: From::Any(vec!["https://example.org/x/".into(), "https://example.net".into()]), list: "files.txt".into(), whole: false, live: false, when: None };
         let mut f = Files::new(d.join("own"), &[data], d.join("data"));
         assert!(matches!(f.find("looks/a.png", none), Found::Here(_)));
         for bad in ["../secret", "looks/../../secret", "C:/secret", "/secret", "..\\secret", "", "looks//a.png"] { assert!(matches!(f.find(bad, none), Found::No), "{bad}"); }
@@ -137,11 +193,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("own")).unwrap();
         std::fs::create_dir_all(d.join("data/map")).unwrap();
-        std::fs::write(d.join("own/map.txt"), "a\ta\nb\tx/b\nc\tc\n").unwrap();
+        std::fs::write(d.join("own/map.txt"), "a\ta\nb\tx/b?q=1\tpost\t{\"q\":1}\nc\tc\tpost\n").unwrap();
         std::fs::write(d.join("own/a"), "").unwrap();
         std::fs::write(d.join("data/map/c"), "").unwrap();
-        let data = |id: &str, whole| Data { id: id.into(), name: String::new(), from: From::One("https://example.org".into()), list: "map.txt".into(), whole };
-        assert_eq!(Files::new(d.join("own"), &[data("photos", false), data("map", true)], d.join("data")).whole(), (3, vec![("b".to_string(), d.join("data/map/b"))]));
+        let data = |id: &str, whole| Data { id: id.into(), name: String::new(), from: From::One("https://example.org".into()), list: "map.txt".into(), whole, live: whole, when: None };
+        assert_eq!(Files::new(d.join("own"), &[data("photos", false), data("map", true)], d.join("data")).whole(None), (3, vec![("b".to_string(), d.join("data/map/b"))]));
+        let all = [data("photos", false), data("map", true)];
+        let mut f = Files::new(d.join("own"), &all, d.join("data"));
+        let Found::Far(b) = f.find("b", none) else { panic!() };
+        assert!(b.post.as_deref() == Some(r#"{"q":1}"#) && b.urls == ["https://example.org/x/b?q=1"]);
+        assert_eq!(f.live().unwrap().0[0].post.as_deref(), Some(""));
+        assert_eq!(f.live().unwrap().0.iter().map(|f| f.to.clone()).collect::<Vec<_>>(), [d.join("data/map/c")]);
+        // What is no longer on the list goes; what came from another address goes too.
+        std::fs::write(d.join("data/map/old"), "").unwrap();
+        f.sweep(none);
+        assert!(d.join("data/map/c").is_file() && !d.join("data/map/old").exists());
+        Files::new(d.join("own"), &[Data { from: From::One("https://example.net".into()), ..data("map", true) }], d.join("data"));
+        assert!(!d.join("data/map").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

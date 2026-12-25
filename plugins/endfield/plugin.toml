@@ -1,0 +1,48 @@
+id = "endfield"
+name = "明日方舟：终末地"
+version = "0.1.0"
+interface = "0.3.2"
+
+gives = ["position@1", "places@1", "map@1"]
+
+[game]
+id = "endfield"
+skin = "skin.toml"
+window = { class = "UnityWndClass", title = ["明日方舟：终末地", "Endfield", "Arknights: Endfield"] }
+
+[[screen]]
+id = "walking"
+fact = "position@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Its places change without notice; its pictures have a version in their address,
+# and tiles.txt names those that are there.
+[[data]]
+id = "places"
+name = "地图"
+from = ["https://zonai.skland.com/web/v1/game/endfield", "https://zonai.skport.com/web/v1/game/endfield"]
+list = "places.txt"
+whole = true
+live = true
+
+[[data]]
+id = "small"
+name = "地图"
+from = ["https://assets.skland.com/game-map/endfield", "https://assets.skport.com/game-map/endfield"]
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = ["https://assets.skland.com/game-map/endfield", "https://assets.skport.com/game-map/endfield"]
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://bbs.hycdn.cn"
+list = "icons.txt"

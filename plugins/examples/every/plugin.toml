@@ -1,7 +1,7 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3"
+interface = "0.3.2"
 
 needs = ["position@1"]
 gives = ["items@1"]
@@ -21,10 +21,21 @@ default = "a"
 id = "sign"
 looks = [{ at = ["top-left", 0.1, 0.1, 0.2, 0.2], file = "sign.png", score = 0.8 }]
 
+[[screen]]
+id = "listed"
+fact = "items@1"
+
 [[data]]
 id = "d"
 from = "https://example.org/d"
 list = "files.txt"
+
+[[data]]
+id = "e"
+from = "https://example.org/e"
+list = "files.txt"
+live = true
+when = ["word", "c"]
 
 [game]
 id = "city"

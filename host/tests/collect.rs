@@ -21,7 +21,7 @@ id = "city"
 name = "城"
 version = "0.1.0"
 interface = "0.3"
-gives = ["position@1", "places@1", "taken@1"]
+gives = ["position@1", "places@1", "taken@1", "map@1"]
 [[data]]
 id = "photos"
 from = "https://example.org/city"
@@ -295,4 +295,35 @@ fn progress_of_another_program() {
     l.b.host.step(200);
     assert_eq!((l.number(), recent(&l).len()), (json!([3, 30]), 3));
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
+#[test]
+fn the_opened_map_shows_all_that_is_left_there() {
+    let state = Folder::new("state-collect-map");
+    let mut l = life(&state, Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    let map = |chart: &str, x: f64, wide: f64| Some(json!({ "chart": chart, "x": x, "y": 110.0, "wide": wide, "high": wide }));
+    let harbour = |l: &Life| l.marked().iter().filter(|m| (13..=22).contains(*m)).count();
+    // Also before he was ever found.
+    l.b.fact("city", "map@1", map("surface", 320.0, 220.0));
+    l.b.host.step(200);
+    assert_eq!(harbour(&l), 0, "only while the map is open");
+    l.b.open("city:map", true);
+    l.b.host.step(200);
+    assert_eq!((harbour(&l), l.marked().len()), (10, 10));
+    // Another map, and then one so far away that all lie in a few spots.
+    l.b.fact("city", "map@1", map("tower-sewer", 110.0, 220.0));
+    l.b.host.step(200);
+    assert_eq!(l.marked().iter().filter(|m| **m >= 23).count(), 8);
+    assert_eq!(harbour(&l), 0);
+    l.b.fact("city", "map@1", map("surface", 200.0, 4000.0));
+    l.b.host.step(200);
+    assert!((4..15).contains(&l.marked().len()), "{:?}", l.marked());
+    // What is switched off is not shown.
+    l.b.fact("city", "map@1", map("surface", 320.0, 220.0));
+    l.choose("kind", "chest_wood", false);
+    assert_eq!(harbour(&l), PLACES.iter().filter(|p| p.2 == 1 && p.1 != 1).count());
+    // On his way he is led by the route alone.
+    l.b.open("city:map", false);
+    l.b.host.step(200);
+    assert!(l.marked().is_empty());
 }

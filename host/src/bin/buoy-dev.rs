@@ -8,7 +8,7 @@ use buoy::live::{self, Sight, screen::Screen, show, stage};
 use buoy::picture::Picture;
 use buoy::recording::Recording;
 use buoy::words::For;
-use buoy::{contract, make, manifest, picture, words};
+use buoy::{contract, make, manifest, picture, seal, stock, words};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,10 +19,17 @@ buoy-dev new <folder>
     Begins a plugin there. The folder's name becomes its id.
 buoy-dev build <folder>
     Makes plugin.wasm. Needs Rust with the target wasm32-unknown-unknown.
-buoy-dev pack <folder> <plugin>...
+buoy-dev pack <folder> [<plugin>...]
     Builds these plugins and puts them there with the program, ready to be started. What is kept in the folder stays.
-buoy-dev window <recording> <folder>
+buoy-dev window <recording> <folder> [--shop <shop>]
     Opens the program's window on a folder made with `pack`, with a recording in place of the game. Nothing is drawn over it.
+    --shop            the shop as `stock` has made it in a folder, not the one on the network
+buoy-dev key <file>
+    Makes the key that seals the shop's list, and prints the half that belongs into src/shop.key. Whoever has the file can give every
+    player a program: it goes nowhere, and without it no list can be sealed again.
+buoy-dev stock <games.toml> <folder> <shop> <key file>
+    Puts the program and the plugins of a folder made with `pack` into the shop, with a list that has the next number. The shop's
+    commit needs that number as its tag: s1, s2, …
 buoy-dev picture <recording> <second> <file.png> [<corner> <x> <y> <w> <h>] [--grid <corner>]
     The game's picture at that second, or the part of it at an area as in plugin.toml, such as: top-right -0.1 0.02 0.08 0.08
     --grid draws lines with their distances from a corner, for reading off an area.
@@ -31,7 +38,8 @@ buoy-dev picture <recording> <second> <file.png> [<corner> <x> <y> <w> <h>] [--g
 buoy-dev skin <recording> <second> <file.png> [<skin.toml>]
     One of everything that can be drawn, on that picture of the game, in the look of this file.
 buoy-dev run <recording> <plugin folder>... [options]
-    Builds the plugins and plays the recording to them, faster than it was. The same run gives the same.
+    Builds the plugins and plays the recording to them, faster than it was. The same run gives the same. One picture of the
+    game, as PNG, JPEG or WebP, does as a recording that stands still.
     At the end: what is on the screen, how each plugin did, which screens were open when, and what is wrong.
     A folder with plugin.wasm but without Cargo.toml is a finished plugin and used as it is.
     All seconds are those of the recording, wherever a run begins.
@@ -68,8 +76,7 @@ fn pack(to: &Path, plugins: &[&str]) -> Result<(), String> {
         std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
         for f in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
             let (f, name) = (f.path(), f.file_name());
-            // What only its author needs.
-            if ["src", "target", "Cargo.toml", "Cargo.lock", "README.md"].iter().any(|n| name == *n) { continue; }
+            if stock::OWN.iter().any(|n| name == *n) { continue; }
             if f.is_dir() { all(&f, &to.join(name), copy)?; } else { copy(&f, &to.join(name))?; }
         }
         Ok(())
@@ -87,10 +94,33 @@ fn pack(to: &Path, plugins: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn window(recording: PathBuf, home: PathBuf) -> Result<(), String> {
+fn key(file: &Path) -> Result<(), String> {
+    if file.exists() { return Err(format!("{} is already there", file.display())); }
+    let k = seal::new()?;
+    buoy::files::put(file, seal::hex(&k).as_bytes())?;
+    println!("{}", seal::hex(&k[..64]));
+    Ok(())
+}
+
+/// The shop as it is in a folder here, everything else from the network.
+struct Near(Https, PathBuf);
+impl buoy::files::Net for Near {
+    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+        let ours = url.split_once("aircoding-inp/buoy-shop").map(|t| t.1.trim_start_matches(['@', '/'])).and_then(|t| t.split_once('/'));
+        let Some((_, name)) = ours else { return self.0.get(url, so_far) };
+        let b = std::fs::read(self.1.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        // Slow enough to be seen.
+        for i in 1..=10 { std::thread::sleep(Duration::from_millis(40)); so_far(b.len() as u64 * i / 10); }
+        Ok(b)
+    }
+    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.0.post(url, body) }
+}
+
+fn window(recording: PathBuf, home: PathBuf, shop: Option<PathBuf>) -> Result<(), String> {
     let open = move || Played::new(&recording, 0, None, Changes { game: vec![], put: vec![], size: None, still: None });
     open()?;
-    buoy::window::start(home, move |_, _| Box::new(open().expect("it was there a moment ago")), |all| vec![true; all.len()], false)
+    let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let far = Https::new()?; Ok(match &shop { Some(s) => Box::new(Near(far, s.clone())), None => Box::new(far) }) };
+    buoy::window::start(home, None, net, move |_, _| Box::new(open().expect("it was there a moment ago")), |all| vec![true; all.len()], false)
 }
 
 fn main() -> std::process::ExitCode {
@@ -98,8 +128,11 @@ fn main() -> std::process::ExitCode {
     let r = match all.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["new", folder] => new(Path::new(folder)),
         ["build", folder] => make::build(Path::new(folder)).map(|p| println!("{}", p.display())),
-        ["pack", folder, ref plugins @ ..] if !plugins.is_empty() => pack(Path::new(folder), plugins),
-        ["window", recording, home] => window(PathBuf::from(recording), home.into()),
+        ["pack", folder, ref plugins @ ..] => pack(Path::new(folder), plugins),
+        ["window", recording, home] => window(PathBuf::from(recording), home.into(), None),
+        ["window", recording, home, "--shop", shop] => window(PathBuf::from(recording), home.into(), Some(shop.into())),
+        ["key", file] => key(Path::new(file)),
+        ["stock", list, built, shop, key] => stock::fill(Path::new(list), Path::new(built), Path::new(shop), Path::new(key)).map(|n| println!("s{n}")),
         ["picture", recording, second, file, ref area @ .., "--grid", corner] => save(recording, second, file, area, Some(corner)),
         ["picture", recording, second, file, ref area @ ..] => save(recording, second, file, area, None),
         ["skin", recording, second, file, ref own @ ..] if own.len() < 2 => skin(recording, second, file, own.first().copied()),

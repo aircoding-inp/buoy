@@ -268,6 +268,29 @@ fn a_big_map_is_found_at_any_scale_under_its_signs() {
 }
 
 #[test]
+fn one_map_of_many_is_found_when_nothing_is_known() {
+    let towns: Vec<Town> = (0..5).map(|i| Town::new(1500 + 200 * i, 1400, 30 + i as u32)).collect();
+    let sheets: Vec<Sheet> = towns.iter().map(Town::sheet).collect();
+    let on: Vec<&Sheet> = sheets.iter().collect();
+    for (n, x, y, scale) in [(3, 700.0, 800.0, 0.45), (0, 800.3, 650.8, 1.3), (4, 1500.0, 420.0, 0.77)] {
+        let v = towns[n].view(x, y, scale, 0.0, 960, 540);
+        let r = survey(&on, (960, 540, &v), &[], (0.35, 1.8), 2);
+        assert!(r[0].sheet == n as u32 && r[0].score > 0.8 && (r[0].scale / scale - 1.0).abs() < 0.01 && r.get(1).is_none_or(|o| o.score < 0.5), "{r:?}");
+        is_at(&r[0], x, y, 2.0);
+        assert_eq!(r, survey(&on, (960, 540, &v), &[], (0.35, 1.8), 7));
+        // Moved since; then with a last answer on another map.
+        let moved = survey(&on, (960, 540, &v), &[Place { x: x - 150.0, scale: scale * 1.1, ..r[0] }], (0.35, 1.8), 2);
+        assert!(moved.len() == 1 && moved[0].sheet == n as u32, "{moved:?}");
+        is_at(&moved[0], x, y, 2.0);
+        assert_eq!(r, survey(&on, (960, 540, &v), &[Place { sheet: (n as u32 + 1) % 5, ..r[0] }], (0.35, 1.8), 2));
+    }
+    // Two thirds of it lie beyond the edge.
+    assert!(survey(&on, (960, 540, &towns[1].view(-160.0, 700.0, 1.0, 0.0, 960, 540)), &[], (0.8, 1.2), 2).iter().all(|p| p.score < 0.5));
+    for (least, most) in [(0.0, 1.0), (f64::NAN, 1.0), (2.0, 1.0), (1.0, f64::INFINITY), (1e-9, 1e-9), (1e9, 1e9)] { survey(&on[..1], (960, 540, &towns[0].px[..960 * 540]), &[], (least, most), 1); }
+    assert!(survey(&on, (0, 0, &[]), &[], (0.5, 1.0), 1).is_empty() && survey(&[], (960, 540, &towns[0].px[..960 * 540]), &[], (0.5, 1.0), 1).is_empty());
+}
+
+#[test]
 fn a_large_sheet_takes_a_third_of_its_pixels() {
     let s = Sheet::new(6144, 4096, vec![9; 6144 * 4096], None).unwrap();
     assert!(s.bytes() < 8_500_000, "{}", s.bytes());

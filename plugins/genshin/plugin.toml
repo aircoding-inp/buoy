@@ -1,0 +1,53 @@
+id = "genshin"
+name = "原神"
+version = "0.1.0"
+interface = "0.3.2"
+
+gives = ["position@1", "places@1", "map@1"]
+
+[game]
+id = "genshin"
+skin = "skin.toml"
+window = { class = "UnityWndClass", title = ["原神", "Genshin Impact"] }
+
+[[screen]]
+id = "walking"
+fact = "position@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Its places change without notice; its pictures have a version in their address.
+[[data]]
+id = "places"
+name = "地图"
+from = ["https://waf-api-takumi.mihoyo.com/common/map_user/ys_obc", "https://sg-public-api-static.hoyolab.com/common/map_user/ys_obc"]
+list = "places.txt"
+whole = true
+live = true
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://act-webstatic.mihoyo.com/ys-map-op/map"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://act-webstatic.mihoyo.com/ys-map-op/map"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://uploadstatic.mihoyo.com"
+list = "icons.txt"
+
+[[data]]
+id = "icons-new"
+name = "图标"
+from = "https://act-upload.mihoyo.com"
+list = "icons-new.txt"

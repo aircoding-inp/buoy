@@ -19,6 +19,7 @@ impl Plugin for Every {
         timer::after("t", 500);
         timer::after("never", 500);
         timer::cancel("never");
+        log(&format!("laid {}", atlas::Sheets::open(&["laid.json".into()]).is_ok()));
         Every { sheets: atlas::Sheets::open(&["sheet.png".into()]).ok() }
     }
     fn handle(&mut self, _now: u64, events: Vec<Event>) {
@@ -49,6 +50,7 @@ impl Every {
         let near = vec![atlas::Place { sheet: 0, at: Point { x: 220.0, y: 220.0 }, scale: 1.0, turn: 0.0, score: 1.0, runner_up: 0.0 }];
         atlas::locate("l", s, &atlas::Patch { side, gray, mask: vec![255; (side * side) as usize] }, &atlas::Search { turns: vec![0.0], scales: vec![1.0], near: near.clone(), radius: 40.0 });
         atlas::align("a", s, &f, &near);
+        atlas::survey("s", s, &f, &near, 0.8, 1.25);
         capture::unwatch("w");
     }
 }

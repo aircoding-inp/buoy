@@ -18,7 +18,7 @@ The JSON of a fact or page form never changes, not even by a new name in it: tha
 | `game` | | `front`, `covered` (another window is in front), `size` (the picture's size changed), `gone` |
 | `screen` | a screen of the game, `silver:walking` | `open`, `closed` |
 | `changed` | the id given to `capture.watch` | |
-| `found` | the id given to `atlas.locate` / `align` | |
+| `found` | the id given to `atlas.locate` / `align` / `survey` | |
 | `fact` | a fact that plugin.toml lists under `needs` or `uses` | `new` (at every publish, and when the publisher of a kept one is loaded), `gone` |
 | `file` | a name asked for when it was not there yet, with `store.file`, `store.prepare` or `sheets.open`, the layers of a sheet too | `here`, `failed`. Asked for again at once, it is answered after the next try, half a minute later |
 | `key` | a key from plugin.toml, once for each press, only while the plugin is awake | |
@@ -80,7 +80,8 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 
 | of | what |
 |---|---|
-| chart | `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
+| all | `rough`* (0.3.1): how many metres a length is was only guessed, so say "about" |
+| chart | `world`* (0.3.1): what is on charts of another one is nowhere near, whatever its x and y, and no way leads there · `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
 | kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it |
 | area | `shape`*: its edge on the charts that have no `area` · `in`*: the area above it |
 | entrance | from a spot on a chart into the area `to`; on which of its floors is not said. `way`*: where it is hidden · `tip`*: how it opens |
@@ -89,6 +90,11 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 `taken@1`, by the game's plugin, if the game itself shows which places are still to be collected. Ids of `places@1`, all that was seen since the plugin started: `left`, the game shows them; `taken`, it does not though it shows others like them. What is in neither was not seen well enough.
 ```json
 {"left":["S7"],"taken":["C3"]}
+```
+
+`map@1`, by the game's plugin, while the large map is open and it is known what it shows: the chart, the point in its middle, and how many metres of it are seen. The view on which to draw is the plugin's own; this is for a `[[screen]]` with `fact`, and for whoever wants to know where the player looks.
+```json
+{"chart":"surface","x":412.5,"y":-88.0,"wide":2150.0,"high":1200.0}
 ```
 
 `items@1`, by an inventory plugin, kept. `whole` is false until the whole bag was seen: a missing item then means "not seen", not "none".

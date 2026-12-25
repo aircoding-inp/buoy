@@ -6,7 +6,7 @@ use crate::hub::Game;
 use crate::picture::{Picture, Rect};
 use std::path::{Path, PathBuf};
 
-pub struct Recording { folder: PathBuf, all: Vec<Entry>, skip: u64, again: Option<u64>, begin: Option<u64>, next: usize, now: Option<Picture> }
+pub struct Recording { folder: PathBuf, all: Vec<Entry>, skip: u64, again: Option<u64>, begin: Option<u64>, next: usize, now: Option<Picture>, still: bool }
 
 struct Entry { ms: f64, file: String, at: Rect, size: (u32, u32) }
 
@@ -14,7 +14,14 @@ struct Entry { ms: f64, file: String, at: Rect, size: (u32, u32) }
 const GAP_MS: f64 = 700.0;
 
 impl Recording {
+    /// Or one picture of the game, which stands still.
     pub fn open(folder: &Path) -> Result<Recording, String> {
+        if folder.is_file() {
+            let i = std::fs::read(folder).map_err(|e| e.to_string()).and_then(|b| crate::picture::Image::decode(&b)).map_err(|e| format!("{}: {e}", folder.display()))?;
+            let at = Rect { x: 0, y: 0, w: i.w, h: i.h };
+            let px = i.rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            return Ok(Recording { folder: folder.into(), all: vec![Entry { ms: 0.0, file: String::new(), at, size: (i.w, i.h) }], skip: 0, again: None, begin: None, next: 1, now: Some(Picture { at, px }), still: true });
+        }
         let path = folder.join("index.csv");
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let all: Vec<Entry> = text.lines().skip(1).filter(|l| !l.is_empty()).map(|l| {
@@ -23,9 +30,9 @@ impl Recording {
             Ok(Entry { ms: n(0)?, file: f[1].into(), at: Rect { x: n(2)? as i32, y: n(3)? as i32, w: n(4)? as u32, h: n(5)? as u32 }, size: (n(6)? as u32, n(7)? as u32) })
         }).collect::<Result<_, String>>()?;
         if all.is_empty() { return Err(format!("{}: no pictures", path.display())); }
-        Ok(Recording { folder: folder.into(), all, skip: 0, again: None, begin: None, next: 0, now: None })
+        Ok(Recording { folder: folder.into(), all, skip: 0, again: None, begin: None, next: 0, now: None, still: false })
     }
-    pub fn length_ms(&self) -> u64 { (self.all[self.all.len() - 1].ms - self.all[0].ms) as u64 }
+    pub fn length_ms(&self) -> u64 { if self.still { 10_000 } else { (self.all[self.all.len() - 1].ms - self.all[0].ms) as u64 } }
     /// Leaves out the beginning.
     pub fn from(self, ms: u64) -> Recording { Recording { skip: ms, ..self } }
     /// Begins again after so long.
@@ -74,7 +81,7 @@ impl Source for Recording {
     fn game(&mut self, now: u64) -> (Game, (u32, u32)) {
         let (at, last) = self.reach(now);
         let e = &self.all[last];
-        (if at - e.ms > GAP_MS { Game::Covered } else { Game::Front }, e.size)
+        (if at - e.ms > GAP_MS && !self.still { Game::Covered } else { Game::Front }, e.size)
     }
     fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
         let last = self.reach(now).1;

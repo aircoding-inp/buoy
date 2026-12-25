@@ -1,0 +1,186 @@
+//! The large map the player has opened: which map it shows and where, so that all may draw on it. Nobody says that it is open:
+//! once the minimap is gone, or fits nowhere, and the picture rests, it is compared with all maps. What it showed also tells where
+//! to look for the player afterwards: they were on it when they opened it, and are on it when they used it to travel.
+use crate::{Game, Reader};
+use buoy::{Area, Corner, Point, atlas, capture, facts, json, log, overlay, timer};
+
+/// How the opened map looks. Lengths in pixels of a picture 1440 high, from its middle.
+pub struct Open {
+    /// The part of the screen without the game's own panels, and in its middle, as the map opens, the player: x, y, width and height.
+    pub part: [f32; 4],
+    /// Metres in a pixel, at least and at most.
+    pub metres: (f64, f64),
+    /// How bright it is where nothing is drawn, if that is not as on the minimap, and how many metres of that are seen around a map at
+    /// least when he stands at its edge. All of the drawing is then compared as it is.
+    pub ground: Option<(u8, f64)>,
+}
+
+/// What is watched for movement: small, because a few pixels do not change the brightness of large cells.
+const MIDDLE: Area = Area { origin: Corner::Middle, x: -0.2, y: -0.2, w: 0.4, h: 0.4 };
+const EVERY: u32 = 100;
+/// How much of it may differ while the map stands still: signs on it glow.
+const GLOW: f32 = 0.05;
+/// How long it has to stand still before it is worth a search, in milliseconds.
+const REST: u32 = 200;
+/// Score, and how far ahead of any other place. On about 100 pictures of five games the right place mostly had 0.75 and more, and
+/// 0.55 to 0.65 where clouds lay on what the player has not explored; wrong ones had up to 0.68, but the next was as good, and one
+/// bare square room had 0.62 with 0.21 less for the next.
+const SURE: [(f32, f32); 2] = [(0.65, 0.1), (0.55, 0.25)];
+/// Other screens rest too. Each time none of the maps was like it, twice as long passes before the next search.
+const WAIT: u64 = 2000;
+/// For so long what it showed counts for something after it was closed: to travel takes a while.
+const COUNTS: u64 = 60_000;
+/// The sheets are needed again soon, or not at all.
+const KEPT: u32 = 60_000;
+/// Pixels of all sheets together.
+const MOST: u64 = 16 << 20;
+
+/// What the screen showed: so many metres around this point.
+#[derive(Clone, Copy)]
+pub struct Spot { pub chart: usize, pub x: f64, pub y: f64, pub around: f64 }
+
+#[derive(Default)]
+pub struct Big {
+    /// The minimap is gone.
+    watched: bool,
+    sheets: Option<atlas::Sheets>,
+    /// Pixels of the small map for one of these sheets.
+    by: u32,
+    /// The size of the picture searched for.
+    busy: Option<(u32, u32)>,
+    /// And pixels of it around the map.
+    around: u32,
+    /// How often was asked: each search has a name of its own, or an old one's answer would be taken for a new one's.
+    asked: u32,
+    /// Chart, middle, and metres in a pixel of the screen.
+    last: Option<Spot>,
+    zoom: Option<f64>,
+    shown: bool,
+    told: bool,
+    fails: u32,
+    wait: u64,
+    /// When it was opened, and last.
+    opened: Option<Spot>,
+    seen: Option<Spot>,
+    closed: u64,
+}
+
+impl Big {
+    fn name(&self) -> String { format!("open-{}", self.asked % 8) }
+    /// Where he may be now.
+    pub fn hints(&self, now: u64) -> Vec<Spot> { if self.watched || now > self.closed + COUNTS { vec![] } else { self.opened.into_iter().chain(self.seen).collect() } }
+    /// He was found, so all that is known better.
+    pub fn over(&mut self) { if !self.watched { (self.opened, self.seen) = (None, None); } }
+}
+
+impl<G: Game> Reader<G> {
+    const OPEN: Area = { let p = G::LOOK.open.part; Area { origin: Corner::Middle, x: p[0] / 1440.0, y: p[1] / 1440.0, w: p[2] / 1440.0, h: p[3] / 1440.0 } };
+
+    /// How the sheets are made: a map each, coarser than the small map if there is much of it.
+    pub(crate) fn plan_open(&mut self) {
+        let all: u64 = self.charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).sum();
+        let largest = self.charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).max().unwrap_or(0);
+        self.big.by = (0..5).map(|i| 1 << i).find(|by: &u32| { let by = (*by as u64).pow(2); all / by <= MOST && largest / by <= MOST }).unwrap_or(32);
+        self.big.around = G::LOOK.open.ground.zip(self.charts.first()).map_or(0, |(g, c)| (g.1 / c.small.per) as u32 / self.big.by * self.big.by);
+        for (i, c) in self.charts.iter().enumerate() { crate::keep(&format!("open-{i}.json"), c.small.coarse(self.big.by, self.big.around, G::LOOK.open.ground.map(|g| g.0)).as_bytes()); }
+    }
+
+    /// The minimap is gone, or back.
+    pub(crate) fn watch_open(&mut self, now: u64, on: bool) {
+        if on == std::mem::replace(&mut self.big.watched, on) { return }
+        if on {
+            timer::cancel("open-files");
+            (self.big.last, self.big.opened, self.big.seen, self.big.fails, self.big.wait) = (None, None, None, 0, 0);
+            for (id, still) in [("open", 0), ("open-rests", REST)] {
+                if let Err(e) = capture::watch(id, MIDDLE, EVERY, GLOW, still) { log(&format!("watch: {e}")); }
+            }
+        } else {
+            for id in ["open", "open-rests"] { capture::unwatch(id); }
+            timer::cancel("open-again");
+            timer::after("open-files", KEPT);
+            self.open_moved();
+            if std::mem::take(&mut self.big.told) && let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
+            self.big.closed = now;
+        }
+    }
+    pub(crate) fn drop_open(&mut self) { self.big.sheets = None; }
+    /// What is drawn on it would stand in the wrong place.
+    pub(crate) fn open_moved(&mut self) {
+        self.big.busy = None;
+        if std::mem::take(&mut self.big.shown) { overlay::end_view("map"); }
+    }
+
+    /// Where it was last, or where he was last if it has just been opened; else everywhere.
+    pub(crate) fn open_rests(&mut self, now: u64) {
+        if !self.big.watched || self.covered || self.charts.is_empty() { return }
+        let before = self.big.last.or(self.last.filter(|_| self.big.opened.is_none()).map(|l| Spot { chart: l.chart, x: l.x, y: l.y, around: 0.0 }));
+        self.open_seek(now, before.zip(self.big.zoom));
+    }
+    fn open_seek(&mut self, now: u64, near: Option<(Spot, f64)>) {
+        if now < self.big.wait { return timer::after("open-again", (self.big.wait - now) as u32) }
+        if self.big.sheets.is_none() {
+            let files: Vec<String> = (0..self.charts.len()).map(|i| format!("open-{i}.json")).collect();
+            self.big.sheets = atlas::Sheets::open(&files).ok();
+        }
+        let (Some(on), Some(frame)) = (&self.big.sheets, capture::look(Self::OPEN)) else { return };
+        let size = frame.size();
+        self.big.asked += 1;
+        let id = self.big.name();
+        // Metres in one of its pixels are so many of the sheet's.
+        let per = |metres: f64| metres * (Self::OPEN.w * 1440.0 / size.0 as f32) as f64 / (self.charts[0].small.per * self.big.by as f64);
+        let near: Vec<atlas::Place> = near.iter().map(|(s, zoom)| {
+            let (by, more, at) = (self.big.by as f64, self.big.around as f64, self.charts[s.chart].small.pixel(s.x, s.y));
+            atlas::Place { sheet: s.chart as u32, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0].0 / 0.8, runner_up: 0.0 }
+        }).collect();
+        let (least, most) = G::LOOK.open.metres;
+        atlas::survey(&id, on, &frame, &near, per(least), per(most));
+        self.big.busy = Some(size);
+    }
+    pub(crate) fn open_found(&mut self, now: u64, id: &str) {
+        if id != self.big.name() { return }
+        let Some(size) = self.big.busy.take() else { return };
+        let all = Self::answer(id);
+        let (by, more) = (self.big.by as f64, self.big.around as f64);
+        let spot = |p: &atlas::Place| {
+            let g = &self.charts[p.sheet as usize].small;
+            let (x, y) = g.metres(Point { x: p.at.x * by - more, y: p.at.y * by - more });
+            let metres = p.scale * g.per * by * (size.0 as f32 / (Self::OPEN.w * 1440.0)) as f64;
+            (Spot { chart: p.sheet as usize, x, y, around: metres * (Self::OPEN.w.hypot(Self::OPEN.h) * 720.0) as f64 }, metres)
+        };
+        let best = all.first().and_then(|b| {
+            let (s, metres) = spot(b);
+            // Another floor in the same spot is no other place, and the floor that is shown is most like itself.
+            let same = |o: &atlas::Place| { let (o, _) = spot(o); self.floors(o.chart, s.chart) && buoy::far(o.x - s.x, o.y - s.y) < s.around / 4.0 };
+            let next = all.iter().skip(1).filter(|o| !same(o)).map(|o| o.score).fold(b.runner_up, f32::max);
+            let (least, most) = G::LOOK.open.metres;
+            (SURE.iter().any(|(enough, lead)| b.score >= *enough && b.score >= next + lead) && (least * 0.9..most * 1.1).contains(&metres)).then_some((s, metres))
+        });
+        let Some((s, metres)) = best else {
+            if self.big.fails == 0 && let Some(b) = all.first() { let (s, metres) = spot(b); log(&format!("no map: at best {:.2} on {} at {:.0} {:.0}, {metres:.3} metres a pixel, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, all.get(1).map_or(0.0, |o| o.score).max(b.runner_up))); }
+            self.big.fails += 1;
+            self.big.wait = now + (WAIT << self.big.fails.min(5));
+            // The minimap is there and no map any more: it was closed.
+            if self.fails > 0 && self.big.told { self.watch_open(now, false); self.wait = 0; self.go(now); }
+            return;
+        };
+        (self.big.last, self.big.zoom, self.big.seen, self.big.fails, self.big.wait) = (Some(s), Some(metres), Some(s), 0, 0);
+        self.big.opened.get_or_insert(s);
+        let c = &self.charts[s.chart];
+        overlay::view("map", &c.id, Self::OPEN, false, Point { x: s.x, y: s.y }, metres * 1440.0, 0.0);
+        (self.big.shown, self.big.told) = (true, true);
+        let round = |v: f64| (v * 10.0).round() / 10.0;
+        let fact = json::json!({ "chart": c.id, "x": round(s.x), "y": round(s.y), "wide": round(metres * Self::OPEN.w as f64 * 1440.0), "high": round(metres * Self::OPEN.h as f64 * 1440.0) });
+        if let Err(e) = facts::publish("map@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
+    }
+
+    /// What the opened map showed, on the parts of the small map.
+    pub(crate) fn hinted(&self, now: u64) -> Vec<(usize, Spot)> {
+        self.big.hints(now).into_iter().flat_map(|h| self.parts.iter().enumerate().filter(move |(_, p)| {
+            if p.chart != h.chart && !self.floors(p.chart, h.chart) { return false }
+            let g = &self.charts[p.chart].small;
+            let (at, r) = (g.pixel(h.x, h.y), h.around / g.per);
+            let past = |v: f64, from: u32, size: u32| (from as f64 - v).max(v - (from + size) as f64).max(0.0);
+            past(at.x, p.from.0, p.size.0).hypot(past(at.y, p.from.1, p.size.1)) < r
+        }).map(move |(i, _)| (i, h))).take(16).collect()
+    }
+}

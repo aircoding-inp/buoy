@@ -33,14 +33,24 @@ default = true                       # or a number or a text; the plugin gets it
 #                                    # compared are 24 x 24 grey cells, brightness and contrast aside. Take small pieces of the game's
 #                                    # interface that are on every page of that screen, nowhere else, and let nothing shine through
 #
-# [[data]]                           # fetched by the host once the player agrees; stays on this PC, so data of another version need another id
+# [[data]]                           # fetched by the host once the player agrees; stays on this PC until `from` is another, as with a new version
 # id = "map"
 # name = "地图"                      # what the player is asked about
 # from = ["https://…", "https://…"]  # one address or several that have the same: if one fails, the next is tried
-# list = "files.txt"                 # a line for each file: its name, a tab, its address below `from`. The plugin can have these and no others.
+# list = "files.txt"                 # a line for each file: its name, a tab, its address below `from`, and after another tab `post` if the server
+#                                    # wants that, and after one more the JSON that is sent along (0.3.1). The plugin can have these and no others.
 #                                    # The list lies in the plugin's folder, or the plugin makes it with `store.set`, or it is itself fetched from `from`
 # whole = true                       # nothing works without it: the player is asked at once, and the plugin starts when all of it is there, as do
-#                                    # those that need its facts. The list has to lie in the plugin's folder
+#                                    # those that need its facts. If the plugin makes the list, it starts without them, and all on it are fetched at once
+# live = true                        # 0.3.1: its author changes it in place. Asked for again once a day and when the player wants it; if it differs,
+#                                    # the plugin begins anew with it. The list has to lie in the plugin's folder
+# when = ["hint", "long"]            # 0.3.1: only while that setting has that value, so the player can choose between sources; with another choice
+#                                    # the plugin begins anew
+#
+# [[screen]]
+# game = "silver"
+# id = "found"
+# fact = "position@1"                # 0.3.1, instead of `looks`: open while this fact, one of `gives`, is there
 #
 # Only a game's plugin has this one.
 #

@@ -20,6 +20,7 @@ fn life(folder: &Folder) -> Result<String, String> {
     let picture = |x0: u32, y0: u32, w: u32, h: u32| png(w, h, &(0..w * h).map(|i| gray(x0 + i % w, y0 + i / w)).collect::<Vec<_>>());
     folder.put("sign.png", &picture(108, 108, 216, 216));
     folder.put("sheet.png", &picture(0, 0, 400, 400));
+    folder.put("laid.json", br#"{"size":[800,400],"gaps":true,"ground":90,"levels":[20,230],"layers":[{"file":"sheet.png","x":-200}]}"#);
     let state = Folder::new("state-growth");
     let mut b = Bench::new(&state, Screen::new((1920, 1080), Box::new(move |x, y| [gray(x, y); 3])), For::Developer, Some(BEGIN));
     b.host.hub().options.agreed.insert("every".into());

@@ -1,0 +1,13 @@
+[package]
+name = "genshin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+minimap = { path = "../minimap" }
+# Read right into what is needed: as a whole the lists of places would fill the memory a plugin may have.
+serde = { workspace = true }

@@ -1,10 +1,10 @@
 id = "collect"
 name = "收集"
-version = "0.1.0"
+version = "0.2.0"
 interface = "0.3"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1"]
+uses = ["taken@1", "map@1"]
 gives = []
 awake-on = ["*:walking", "*:map"]
 

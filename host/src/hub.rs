@@ -64,6 +64,8 @@ pub struct Slot {
     pub stage: Stage,
     /// Some of what it cannot do without is still to be fetched.
     pub lacks: bool,
+    /// Of what is on the lists it has made and is fetched as a whole: how many files, and which are missing.
+    made: (usize, BTreeSet<PathBuf>),
     /// None: a plugin without a program, played by a test.
     orders: Option<Sender<Order>>,
     /// Since when it has been working on an order.
@@ -116,7 +118,8 @@ enum Timer { At(u64), Left(u64) }
 pub struct Fact { pub payload: String, pub at: u64, pub by: String, pub keep: bool, serial: u64 }
 
 /// One description of a screen; several can be of the same one.
-struct ScreenDef { serial: u64, name: String, by: String, looks: Vec<Look>, seen: Seen }
+/// Without looks it follows a fact.
+struct ScreenDef { serial: u64, name: String, by: String, looks: Vec<Look>, fact: Option<String>, seen: Seen }
 /// How well a screen's description fits, for its author: between `low` and `high` there must be room.
 #[derive(Clone, Copy, Debug)]
 pub struct Seen {
@@ -294,24 +297,6 @@ impl Hub {
     pub fn load(&mut self, manifest: Manifest, folder: PathBuf, life: u64, orders: Option<Sender<Order>>) -> Result<Me, String> {
         let id = manifest.id.clone();
         let state = self.options.state.join(&id);
-        let mut files = Files::new(folder, &manifest.data, state.join("data"));
-        let mut screens = vec![];
-        for (name, s) in manifest.screens().filter(|(n, _)| self.options.game.as_deref().is_none_or(|g| n.split(':').next() == Some(g))) {
-            let looks = s.looks.iter().map(|l| {
-                let Found::Here(p) = files.find(&l.file, |_| None) else { return Err(format!("screen {name}: no file \"{}\" in the plugin's folder", l.file)) };
-                let shot = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Image::decode(&b)).map_err(|e| format!("{}: {e}", l.file))?.shot();
-                Ok(Look { area: l.area()?, cells: shot.read(shot.whole(), (CELLS, CELLS), crate::contract::Format::Gray8), score: l.score, file: l.file.clone(), low: 1.0 })
-            }).collect::<Result<Vec<_>, String>>()?;
-            self.serial += 1;
-            screens.push(ScreenDef { serial: self.serial, name, by: id.clone(), looks, seen: Seen { times: 0, low: 1.0, high: 0.0, open: false } });
-        }
-        let skin = manifest.game.as_ref().and_then(|g| g.skin.as_ref()).map(|name| {
-            let Found::Here(p) = files.find(name, |_| None) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
-            std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Skin::read(&t)).map(Arc::new).map_err(|e| format!("{name}: {e}"))
-        }).transpose()?;
-        self.take_out(&id);
-        let (store, told) = Store::open(state.join("store.bin"))?;
-        if let Some(t) = told { self.report(&id, &t); }
         let mut settings: BTreeMap<String, String> = manifest.setting.iter().filter_map(|s| Some((s.id.clone(), s.text()?))).collect();
         if let Ok(b) = std::fs::read(state.join("settings.json")) {
             match serde_json::from_slice::<BTreeMap<String, String>>(&b) {
@@ -320,6 +305,24 @@ impl Hub {
                 Err(e) => self.report(&id, &format!("settings.json: {e}; the settings are as they were at first")),
             }
         }
+        let mut files = Files::new(folder, &manifest.sources(&settings), state.join("data"));
+        let mut screens = vec![];
+        for (name, s) in manifest.screens().filter(|(n, _)| self.options.game.as_deref().is_none_or(|g| n.split(':').next() == Some(g))) {
+            let looks = s.looks.iter().map(|l| {
+                let Found::Here(p) = files.find(&l.file, |_| None) else { return Err(format!("screen {name}: no file \"{}\" in the plugin's folder", l.file)) };
+                let shot = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Image::decode(&b)).map_err(|e| format!("{}: {e}", l.file))?.shot();
+                Ok(Look { area: l.area()?, cells: shot.read(shot.whole(), (CELLS, CELLS), crate::contract::Format::Gray8), score: l.score, file: l.file.clone(), low: 1.0 })
+            }).collect::<Result<Vec<_>, String>>()?;
+            self.serial += 1;
+            screens.push(ScreenDef { serial: self.serial, name, by: id.clone(), looks, fact: s.fact.clone(), seen: Seen { times: 0, low: 1.0, high: 0.0, open: false } });
+        }
+        let skin = manifest.game.as_ref().and_then(|g| g.skin.as_ref()).map(|name| {
+            let Found::Here(p) = files.find(name, |_| None) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
+            std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Skin::read(&t)).map(Arc::new).map_err(|e| format!("{name}: {e}"))
+        }).transpose()?;
+        self.take_out(&id);
+        let (store, told) = Store::open(state.join("store.bin"))?;
+        if let Some(t) = told { self.report(&id, &t); }
         let mut keys = self.own_keys(&id);
         // One of an earlier version may be gone.
         keys.retain(|k, _| manifest.key.iter().any(|m| m.id == *k));
@@ -330,7 +333,7 @@ impl Hub {
         for f in self.facts.values_mut().filter(|f| f.by == id) { f.serial = self.serial; }
         let puppet = orders.is_none();
         self.slots.insert(id, Slot {
-            me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole().1.is_empty(), orders, busy: None, awake: false,
+            me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole(None).1.is_empty(), made: Default::default(), orders, busy: None, awake: false,
             queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
             panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), lately: (self.now, 0.0),
         });
@@ -368,6 +371,7 @@ impl Hub {
     }
     fn lose(&mut self, names: Vec<String>) {
         for n in names { if self.facts.remove(&n).is_some() { self.serial += 1; self.lost.insert(n, self.serial); } }
+        self.follow_facts();
     }
     /// The one plugin that may publish this fact.
     fn giver(&self, fact: &str) -> Option<&str> {
@@ -631,8 +635,14 @@ impl Hub {
             None => self.lose(vec![name.into()]),
         }
         self.begin();
+        self.follow_facts();
         self.spread();
         Ok(())
+    }
+    /// Screens that are open while a fact is there.
+    fn follow_facts(&mut self) {
+        let all: Vec<(String, bool)> = self.screens.iter().filter_map(|d| Some((d.name.clone(), self.facts.contains_key(d.fact.as_ref()?)))).filter(|s| !self.fixed.contains(&s.0)).collect();
+        for (name, open) in all { self.change(&name, open); }
     }
 
     // ---- time
@@ -652,7 +662,7 @@ impl Hub {
         let timers = self.slots.values().flat_map(|s| s.timers.values()).filter_map(|t| match t { Timer::At(at) => Some(*at), Timer::Left(_) => None });
         let every = self.options.every_ms as u64;
         let looks = self.slots.values().filter(|s| s.awake).flat_map(|s| s.watches.values()).map(|w| w.next);
-        let looks = looks.chain((!self.screens.is_empty()).then_some(self.screens_next)).min().filter(|_| self.game == Game::Front);
+        let looks = looks.chain(self.looks_for_screens().then_some(self.screens_next)).min().filter(|_| self.game == Game::Front);
         let free = self.looked_on.map_or(0, |t| t + 1);
         timers.chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).min()
     }
@@ -684,13 +694,14 @@ impl Hub {
                 if w.next <= tick { all.push(Want { at: picture::place(&w.area, self.size), of: Of::Watch { me: s.me.clone(), id: id.clone(), serial: w.serial } }); }
             }
         }
-        if self.screens_next <= tick && !self.screens.is_empty() {
+        if self.screens_next <= tick && self.looks_for_screens() {
             self.screens_next = tick + ticks(SCREENS_MS, self.options.every_ms);
             for d in &self.screens { for (i, l) in d.looks.iter().enumerate() { all.push(Want { at: picture::place(&l.area, self.size), of: Of::Screen { of: d.serial, look: i } }); } }
         }
         if !all.is_empty() { self.looked_on = Some(tick); }
         all
     }
+    fn looks_for_screens(&self) -> bool { self.screens.iter().any(|d| !d.looks.is_empty()) }
     /// Judges the pictures taken for `wants`. None: that part is not in the picture.
     pub fn looked(&mut self, all: Vec<(Want, Option<Taken>)>) {
         let (now, every) = (self.now, self.options.every_ms);
@@ -794,13 +805,15 @@ impl Hub {
     fn silent(&self, plugin: &str) -> bool { self.slots.get(plugin).is_some_and(|s| s.manifest.needs.iter().any(|n| !self.facts.contains_key(n) && self.giver(n).is_some())) }
     /// What a plugin cannot do without: how many files there are, how many of them are missing, and why the last try failed.
     pub fn whole(&self, plugin: &str) -> (usize, usize, Option<String>) {
-        let Some((all, missing)) = self.slots.get(plugin).filter(|s| s.lacks).map(|s| s.files.whole()) else { return (0, 0, None) };
+        let Some(s) = self.slots.get(plugin) else { return (0, 0, None) };
+        if !s.lacks { return (s.made.0, s.made.1.len(), s.made.1.iter().find_map(|to| self.failed.get(to)).map(|f| f.1.clone())); }
+        let (all, missing) = s.files.whole(None);
         (all, missing.len(), missing.iter().find_map(|(_, to)| self.failed.get(to)).map(|f| f.1.clone()))
     }
     /// For those who wait for this file, or for all.
     fn ask_again(&mut self, came: Option<&PathBuf>) {
         if came.is_none() {
-            let whole: Vec<(String, String)> = self.slots.iter().filter(|(id, s)| s.lacks && self.options.agreed.contains(*id)).flat_map(|(id, s)| s.files.whole().1.into_iter().map(move |(n, _)| (id.clone(), n))).collect();
+            let whole: Vec<(String, String)> = self.slots.iter().filter(|(id, s)| s.lacks && self.options.agreed.contains(*id)).flat_map(|(id, s)| s.files.whole(None).1.into_iter().map(move |(n, _)| (id.clone(), n))).collect();
             for (id, name) in whole { let _ = self.file(&id, &name); }
         }
         let (again, others) = std::mem::take(&mut self.awaited).into_iter().partition(|(_, first)| came.is_none_or(|c| c == first));
@@ -855,7 +868,7 @@ impl Hub {
     pub fn fetched(&mut self, far: &Far, result: Result<(), String>) {
         self.fetching.remove(&far.to);
         match result { Ok(()) => { self.failed.remove(&far.to); } Err(e) => { self.report("", &e); self.failed.insert(far.to.clone(), (self.now, e)); let at = self.now + RETRY_MS; self.again = Some(self.again.map_or(at, |a| a.min(at))); } }
-        for s in self.slots.values_mut().filter(|s| s.lacks) { s.lacks = !s.files.whole().1.is_empty(); }
+        for s in self.slots.values_mut(){ s.made.1.remove(&far.to); if s.lacks { s.lacks = !s.files.whole(None).1.is_empty(); } }
         self.begin();
         self.ask_again(Some(&far.to));
         self.find_pictures(false);
@@ -889,7 +902,17 @@ impl Hub {
     }
     /// A plugin has made this file, made it anew or taken it away.
     pub fn made(&mut self, by: &str, name: &str) {
-        if let Some(s) = self.slots.get_mut(by) { s.files.made(name); }
+        if let Some(s) = self.slots.get_mut(by) {
+            s.files.made(name);
+            let store = &s.store;
+            let (all, missing) = s.files.whole(Some(&|n| (n == name).then(|| store.get(n).cloned()).flatten()));
+            if all > 0 {
+                s.files.sweep(|n| (n == name).then(|| store.get(n).cloned()).flatten());
+                s.made = (all, missing.iter().map(|m| m.1.clone()).collect());
+                // All that is on it, as nothing works without it.
+                if self.options.agreed.contains(by) { for (n, _) in missing { let _ = self.file(by, &n); } }
+            }
+        }
         let shown: Vec<_> = self.slots.values().filter(|s| s.images().any(|i| i == name)).map(|s| (s.me.id.to_string(), name.to_string())).collect();
         for key in shown { let _ = self.find_picture(&key); }
     }
@@ -996,6 +1019,7 @@ impl Hub {
 
 /// Why a file is not there. Each says it in words for the author.
 #[derive(Debug)]
+#[derive(Clone)]
 pub enum Miss {
     Nowhere(String),
     /// Being fetched, or as soon as the player agrees; and which file that is: the one asked for, or the list it stands on.

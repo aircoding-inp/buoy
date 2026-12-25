@@ -1,0 +1,9 @@
+places-8.json	position/8/position.json
+places-900.json	position/900/position.json
+places-902.json	position/902/position.json
+places-903.json	position/903/position.json
+places-905.json	position/905/position.json
+places-906.json	position/906/position.json
+places-909.json	position/909/position.json
+places-910.json	position/910/position.json
+places-912.json	position/912/position.json

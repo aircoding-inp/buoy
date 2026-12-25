@@ -29,6 +29,8 @@ const MEANT_MS: u64 = 10_000;
 const LEARNED: usize = 2;
 /// How often a new order, and one that only follows the player, is disturbed to find a better one.
 const KICKS: [usize; 2] = [150, 15];
+/// So many of the nearest are put in order; of thousands the last would never matter.
+const MOST: usize = 120;
 
 /// What the player has collected, put off and switched off, for each place.
 #[derive(Default)]
@@ -59,6 +61,8 @@ pub struct View {
     pub gate: Option<usize>,
     /// Floors further down, within the same place.
     pub floors: i32,
+    /// In another world: neither way nor distance says anything.
+    pub apart: bool,
     pub metres: f64,
     /// Clockwise from where the player looks.
     pub turn: f64,
@@ -74,6 +78,8 @@ pub struct Route {
     d: Rc<Data>,
     pub area: Option<usize>,
     pub order: Vec<usize>,
+    /// Those further off, which are not in the order yet.
+    later: usize,
     history: Vec<Step>,
     pub here: Option<Spot>,
     here_ms: u64,
@@ -95,7 +101,7 @@ pub struct Route {
 
 impl Route {
     pub fn new(d: Rc<Data>) -> Route {
-        Route { d, area: None, order: vec![], history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
     pub fn target(&self) -> Option<usize> { self.order.first().copied() }
@@ -133,12 +139,22 @@ impl Route {
 
         self.arrive(&here, now);
         let moved = self.planned.is_none_or(|(at, from)| now.saturating_sub(at) >= PLAN_MS && d.away(&here, &from) >= MOVED);
-        if pool.len() != self.order.len() || moved && !self.arrived {
-            self.plan(&here, &pool, KICKS[!new as usize]);
+        if pool.len() != self.order.len() + self.later || moved && !self.arrived {
+            let near = self.nearest(&here, &pool);
+            self.later = pool.len() - near.len();
+            self.plan(&here, &near, KICKS[!new as usize]);
             self.planned = Some((now, here));
             self.arrive(&here, now);
         }
         if let Some(t) = self.target() { self.closest = self.closest.min(d.walk_to(&here, t)); }
+    }
+
+    fn nearest(&self, here: &Spot, pool: &[usize]) -> Vec<usize> {
+        if pool.len() <= MOST { return pool.to_vec(); }
+        let mut all: Vec<(f64, usize)> = pool.iter().map(|&i| (if self.target() == Some(i) { 0.0 } else { self.d.walk_to(here, i) }, i)).collect();
+        all.select_nth_unstable_by(MOST, |a, b| a.0.total_cmp(&b.0));
+        all.truncate(MOST);
+        all.into_iter().map(|a| a.1).collect()
     }
 
     /// He has just walked out of the place below ground that the target is in.
@@ -152,12 +168,13 @@ impl Route {
     fn choose_area(&self, here: &Spot, open: &[bool]) -> Option<usize> {
         let d = &self.d;
         let has = |a: &usize| (0..open.len()).any(|i| open[i] && d.places[i].area == *a);
-        let around = d.area_at(here).filter(has);
+        let nearest = || (0..open.len()).filter(|&i| open[i]).map(|i| (d.walk_to(here, i), d.places[i].area)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1);
+        let around = d.area_at(here).filter(has).or_else(|| if d.has_shapes() { None } else { nearest() });
         if let Some(now) = self.area.filter(has) {
-            let off = self.target().is_some_and(|t| around.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF);
+            let off = self.target().is_some_and(|t| d.apart(here, self.at(t)) && around.or_else(nearest).is_some_and(|a| a != now)) || self.target().is_some_and(|t| around.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF);
             if !off { return Some(now); }
         }
-        around.or_else(|| (0..open.len()).filter(|&i| open[i]).map(|i| (d.walk_to(here, i), d.places[i].area)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1))
+        around.or_else(nearest)
     }
 
     fn short(&self, from: &Spot, stops: &[usize], kicks: usize) -> Vec<usize> {
@@ -312,7 +329,7 @@ impl Route {
             target, arrived: self.arrived, gate, floors: d.floors(&here, &p.at).unwrap_or(0), metres: here.flat(goal),
             turn: ((goal.x - here.x).atan2(here.y - goal.y).to_degrees() - self.turn).rem_euclid(360.0),
             climb: self.from.and_then(|f| Some((p.at.z? - self.at(f).z?).round() as i32)).filter(|c| c.abs() as f64 >= LEVEL),
-            left: self.order.len(),
+            left: self.order.len() + self.later, apart: d.apart(&here, &p.at),
             tips: tips.into_iter().filter(|t| !t.is_empty()).cloned().collect(),
             photo: (self.photo_open(now, mode) && !photo.is_empty()).then(|| photo.clone()),
             notice: self.notice.as_ref().filter(|n| now < n.0).map(|n| n.1.clone()),
@@ -363,13 +380,13 @@ mod tests {
             for (k, v) in p.as_object().unwrap() { o[k] = v.clone(); }
             o
         }).collect();
-        let d = Data::read(&json!({
+        let d = Data::read(json!({
             "charts": [{ "id": "street" }, { "id": "b1", "floor": "B1", "area": "S" }, { "id": "b2", "floor": "B2", "area": "S" }],
             "kinds": [{ "id": "chest", "name": "箱" }], "skills": { "lock": "撬" },
             "areas": [{ "id": "A", "shape": square(0.0) }, { "id": "B", "shape": square(400.0) }, { "id": "S", "in": "A" }],
             "entrances": [{ "id": "E1", "chart": "street", "x": 40, "y": 40, "to": "S", "photo": "E1.jpg", "way": "院子里", "tip": "移开井盖" }, { "id": "E2", "chart": "street", "x": 360, "y": 360, "to": "S" }],
             "places": all,
-        })).unwrap();
+        }).to_string().as_bytes()).unwrap();
         let n = places.len();
         let d = Rc::new(d);
         Player { r: Route::new(d.clone()), m: Marked { got: vec![false; n], later: vec![false; n], off: vec![false; n] }, d, now: 0 }
@@ -382,7 +399,7 @@ mod tests {
     impl Player {
         fn go(&mut self, chart: &str, x: f64, y: f64) -> &mut Self {
             self.now += 2000;
-            let here = Spot { x, y, z: None, chart: self.d.chart(chart).unwrap(), or: 0 };
+            let here = Spot { x, y, z: None, chart: self.d.chart(chart).unwrap(), or: Default::default() };
             self.r.tick(self.now, Some((here, 0.0)), &self.m);
             self
         }
@@ -565,6 +582,40 @@ mod tests {
         assert_eq!(p.view().tips, ["上楼"], "learned");
         p.r.turn_photo(p.now, Photo::Key);
         assert_eq!(p.view().tips, ["上楼", "撬"], "who asks is told again");
+    }
+
+    #[test]
+    fn what_lies_in_another_world_comes_after_all_of_this_one() {
+        let mut d = json!({ "rough": true, "charts": [{ "id": "a", "world": "A", "area": "A" }, { "id": "b", "world": "B", "area": "B" }], "kinds": [{ "id": "k", "name": "k" }], "areas": [{ "id": "A" }, { "id": "B" }],
+            "places": [{ "id": "near", "kind": "k", "area": "B", "chart": "b", "x": 1, "y": 0 }, { "id": "far", "kind": "k", "area": "A", "chart": "a", "x": 900, "y": 0 }] });
+        let new = |d: &Value| { let d = Rc::new(Data::read(d.to_string().as_bytes()).unwrap()); let n = d.places.len(); Player { r: Route::new(d.clone()), d, m: Marked { got: vec![false; n], later: vec![false; n], off: vec![false; n] }, now: 0 } };
+        let mut p = new(&d);
+        p.go("a", 0.0, 0.0);
+        assert_eq!((p.target(), p.view().apart, p.d.rough), ("far", false, true));
+        p.go("a", 900.0, 0.0).collect();
+        assert_eq!((p.target(), p.view().apart), ("near", true));
+        // Whoever goes elsewhere is led there at once.
+        d["places"][1]["area"] = "B".into();
+        d["places"][1]["chart"] = "b".into();
+        d["places"].as_array_mut().unwrap().push(json!({ "id": "here", "kind": "k", "area": "A", "chart": "a", "x": 5, "y": 0 }));
+        let mut p = new(&d);
+        p.go("a", 0.0, 0.0);
+        assert_eq!(p.target(), "here");
+        p.go("b", 0.0, 0.0);
+        assert_eq!((p.target(), p.view().left), ("near", 2));
+    }
+
+    /// More places than anyone puts in order: the nearest come first, all are counted.
+    #[test]
+    fn thousands_of_places() {
+        let places: Vec<Value> = (0..4000).map(|i| at(&format!("p{i}"), 2.0 + (i % 80) as f64 * 4.9, 2.0 + (i / 80) as f64 * 7.9)).collect();
+        let mut p = town(&places);
+        let t = std::time::Instant::now();
+        p.at(200.0, 200.0);
+        assert_eq!((p.view().left, p.r.order.len()), (4000, MOST));
+        assert!(p.view().metres < 15.0);
+        assert!(!p.collect().is_empty());
+        assert!(p.view().left < 4000 && t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 
     #[test]

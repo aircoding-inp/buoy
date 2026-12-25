@@ -7,8 +7,9 @@ use crate::host::Source;
 use crate::live::{self, Sight};
 use crate::manifest;
 use crate::mark::mark;
-use crate::net::Https;
+use crate::files::Net;
 use crate::picture::Image;
+use crate::shop;
 use crate::program::{Line, Msg, Program, Shelf, World};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -33,6 +34,8 @@ const SHOW: u32 = WM_APP + 1;
 const NEWS: u32 = WM_APP + 2;
 const ICON: u32 = WM_APP + 3;
 const ASK: u32 = WM_APP + 4;
+/// The program has begun anew, and this one is to go.
+const LEAVE: u32 = WM_APP + 5;
 /// In units of 1/96 inch.
 const SIZE: (i32, i32) = (1180, 760);
 const LEAST: (i32, i32) = (980, 640);
@@ -97,9 +100,16 @@ fn other(data: &Path) -> bool {
     }
 }
 
+/// Where the program is started from anew, it waits until the one before has gone.
+pub fn wait_for_the_old(home: &Path) {
+    let Ok(data) = std::path::absolute(home.join("data")) else { return };
+    // SAFETY: a plain call.
+    for _ in 0..150 { if unsafe { FindWindowW(TRAY, &HSTRING::from(data.as_path())) }.is_err() { return; } std::thread::sleep(Duration::from_millis(100)); }
+}
+
 /// Runs the program with its window on this folder. `source`: where pictures of a game come from; `there`: which games have a
-/// window now.
-pub fn start(home: PathBuf, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
+/// window now; `program`: the folder with its own files, if it may renew them.
+pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
     let home = std::path::absolute(home).map_err(|e| e.to_string())?;
     let (plugins, data) = (home.join("plugins"), home.join("data"));
     live::real_pixels();
@@ -108,10 +118,17 @@ pub fn start(home: PathBuf, source: impl Fn(&manifest::Window, Arc<Sight>) -> Bo
     let desk = Desk::new();
     let (send, line) = std::sync::mpsc::channel();
     let (d, at) = (desk.clone(), (plugins.clone(), data.clone()));
+    let (exe, tray) = (program.as_ref().map(|p| p.join("buoy.exe")), desk.tray.clone());
+    let again = move || {
+        let exe = exe.as_ref().ok_or("no program")?;
+        std::process::Command::new(exe).arg("--home").arg(&home).arg("--after").spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        // SAFETY: a plain call.
+        unsafe { PostMessageW(Some(HWND(*lock(&tray) as _)), LEAVE, WPARAM(0), LPARAM(0)) }.map_err(|e| e.message())
+    };
     // The painter for the previews belongs to one thread, so the program is made in the one where it runs.
     let program = std::thread::spawn(move || {
         let (shelf, guides) = (d.shelf.clone(), d.guides.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(|| Ok(Box::new(Https::new()?))), out: Box::new(move |t| d.post(t)) });
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), program, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
         let _ = send.send(line);
         p.run();
     });
@@ -407,6 +424,7 @@ unsafe extern "system" fn tray(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     match m {
         SHOW => { let _ = a.open(); }
         NEWS => a.news(),
+        LEAVE => unsafe { PostQuitMessage(0) },
         ICON => match l.0 as u32 & 0xffff { WM_LBUTTONUP => { let _ = a.open(); } WM_RBUTTONUP => a.menu(), _ => {} },
         // Windows is about to end: what is not written yet has to be.
         WM_ENDSESSION if w.0 != 0 => a.line.tell(Msg::Quit),

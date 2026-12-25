@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.0;
+package overlay:plugin@0.3.2;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -70,6 +70,10 @@ interface atlas {
   /// upon each other, the lowest first; the sheet is as large as the last one:
   /// `{"layers":[{"file":"city.webp","x":1945.1,"y":1960.1,"per":0.5,"light":0.4},{"file":"floor.webp"}]}`. x, y: the layer's point at the
   /// sheet's top left; `per`: its pixels for one of the sheet's; `light`: how bright it is laid. Without them: 0, 0, 1 and 1.
+  /// From 0.3.1 on also `"size":[4096,3072]`, for a map of up to 4096 tiles: the sheet is that large, at most 32 million pixels, and kept as
+  /// fine as it is laid; and `"gaps":true`: it opens too when some of its files could not be fetched, once all have been tried;
+  /// and `"ground":0`, from 0 to 255: how bright it is where nothing is laid. Without it that is left out of every comparison.
+  /// `"levels":[60,120]`: once laid, what is as dark as the first or darker becomes black, as bright as the second or brighter white.
   resource sheets { open: static func(files: list<string>) -> result<sheets, string>; }
   /// `sheet`: counted from 0, in the order given to `open`. `at`: the sheet's point under the middle of the picture, in
   /// pixels from the sheet's top left. `scale`: sheet pixels per picture pixel. `score`: 1 is identical; try out
@@ -85,6 +89,12 @@ interface atlas {
   /// For a map that fills the frame and is not turned, such as the open world map; finds the scale too.
   /// `near`: the last answer, or empty.
   align: func(id: string, on: borrow<sheets>, view: borrow<frame>, near: list<place>);
+  /// As `align`, where it may be any of many maps: all sheets are searched together, from `least` to `most` sheet pixels per picture
+  /// pixel, the narrower the faster. Half of the picture has to lie on what is there. Only what looks best on any of the sheets is
+  /// looked at closely, so most of them have no place in the answer. `near` is tried first too, and is the whole answer if the map is
+  /// there with a `score` of 0.8 times the one given with it.
+  @since(version = 0.3.2)
+  survey: func(id: string, on: borrow<sheets>, view: borrow<frame>, near: list<place>, least: f64, most: f64);
   /// The best place on every sheet searched, best first; empty if nothing was like it. Kept until the next answer of
   /// that id, or until 16 newer ones have come.
   places: func(id: string) -> result<list<place>, string>;
@@ -163,7 +173,7 @@ interface page {
 interface store {
   get: func(key: string) -> option<list<u8>>;
   /// Costs little, however often it is called: written every few seconds and when the program ends; a crash may lose the last ones. An error means that the value was refused:
-  /// all keys and values together may take 4 MB.
+  /// all keys and values together may take 8 MB.
   set: func(key: string, value: option<list<u8>>) -> result<_, string>;
   /// Every file name given to a function is looked for in the plugin's folder, in the lists of its data sources, and among its
   /// own keys of `set`, so a file can also be made, such as a picture for a panel; then in the same places of the publishers of the facts it `needs`, while

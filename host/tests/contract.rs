@@ -354,6 +354,23 @@ fn facts() {
     let _ = (me, p, q);
 }
 
+/// A plugin that knows from its own search whether the player walks needs no sign on the screen for that.
+#[test]
+fn a_screen_that_is_open_while_a_fact_is_there() {
+    let mut s = set("fact-screen");
+    let me = s.puppet("pub", "gives = [\"position@1\"]\n[[screen]]\ngame = \"g\"\nid = \"on-foot\"\nfact = \"position@1\"");
+    let p = s.puppet("p", "needs = [\"position@1\"]\nawake-on = [\"*:on-foot\"]");
+    s.b.host.step(10);
+    s.b.told("p");
+    s.b.fact("pub", "position@1", Some(place(1.0)));
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["game  front", "screen g:on-foot open", "fact position@1 new"]);
+    s.b.fact("pub", "position@1", None);
+    s.b.host.step(10);
+    assert_eq!(s.b.told("p"), ["screen g:on-foot closed", "fact position@1 gone"]);
+    let _ = (me, p);
+}
+
 /// "Each fact of a game has one publisher; if two plugins offer it, the player chooses."
 #[test]
 fn what_the_wrong_publisher_said_goes_when_the_chosen_one_comes() {
@@ -639,7 +656,7 @@ fn waiting_for_a_file_of_a_plugin_that_ends() {
 fn a_list_that_failed_once() {
     #[derive(Clone)]
     struct Late(Arc<Mutex<(bool, u32)>>);
-    impl Net for Late { fn get(&self, url: &str) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
+    impl Net for Late { fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
     let (state, p, q) = (Folder::new("state-late"), Folder::new("p"), Folder::new("q"));
     let net = Late(Arc::new(Mutex::new((false, 0))));
     let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), chosen: Default::default(), game: None };
@@ -708,7 +725,7 @@ fn a_panel_shown_before_the_player_agrees() {
 /// A network that is away for a while.
 #[derive(Clone)]
 struct Flaky(Arc<AtomicBool>, Arc<Mutex<Vec<String>>>);
-impl Net for Flaky { fn get(&self, url: &str) -> Result<Vec<u8>, String> { self.1.lock().unwrap().push(url.into()); if self.0.load(Relaxed) { Ok(vec![1]) } else { Err("no network".into()) } } }
+impl Net for Flaky { fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.1.lock().unwrap().push(url.into()); if self.0.load(Relaxed) { Ok(vec![1]) } else { Err("no network".into()) } } }
 
 #[test]
 fn a_panel_whose_image_failed_once() {
@@ -734,14 +751,15 @@ fn a_panel_whose_image_failed_once() {
 #[test]
 fn what_is_on_the_screen_is_fetched_first() {
     let mut s = set("first");
-    s.dir.put("files.txt", b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n3.jpg\tp/3.jpg\n4.jpg\tp/4.jpg\n");
+    s.dir.put("files.txt", (0..20).map(|i| format!("{i}.jpg\tp/{i}.jpg\n")).collect::<String>().as_bytes());
     s.puppet("silver", SOURCE);
     s.b.host.step(10);
-    for n in ["1.jpg", "2.jpg", "3.jpg", "4.jpg"] { assert!(s.b.host.hub().ask_file("silver", n).is_err()); }
-    s.b.host.hub().show("silver", image_panel("photo", "3.jpg"));
+    for i in 0..20 { assert!(s.b.host.hub().ask_file("silver", &format!("{i}.jpg")).is_err()); }
+    s.b.host.hub().show("silver", image_panel("photo", "19.jpg"));
     s.b.host.step(20_000);
     let asked: Vec<String> = s.b.web.0.lock().unwrap().iter().map(|u| u.rsplit('/').next().unwrap().to_string()).collect();
-    assert_eq!(asked, ["3.jpg", "1.jpg", "2.jpg", "4.jpg"]);
+    // Eight at a time, in no order among them.
+    assert!(asked.len() == 20 && asked[..8].contains(&"19.jpg".into()), "{asked:?}");
 }
 
 /// A plugin's own source, to which the player has not agreed, hides the files of the fact's publisher.
@@ -1136,7 +1154,7 @@ fn texts() {
     s.dir.put("a.png", b"no picture");
     let screen = |at: &str, more: &str| format!("[[screen]]\n{more}id = \"bag\"\nlooks = [{{ at = {at}, file = \"a.png\", score = 0.8 }}]");
     for (t, wants) in [
-        (toml("p", "").replace("name = \"x\"\n", ""), "name"), (toml("p", "").replace("0.3", "0.3.1"), "0.3.1"), (toml("p", "").replace("0.3", "1.0"), "made for interface 1.0"),
+        (toml("p", "").replace("name = \"x\"\n", ""), "name"), (toml("p", "").replace("0.3", "0.3.99"), "0.3.99"), (toml("p", "").replace("0.3", "1.0"), "made for interface 1.0"),
         (toml("p", "gives = [\"position\"]"), "position@1"), (toml("p", "awake-on = []"), "never be awake"),
         (toml("p", &screen("[\"upper\", 0.0, 0.0, 0.1, 0.1]", "game = \"g\"\n")), "top-left"), (toml("p", &screen("[\"top\", 0.0, 0.0, 0.1, 0.1]", "")), "of which `game`"),
         (toml("p", &screen("[\"top\", 0.0, 0.0, 0.1, 0.1]", "game = \"g\"\n")), "a.png"), (toml("p", "[[setting]]\nid = \"a\"\nname = \"a\"\ndefault = [1]"), "true, false, a number or a text"),

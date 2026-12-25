@@ -6,12 +6,15 @@ mod route;
 use buoy::json::{self, Value, json};
 use buoy::overlay::{self, Panel};
 use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer};
-use data::{Data, Spot};
+use data::{Few, Data, Spot};
 use route::{Mark, Marked, Photo, Route, Undone, View, What};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 const POSITION: &str = "position@1";
+const MAP: &str = "map@1";
+/// The opened map is so many marks wide: of more in one spot one is drawn, and the others when he looks closer.
+const ACROSS: f64 = 40.0;
 const PLACES: &str = "places@1";
 const TAKEN: &str = "taken@1";
 const BAR: Area = Area { origin: Corner::Top, x: -0.21, y: 0.02, w: 0.42, h: 0.18 };
@@ -58,6 +61,8 @@ struct Collect {
     bar: Option<(Bar, u64)>,
     photo: Option<String>,
     marks: BTreeMap<usize, Vec<Mark>>,
+    /// What else is seen on the opened map, and on which chart.
+    sight: (usize, Vec<Mark>),
     prepared: BTreeSet<String>,
 }
 
@@ -78,7 +83,7 @@ impl buoy::Plugin for Collect {
         let mut c = Collect {
             payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), doubt: words(&stored("doubt")).collect(),
             areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
-            marks: BTreeMap::new(), prepared: BTreeSet::new(),
+            marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(),
         };
         c.load();
         c.shown(now);
@@ -159,7 +164,7 @@ impl Collect {
             let v: Value = json::from_str(&fact.payload).map_err(|e| e.to_string())?;
             let file = v["file"].as_str().ok_or("no `file`")?;
             let b = store::file(file).map_err(|e| format!("{file}: {e}"))?;
-            Data::read(&json::from_slice(&b).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))
+            Data::read(&b).map_err(|e| format!("{file}: {e}"))
         };
         match read() { Ok(d) => self.know(fact.payload.clone(), d), Err(e) => { log(&e); self.know(String::new(), Data::default()) } }
     }
@@ -224,7 +229,9 @@ impl Collect {
         // What grows again is never complete, so it does not count.
         let counts = |i: &usize| !d.kinds[d.places[*i].kind].again;
         let count = |fits: &dyn Fn(usize) -> bool| (0..d.places.len()).filter(counts).filter(|&i| fits(i)).count();
-        let areas: Vec<Value> = d.areas.iter().enumerate().map(|(a, z)| json!({
+        // A map also names areas in which there is nothing.
+        let has: BTreeSet<&str> = d.places.iter().flat_map(|p| { let a = &d.areas[p.area]; [a.id.as_str(), a.within.as_str()] }).collect();
+        let areas: Vec<Value> = d.areas.iter().enumerate().filter(|(_, z)| has.contains(z.id.as_str())).map(|(a, z)| json!({
             "id": z.id, "name": z.name, "in": z.within, "on": self.areas.get(&z.id) != Some(&false),
             "got": count(&|i| d.places[i].area == a && m.got[i]), "all": count(&|i| d.places[i].area == a),
         })).collect();
@@ -238,7 +245,7 @@ impl Collect {
         let of: BTreeMap<&str, usize> = d.places.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
         let recent: Vec<Value> = self.got.iter().rev().filter_map(|g| Some((g, *of.get(g.as_str())?))).take(RECENT).map(|(id, i)| {
             let p = &d.places[i];
-            json!({ "id": id, "name": p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
+            json!({ "id": id, "name": &*p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
         }).collect();
         let choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
         let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).count(), "note": "未收集" });
@@ -247,7 +254,7 @@ impl Collect {
 
     fn pose(&self) -> Option<(Spot, f64)> {
         let v: Value = json::from_str(&facts::read(POSITION)?.payload).map_err(|e| log(&format!("{POSITION}: {e}"))).ok()?;
-        let or = words(&v["or"]).filter_map(|c| self.data.chart(&c)).fold(0, |or, c| or | 1 << c);
+        let or = Few::of(words(&v["or"]).filter_map(|c| self.data.chart(&c)));
         Some((Spot { x: v["x"].as_f64()?, y: v["y"].as_f64()?, z: None, chart: self.data.chart(v["chart"].as_str()?)?, or }, v["turn"].as_f64()?))
     }
 
@@ -287,6 +294,11 @@ impl Collect {
         if !new.is_empty() { store::prepare(&new); }
 
         let marks = if self.hidden { vec![] } else { self.route.marks(if self.on_map { usize::MAX } else { STOPS }) };
+        let sight = if self.hidden || !self.on_map { None } else { self.in_sight(&marks) }.unwrap_or_default();
+        if sight != self.sight && let Some(c) = self.data.charts.get(sight.0) {
+            overlay::marks("sight", &c.id, false, &self.drawn(&sight.1));
+            self.sight = sight;
+        }
         self.mark(marks);
         match again { Some(at) => timer::after("draw", (at.saturating_sub(now) as u32).max(1)), None => timer::cancel("draw") }
     }
@@ -306,6 +318,11 @@ impl Collect {
         match (&v.notice, v.gate) {
             (Some(n), _) => line.push(n.clone()),
             _ if lost => line.push("正在定位".into()),
+            _ if v.apart => {
+                let a = &d.areas[p.area];
+                let within = d.areas.iter().find(|o| o.id == a.within);
+                line.push(format!("先去{}", within.map(|w| w.name.as_str()).into_iter().chain([a.name.as_str()]).collect::<Vec<_>>().join(" · ")));
+            }
             (_, Some(_)) => match d.charts[here.chart].area {
                 Some(a) => line.push(format!("先离开{}", d.areas[a].name)),
                 None => line.push(format!("先到入口 · {} {}", c.area.map_or("", |a| &d.areas[a].name), c.floor)),
@@ -317,10 +334,10 @@ impl Collect {
                 if let Some(h) = v.climb { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
             }
         }
-        let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.clone(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
+        let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.to_string(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
         if v.arrived { rest.push("here".into()); } else { rest.push(String::new()); }
         rest.extend(v.tips.iter().cloned());
-        Bar { turn: (!lost).then_some(v.turn), metres: if v.arrived || lost { String::new() } else { format!("{:.0} 米", v.metres) }, rest }
+        Bar { turn: (!lost && !v.apart).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough { "约 " } else { "" }, v.metres) }, rest }
     }
 
     /// Draws the bar if it differs enough; else tells when to look again.
@@ -342,7 +359,7 @@ impl Collect {
                 if let Some(t) = new.turn { p.arrow(t.round() as f32, "arrow"); }
                 p.column("plain");
                 p.row("plain");
-                p.image(image, "icon");
+                if !image.is_empty() { p.image(image, "icon"); }
                 p.text(name, "title");
                 if !code.is_empty() { p.text(code, "number"); }
                 p.end();
@@ -360,17 +377,34 @@ impl Collect {
     }
 
     /// Sends the charts that differ from what was sent before; an empty list takes marks away.
+    fn drawn(&self, all: &[Mark]) -> Vec<overlay::Mark> {
+        let d = &self.data;
+        all.iter().map(|m| {
+            let (image, look) = match m.what { What::Next(i) => (d.kinds[d.places[i].kind].image.clone(), "next"), What::Stop(i) => (d.kinds[d.places[i].kind].image.clone(), "stop"), What::Way => (String::new(), "way") };
+            overlay::Mark { at: Point { x: m.x, y: m.y }, image, look: look.into() }
+        }).collect()
+    }
+    /// All that is left on the part of the map he looks at, besides the route.
+    fn in_sight(&self, route: &[Vec<Mark>]) -> Option<(usize, Vec<Mark>)> {
+        let d = &self.data;
+        let v: Value = json::from_str(&facts::read(MAP)?.payload).map_err(|e| log(&format!("{MAP}: {e}"))).ok()?;
+        let n = |key: &str| v[key].as_f64();
+        let (chart, x, y, wide, high) = (d.chart(v["chart"].as_str()?)?, n("x")?, n("y")?, n("wide")?, n("high")?);
+        // In steps, so that a little zoom does not choose others.
+        let cell = 2f64.powf((2.0 * (wide / ACROSS).log2()).round() / 2.0);
+        let of = |x: f64, y: f64| ((x / cell).floor() as i64, (y / cell).floor() as i64);
+        let mut taken: BTreeSet<(i64, i64)> = route.get(chart).into_iter().flatten().map(|m| of(m.x, m.y)).collect();
+        let all = d.places.iter().enumerate().filter(|(i, p)| self.marked.left(*i) && !p.opened_by.is_some_and(|o| self.marked.left(o)));
+        let seen = all.filter(|(_, p)| (p.at.x - x).abs() <= wide / 2.0 && (p.at.y - y).abs() <= high / 2.0 && p.at.is_on(chart));
+        Some((chart, seen.filter(|(_, p)| taken.insert(of(p.at.x, p.at.y))).map(|(i, p)| Mark { x: p.at.x, y: p.at.y, what: What::Stop(i) }).collect()))
+    }
     fn mark(&mut self, all: Vec<Vec<Mark>>) {
         let d = &self.data;
         for c in 0..d.charts.len().max(self.marks.keys().next_back().map_or(0, |c| c + 1)) {
             let new = all.get(c).cloned().unwrap_or_default();
             if *self.marks.get(&c).unwrap_or(&vec![]) == new { continue; }
             let Some(chart) = d.charts.get(c) else { continue };
-            let items: Vec<overlay::Mark> = new.iter().map(|m| {
-                let (image, look) = match m.what { What::Next(i) => (d.kinds[d.places[i].kind].image.clone(), "next"), What::Stop(i) => (d.kinds[d.places[i].kind].image.clone(), "stop"), What::Way => (String::new(), "way") };
-                overlay::Mark { at: Point { x: m.x, y: m.y }, image, look: look.into() }
-            }).collect();
-            overlay::marks(&format!("route-{}", chart.id), &chart.id, true, &items);
+            overlay::marks(&format!("route-{}", chart.id), &chart.id, true, &self.drawn(&new));
             if new.is_empty() { self.marks.remove(&c); } else { self.marks.insert(c, new); }
         }
     }

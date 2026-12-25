@@ -58,15 +58,8 @@ pub fn align(on: &[&Sheet], view: (usize, usize, &[u8]), near: &[Place], threads
     let (w, h, gray) = view;
     if w == 0 || h == 0 || Some(gray.len()) != w.checked_mul(h) { return vec![]; }
     let pic = Picture::new(w, h, gray.iter().map(|&g| g.max(1)).collect());
-    let mut known: Vec<Place> = vec![];
-    for n in near.iter().filter(|n| n.x.is_finite() && n.y.is_finite() && n.scale.is_finite() && n.scale > 0.0) {
-        let Some(s) = on.get(n.sheet as usize) else { continue };
-        if known.iter().any(|k| k.sheet == n.sheet) { continue; }
-        let tries: Vec<Try> = (-6..=6).map(|i| Try { scale: n.scale * STEP.powi(i), turn: 0.0 }).collect();
-        let circle = Circle { x: n.x, y: n.y, r: w.max(h) as f64 * n.scale * 0.6 };
-        known.extend(Hunt { on: s, pic: &pic, near: Some(vec![circle]), free: true, threads }.best(&tries, n.sheet).filter(|p| p.score >= n.score * 0.8));
-    }
-    if !known.is_empty() { return best_first(known); }
+    let known = around(on, &pic, near, threads);
+    if !known.is_empty() { return known; }
     let sheets = on.iter().enumerate().filter_map(|(i, s)| {
         // From the whole sheet in the frame, with something around it, to a sheet pixel four frame pixels wide.
         let (sw, sh) = s.size();
@@ -77,6 +70,86 @@ pub fn align(on: &[&Sheet], view: (usize, usize, &[u8]), near: &[Place], threads
         Hunt { on: s, pic: &pic, near: None, free: true, threads }.best(&tries, i as u32)
     });
     best_first(sheets.collect())
+}
+/// Where the map was, or not far from there.
+fn around(on: &[&Sheet], pic: &Picture, near: &[Place], threads: usize) -> Vec<Place> {
+    let mut known: Vec<Place> = vec![];
+    for n in near.iter().filter(|n| n.x.is_finite() && n.y.is_finite() && n.scale.is_finite() && n.scale > 0.0) {
+        let Some(s) = on.get(n.sheet as usize) else { continue };
+        if known.iter().any(|k| k.sheet == n.sheet) { continue; }
+        let tries: Vec<Try> = (-6..=6).map(|i| Try { scale: n.scale * STEP.powi(i), turn: 0.0 }).collect();
+        let circle = Circle { x: n.x, y: n.y, r: pic.w.max(pic.h) * n.scale * 0.6 };
+        known.extend(Hunt { on: s, pic, near: Some(vec![circle]), free: true, threads }.best(&tries, n.sheet).filter(|p| p.score >= n.score * 0.8));
+    }
+    best_first(known)
+}
+/// The least width of a large map in cells where the search over all sheets begins: there is much to see on it, more than on a minimap.
+const WIDE: f64 = 9.0;
+/// How many spots of all sheets together are followed to each finer level.
+const FOLLOWED: [usize; 4] = [160, 48, 16, 6];
+/// How many steps of the scale a spot may go on for at each of them.
+const WALKS: usize = 3;
+
+/// As `align`, for a map that may be any of many: all sheets are searched together, between these scales, and only what looks best on
+/// any of them is looked at closely. So a sheet may be left out of the answer. Half of the picture must lie on what is there.
+pub fn survey(on: &[&Sheet], view: (usize, usize, &[u8]), near: &[Place], scales: (f64, f64), threads: usize) -> Vec<Place> {
+    let (w, h, gray) = view;
+    let (least, most) = scales;
+    if w == 0 || h == 0 || Some(gray.len()) != w.checked_mul(h) || !(least > 0.0 && most >= least && most / least < 1000.0) { return vec![]; }
+    let pic = Picture::new(w, h, gray.iter().map(|&g| g.max(1)).collect());
+    let known = around(on, &pic, near, threads);
+    if !known.is_empty() { return known; }
+    let pic = Picture { share: 0.5, ..pic };
+    let step = STEP * STEP.sqrt();
+    let tries: Vec<Try> = (0..=((most / least).ln() / step.ln()).ceil() as i32).map(|i| Try { scale: least * step.powi(i), turn: 0.0 }).collect();
+    let apart = |t: Try| w.min(h) as f64 * t.scale / 8.0;
+    let hunts: Vec<Hunt> = on.iter().map(|s| Hunt { on: s, pic: &pic, near: None, free: true, threads }).collect();
+    let level = |sheet: usize, wide: f64| { let l = &on[sheet].levels; move |t: Try| (0..l.len()).rev().find(|&i| (w as f64 * h as f64).sqrt() * t.scale / l[i].cell >= wide).unwrap_or(0) };
+    let best = |mut all: Vec<(usize, Hit)>, spots: usize| { all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)).then(a.1.id.cmp(&b.1.id))); all.truncate(spots); all };
+    // A large sheet is shared among the threads, small ones are handed out to them.
+    let size = |n: usize| on[n].levels[0].w * on[n].levels[0].h;
+    let large = (0..on.len()).map(size).sum::<usize>() / threads.max(1);
+    let coarse = |n: usize, threads: usize| {
+        let (hunt, first) = (Hunt { on: on[n], pic: &pic, near: None, free: true, threads }, level(n, WIDE));
+        let own = (0..on[n].levels.len()).flat_map(|l| {
+            let here: Vec<(usize, Try)> = tries.iter().copied().enumerate().filter(|(_, t)| first(*t) == l).collect();
+            if here.is_empty() { vec![] } else { hunt.sweep(&here, &on[n].levels[l]) }
+        }).collect();
+        thin(own, apart, FOLLOWED[0] / 2, 2).into_iter().map(|h| (n, h)).collect::<Vec<_>>()
+    };
+    let (big, small): (Vec<usize>, Vec<usize>) = (0..on.len()).partition(|n| size(*n) > large);
+    let hits: Vec<(usize, Hit)> = big.iter().map(|n| coarse(*n, threads)).chain(spread(threads, small.len(), |i| coarse(small[i], 1))).flatten().collect();
+    let mut hits = best(hits, FOLLOWED[0]);
+    // The coarse look may be off by more than one step, so each finer one goes on in the direction in which it gets better.
+    let mut by = step;
+    let within = |t: Try| (least / STEP..=most * STEP).contains(&t.scale);
+    for (round, spots) in FOLLOWED.iter().enumerate().skip(1) {
+        let finer = spread(threads, hits.len(), |i| {
+            let (n, h) = hits[i];
+            let at = level(n, WIDE)(tries[h.id]);
+            if at < round { return within(h.t).then_some((n, h)); }
+            let look = |h: Hit| hunts[n].closer(h, &on[n].levels[at - round], if round == 1 { 2 } else { 1 }, by);
+            let mut b = look(h)?;
+            for _ in 0..WALKS {
+                if b.t == h.t { break; }
+                match look(b) { Some(c) if c.score > b.score && c.t != b.t => b = c, _ => break }
+            }
+            within(b.t).then_some((n, b))
+        });
+        let mut next: Vec<(usize, Hit)> = vec![];
+        for n in 0..on.len() { next.extend(thin(finer.iter().flatten().filter(|f| f.0 == n).map(|f| f.1).collect(), apart, *spots, 1).into_iter().map(|h| (n, h))); }
+        hits = best(next, *spots);
+        by = by.sqrt();
+    }
+    let done = spread(threads, hits.len(), |i| {
+        let (n, h) = hits[i];
+        Some((n, hunts[n].settle(h, &on[n].levels[level(n, WIDE)(tries[h.id]).saturating_sub(FOLLOWED.len() - 1)], by)?))
+    });
+    best_first((0..on.len()).filter_map(|n| {
+        let own = thin(done.iter().flatten().filter(|d| d.0 == n).map(|d| d.1).collect(), apart, 2, 1);
+        let b = own.first().filter(|b| b.score >= NOTHING)?;
+        Some(Place { sheet: n as u32, x: b.x, y: b.y, scale: b.t.scale, turn: 0.0, score: b.score, runner_up: own.get(1).map_or(0.0, |h| h.score.max(0.0)) })
+    }).collect())
 }
 /// From one scale to the next when the scale is not known: the picture's edge then moves by half a cell at the first level.
 const STEP: f64 = 1.05;
@@ -92,6 +165,8 @@ const SMALL: usize = 1 << 20;
 const KEPT: usize = 8 << 20;
 
 impl Sheet {
+    #[cfg(test)]
+    pub fn finest(&self) -> &[u8] { &self.levels[0].px }
     /// Grey pixels and, if parts are transparent, a mask as large: below 128 is not there. None if the sizes do not fit.
     pub fn new(w: usize, h: usize, gray: Vec<u8>, mask: Option<&[u8]>) -> Option<Sheet> {
         let mut halvings = (w.saturating_mul(h) > SMALL) as u32;
@@ -112,7 +187,7 @@ impl Sheet {
     }
     /// In memory.
     pub fn bytes(&self) -> usize { self.levels.iter().map(|l| l.px.capacity()).sum() }
-    fn size(&self) -> (f64, f64) { let l = &self.levels[0]; (l.w as f64 * l.cell, l.h as f64 * l.cell) }
+    pub fn size(&self) -> (f64, f64) { let l = &self.levels[0]; (l.w as f64 * l.cell, l.h as f64 * l.cell) }
 }
 
 /// 0 is a hole, so a mask costs no memory. `cell`: how many pixels of the original one is wide.
@@ -180,9 +255,9 @@ impl Cells {
 
 /// For every pixel its brightness and 1, or twice 0 where it is left out; with one row and column of nothing around.
 struct Layer { w: usize, h: usize, cell: f64, px: Vec<[f32; 2]> }
-struct Picture { levels: Vec<Layer>, w: f64, h: f64, filled: f64 }
+struct Picture { levels: Vec<Layer>, w: f64, h: f64, filled: f64, share: f64 }
 /// The picture laid onto a grid of cells, turned and scaled. Its middle lies in cell (rx, ry).
-struct Stamp { c: Cells, rx: i64, ry: i64, n: f64, light: [f64; 2], edges: f64, glance: f64, squares: [Vec<i16>; 3] }
+struct Stamp { c: Cells, rx: i64, ry: i64, n: f64, enough: f64, light: [f64; 2], edges: f64, glance: f64, squares: [Vec<i16>; 3] }
 impl Picture {
     fn new(w: usize, h: usize, px: Vec<u8>) -> Picture {
         let filled = px.iter().filter(|&&v| v > 0).count() as f64;
@@ -200,7 +275,7 @@ impl Picture {
             if g.w.max(g.h) <= 4 { break; }
             g = g.half();
         }
-        Picture { levels, w: w as f64, h: h as f64, filled }
+        Picture { levels, w: w as f64, h: h as f64, filled, share: SHARE }
     }
     /// `off`: how far the picture's middle lies from the middle of its cell, in cells. `like`: shrunk beforehand as for this scale;
     /// scales that are compared with each other must have it in common, or one would look better for its smoother pixels.
@@ -240,7 +315,7 @@ impl Picture {
         let (light, edges) = ([sum(&c.planes[0], |v| v), square[0]], square[1] + square[2]);
         let squares = c.planes.each_ref().map(|p| p.iter().map(|&v| v * v).collect());
         let glance = (0..h).step_by(GLANCE).map(|j| c.planes[1][j * w..][..w].iter().chain(&c.planes[2][j * w..][..w]).map(|&v| v as i64 * v as i64).sum::<i64>()).sum::<i64>() as f64;
-        (n >= FEWEST).then_some(Stamp { c, rx: rx as i64, ry: ry as i64, n, light, edges, glance, squares })
+        (n >= FEWEST).then_some(Stamp { c, rx: rx as i64, ry: ry as i64, n, enough: n * self.share, light, edges, glance, squares })
     }
 }
 /// Fewer cells are alike by chance.
@@ -294,7 +369,7 @@ fn alike(s: &Stamp, f: &Cells, x: usize, y: usize, solid: bool, look: Look) -> f
     let mut n = s.n;
     if !solid {
         [n] = sums(s, 1, [&s.c.there], [there], from, f.w, |[a], [b]| [a.dot(b)]);
-        if n < s.n * SHARE || n < FEWEST { return -1.0; }
+        if n < s.enough || n < FEWEST { return -1.0; }
     }
     // Where one is all but flat there is nothing to be alike.
     let part = |ab: f64, aa: f64, bb: f64, flat: f64| if aa < n * flat || bb < n * flat { 0.0 } else { ab / (aa * bb).sqrt() };

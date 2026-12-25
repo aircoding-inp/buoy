@@ -27,7 +27,6 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 
 - choose the clock for captures, see below;
 - show that its keys work in the real game: they are registered with `RegisterHotKey`, only while the game is in front and the plugin awake. The launcher of Silver Palace asks for administrator rights, so the game most likely runs with them, and then `GetAsyncKeyState` and keyboard hooks tell an ordinary program nothing;
-- fetch lists and files again now and then: today whatever was fetched once stays for ever;
 - refuse links and junctions in a plugin's folder when installing it;
 - take back a plugin's kept facts and its store when it is removed for good, not when it is only stopped;
 - tell a publisher that was refused because another one had the fact when that one stops;
@@ -36,7 +35,13 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 
 ## Fetching
 
-`net.rs` uses WinHTTP: HTTPS only, the proxy set in Windows, no redirects (the player agreed to the servers he was shown), no cookies, no name of the program. Only status 200 counts; a web page, an empty file, one that breaks off, more than 64 MB or two minutes are errors, and what failed is tried again after 30 s while somebody waits for it. One file at a time; what is on the screen comes before what is fetched for later. If a source names several addresses, the next is tried when one fails. A plugin with a `whole` source starts when all of it is there, and so do those that need its facts: a plugin asleep would not hear of facts that come later.
+`net.rs` uses WinHTTP: HTTPS only, the proxy set in Windows, no redirects (the player agreed to the servers he was shown), no cookies, no name of the program. A plugin's list may give a file a body to be sent with a POST, always the same one. Only status 200 counts; a web page, an empty file, one that breaks off, more than 64 MB or two minutes are errors, and what failed is tried again after 30 s while somebody waits for it. Eight files at a time; what is on the screen comes before what is fetched for later. If a source names several addresses, the next is tried when one fails. A plugin with a `whole` source starts when all of it is there, and so do those that need its facts: a plugin asleep would not hear of facts that come later.
+
+Three things renew themselves, each on its own: the program, the plugins, the data of a map. Data is not bound to a plugin's version: a source that its author changes in place is `live`, asked for again once a day or when the player wants it; one at a fixed address changes with the plugin. If a game has several sources, the plugin offers them as a setting and each `[[data]]` says `when` it counts.
+
+## The plaza
+
+`shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists every game, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
 
 ## When to capture
 
@@ -57,6 +62,22 @@ Ruled out: AMD's Direct Capture (`AMFDisplayCapture` of `amfrt64.dll`). On 2026-
 Near searches take one thread: starting more took 70 to 90 ms on a busy PC, the search itself 1 to 6. A search over a whole map that also has to try 90 turns takes 1 to 2 s on 8 threads, 5 s on a busy PC. A first pass on a coarser copy would cut that and changes nothing in the interface; it is worth doing with the first game whose minimap turns.
 
 A minimap that slides while it fades can score well at a wrong place. Take a new place only when a second look or something else agrees; the plugin for Silver Palace asks for the player's arrow.
+
+## Minimaps of other games
+
+`plugins/minimap` looks for the minimap on the whole map made small, and what it finds counts only after the large map confirms it near there. It reads no name of a map: all maps of the game are searched at once, the best place has to lead every other by 0.1, and three quarters of the minimap have to lie on what is drawn of that map. When he is lost, all maps are searched again, and a place near the last one counts only if it is about as good as before; otherwise a jump to another map was once taken for a spot 89 m away on the old one. Floors that look the same are told as such (`or`). On public screenshots (2026-12-25) it gave the right place in 3 of 4 for 原神 and 5 of 7 for 终末地, 4 of 5 for 鸣潮 and 6 of 8 for 星穹铁道, and never a wrong one; the others are places the maps do not show, or look too much like another. Of 无限暖暖 it found 7 of 19, all right. Of the other twelve three were taken off the map or on blank water and one was seen at the right spot with too small a lead; why the rest fail is not known. Its interface has two layouts, the minimap 20 pixels lower in one, so both spots are tried. One picture of 星海, which its map lacks, was at first taken for the edge of the open world with 0.86: only 30 % of the minimap lay on the map there, hence the three quarters.
+
+To try every map, minimaps were cut from the official large maps and laid into a real screenshot. That is easier than the game, which draws its own signs on them. Standing still, right were 19 of 21 for 原神 (7 maps), 20 of 20 for 终末地 (2), 18 of 18 for 鸣潮 (9), 11 of 24 for 星穹铁道 (24) and 18 of 24 for 无限暖暖 (11, floors counted); for the others nothing was told, and never a wrong place or map.
+
+With the release build a search everywhere takes 0.1 s for 原神 and 终末地, 0.5 s for 鸣潮, 0.8 s for 星穹铁道 and 无限暖暖, and following 1 to 4 ms. The small map is let go after ten seconds of following and laid again when the player is lost: 0.1 to 1.8 s. Private memory of `buoy-dev run` with the collecting plugin while following, the picture of the game included: 47 MB 星穹铁道, 61 MB 原神, 99 MB 鸣潮, 170 MB 无限暖暖 with its 69,846 places. Its download took 32 s from Australia, 21 of them for one file of 3 MB.
+
+### The opened map
+
+`plugins/minimap/src/big.rs` watches the middle of the screen, looks for it on all maps of the game with `atlas.survey`, and gives `map@1`; the collecting plugin draws on it. It counts with a score of 0.65 and a lead of 0.1 over every other map, or 0.55 and 0.25. For a minute after closing, the minimap is also tried near what was shown, when the search everywhere is unsure. It is a hint only: the player may have looked at another place, so the minimap has to fit there.
+
+On 99 public screenshots of opened maps (2026-12-25) it knew 62: 19 of 24 for 终末地, 14 of 25 for 原神, 6 of 13 for 无限暖暖, 15 of 20 for 星穹铁道, 8 of 17 for 鸣潮. Laid beside the official map none was wrong. The others mostly have a panel over them, are not yet explored, or show what the data lacks. 翁法罗斯 has the same city in two times, drawn alike with other things to collect; no picture of the map tells them apart, and nothing is said.
+
+With 24 cut maps of 星穹铁道 shown before their cut minimaps, 14 minimaps were placed instead of 11, none wrong. With the release build a search over all maps takes 0.04 to 0.14 s in a run by itself, at most 0.36 s with three runs at once. Laying the maps for it takes 0.1 to 1.8 s, the first time it is opened; they are let go a minute after closing.
 
 ## Growing
 

@@ -178,7 +178,7 @@ fn two_programs_on_one_folder() {
 /// A server that sends the list in another encoding.
 #[derive(Clone, Default)]
 struct Gbk(Arc<Mutex<Vec<String>>>);
-impl Net for Gbk { fn get(&self, u: &str) -> Result<Vec<u8>, String> { self.0.lock().unwrap().push(u.into()); Ok(b"photos/001.jpg\tp/\xd5\xd5\xc6\xac.jpg\n".to_vec()) } }
+impl Net for Gbk { fn get(&self, u: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.0.lock().unwrap().push(u.into()); Ok(b"photos/001.jpg\tp/\xd5\xd5\xc6\xac.jpg\n".to_vec()) } }
 
 #[test]
 fn a_list_in_another_encoding_is_fetched_once() {
@@ -205,7 +205,8 @@ fn downloads_end_with_their_plugin() {
     b.host.remove("bad");
     b.host.step(600_000);
     let n = b.web.0.lock().unwrap().len();
-    assert!((3..=5).contains(&n), "{n}");
+    // Eight at a time.
+    assert!((24..=40).contains(&n), "{n}");
     // Asked for again, they still come.
     b.host.puppet(&toml, &f.0).unwrap();
     assert!(b.host.hub().ask_file("bad", "299.jpg").is_err());
@@ -217,7 +218,7 @@ fn downloads_end_with_their_plugin() {
 fn a_store_has_a_bound() {
     let d = Folder::new("big");
     let mut s = Store::open(d.0.join("store.bin")).unwrap().0;
-    assert!(s.set("n", Some(&vec![0; 3 << 20])).is_ok() && s.set("m", Some(&vec![0; 2 << 20])).is_err());
+    assert!(s.set("n", Some(&vec![0; 5 << 20])).is_ok() && s.set("m", Some(&vec![0; 4 << 20])).is_err());
 }
 
 /// What was compiled is kept, and neither another plugin nor a damaged file is taken for it.

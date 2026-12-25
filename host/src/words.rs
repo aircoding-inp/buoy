@@ -8,7 +8,7 @@ pub const IMAGES: &[&str] = &["icon", "photo"];
 pub const ARROWS: &[&str] = &["arrow"];
 pub const OUTLINES: &[&str] = &["pick", "drop"];
 pub const MARKS: &[&str] = &["stop", "next", "way"];
-pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "items@1"];
+pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "items@1", "map@1"];
 pub const FORMS: &[&str] = &["choice@1", "home@1"];
 
 /// Who the host is for. A plugin's author wants to be stopped at a mistake, a player does not.
@@ -35,6 +35,7 @@ pub fn fact(name: &str, payload: &str) -> Result<(), String> {
         "position@1" => form(&v, name, "chart:t floor:t or:l x:n y:n turn:n sure:n"),
         "places@1" => form(&v, name, "file:t version:t"),
         "items@1" => { form(&v, name, "whole:b items:l")?; each(&v, name, "items", "name:t count:n seen-ms:n") }
+        "map@1" => form(&v, name, "chart:t x:n y:n wide:n high:n"),
         "taken@1" => form(&v, name, "left:l taken:l"),
         _ => Ok(()),
     }

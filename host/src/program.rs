@@ -4,14 +4,19 @@
 //! The page gets everything as one JSON value whenever something in it has changed, and sends back what the player does as
 //! `{"do": …}`. `Program::order` lists what it may send.
 
+mod plaza;
+/// Unix time in milliseconds.
+pub fn now_ms() -> u64 { plaza::now_ms() }
+
 use crate::draw::{paint::Painter, skin::Skin};
-use crate::files::{self, Net, Where};
+use crate::files::{self, Files, Net, Where};
 use crate::host::{Host, Source};
 use crate::hub::{Game, Hub, Options, Stage};
 use crate::live::{Sight, show};
 use crate::manifest::{Manifest, Window};
 use crate::overlay::{Own, Panel, Pictures, Scene};
 use crate::picture::{Image, Rect};
+use crate::shop::{Address, News};
 use crate::words::{self, For};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +32,8 @@ pub enum Msg {
     Do(Value),
     /// Whether there is a window that wants to know.
     Window(bool),
+    /// From the thread that fetches plugins and the program.
+    Shop(News),
     Quit,
 }
 
@@ -54,6 +61,10 @@ pub struct World {
     /// Which of these windows are there.
     pub there: Box<dyn Fn(&[&Window]) -> Vec<bool> + Send>,
     pub net: Box<dyn Fn() -> Result<Box<dyn Net>, String> + Send>,
+    pub shop: Address,
+    /// The folder with the program's own files, if it may renew them, and how it begins anew.
+    pub program: Option<PathBuf>,
+    pub again: Box<dyn Fn() -> Result<(), String> + Send>,
     /// Whether the overlay is shown.
     pub overlay: bool,
     /// The page's JSON.
@@ -67,7 +78,11 @@ pub struct World {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept { /// The one chosen last.
-    game: String, games: BTreeMap<String, Of> }
+    game: String, games: BTreeMap<String, Of>,
+    /// The player does not want it to look for new versions by itself; when it did last, in Unix milliseconds.
+    quiet: bool, looked: u64,
+    /// It begins anew in the middle of renewing everything: the plugins may have waited for it.
+    renews: bool }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Of {
@@ -129,7 +144,8 @@ const PART: (f32, f32, f32, f32) = (0.26, 0.14, 0.60, 0.72);
 
 pub struct Program {
     world: World,
-    wake: Wake,
+    line: Line,
+    shop: plaza::Shop,
     inbox: Option<Receiver<Msg>>,
     kept: Kept,
     plugins: BTreeMap<String, Found>,
@@ -165,9 +181,11 @@ impl Program {
                 Kept::default()
             }),
         };
-        let mut p = Program { world, wake: wake.clone(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says };
+        let line = Line { send, wake };
+        let mut p = Program { world, line: line.clone(), shop: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says };
         p.scan();
-        (p, Line { send, wake })
+        p.remember();
+        (p, line)
     }
 
     /// Until told to quit.
@@ -198,6 +216,7 @@ impl Program {
                     self.told.1.clear();
                     if !on { self.show_panels(false); self.told.0 = None; }
                 }
+                Some(Msg::Shop(n)) => { if let Err(e) = self.news(&mut open, n) { self.says = (self.says.0 + 1, e); } }
                 Some(Msg::Do(v)) => {
                     self.told.0 = None;
                     if let Err(e) = self.order(&mut open, &v) { self.says = (self.says.0 + 1, e); }
@@ -255,7 +274,7 @@ impl Program {
         let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()) };
         let mut host = Host::new(options, Box::new(gate), (self.world.net)()?, None)?;
         if self.world.overlay { host.show(sight, show::Options { keys: true, moves: true }); }
-        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(host.waker()));
+        *self.line.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(host.waker()));
         let seen = panels(&std::fs::read(self.state(game).join("panels.json")).unwrap_or_default());
         let mut o = Open { game: game.into(), on, faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None };
         self.kept.game = game.into();
@@ -263,8 +282,10 @@ impl Program {
         // The page shows the game at once; what its plugins have to say follows.
         self.tell(Some((&host, &o)));
         let off = self.of(game).off.clone();
+        let bringer = m.id.clone();
         for id in std::iter::once(m.id).chain(self.functions(game).into_iter().filter(|f| !off.contains(f))) { self.add(&mut host, &mut o, &id); }
         *open = Some((host, o));
+        for id in std::iter::once(bringer).chain(self.functions(game)) { let _ = self.data_again(game, &id, false); }
         Ok(())
     }
     fn add(&self, host: &mut Host, o: &mut Open, id: &str) {
@@ -276,7 +297,7 @@ impl Program {
         let Some((host, mut o)) = open.take() else { return };
         self.left(&host, &mut o);
         self.world.guides.store(false, Relaxed);
-        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.line.wake.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(host);
         self.show_panels(false);
         self.images.clear();
@@ -307,6 +328,7 @@ impl Program {
             if due && walks && self.of(&o.game).ground == Ground::Last { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join("last.png")); }
         }
         if !self.window { return; }
+        self.look_now_and_then();
         if self.looked.is_none_or(|l| l.elapsed() >= LOOK) {
             self.looked = Some(Instant::now());
             let games: Vec<(String, &Window)> = self.manifests().filter_map(|m| m.game.as_ref()).map(|g| (g.id.clone(), &g.window)).collect();
@@ -322,7 +344,7 @@ impl Program {
     }
     fn tell(&mut self, open: Option<(&Host, &Open)>) {
         if !self.window { return; }
-        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "says": [self.says.0, self.says.1] }).to_string();
+        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1] }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -370,19 +392,19 @@ impl Program {
             // Agreed to for all sources of a plugin at once.
             if added && !m.data.is_empty() {
                 let names = |whole: bool| { let mut all: Vec<&str> = m.data.iter().filter(|d| d.whole || !whole).map(|d| if d.name.is_empty() { m.name.as_str() } else { &d.name }).collect(); all.dedup(); all.join("、") };
-                let mut from: Vec<&str> = m.data.iter().flat_map(|d| d.from.all()).filter_map(|f| f.trim_start_matches("https://").split('/').next()).collect();
+                let mut from: Vec<&str> = m.data.iter().flat_map(|d| d.from.all()).filter_map(|f| f.trim_start_matches("https://").split('/').next()).map(site).collect();
                 from.sort();
                 from.dedup();
                 let (all, missing, why) = h.hub().whole(&id);
-                asked.push(json!({ "plugin": id, "name": names(false), "from": from.join("、"), "on": self.of(&o.game).fetch.get(&id), "whole": names(true), "all": all, "missing": missing, "why": why }));
+                let live = self.data_state(&o.game, &m);
+                asked.push(json!({ "plugin": id, "name": names(false), "from": from.join("、"), "on": self.of(&o.game).fetch.get(&id), "whole": names(true), "all": all, "missing": missing, "why": why, "live": live }));
             }
             plugins.push(json!({ "id": id, "name": m.name, "function": is_function, "added": added, "stage": stage, "why": why, "home": home, "choice": choice, "settings": settings, "keys": keys }));
         }
-        let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
         let on = o.on.load(Relaxed);
         let state = match o.state { _ if !on => "off", Game::Gone => "gone", Game::Covered => "covered", Game::Front => "front" };
         let moves = h.hub().press("", "").unwrap_or_default().to_string();
-        json!({ "game": o.game, "state": state, "plugins": plugins, "bad": bad, "fetch": asked, "moves": moves, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
+        json!({ "game": o.game, "state": state, "plugins": plugins, "fetch": asked, "moves": moves, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
     }
     /// The page's name for a picture of a plugin.
     fn image(&mut self, h: &Host, plugin: &str, file: &str) -> Option<String> {
@@ -453,6 +475,12 @@ impl Program {
             "leave" => { if open.as_ref().is_some_and(|o| !o.1.on.load(Relaxed)) { self.close(open); } return Ok(()) }
             "say" => return Err(t("text").into()),
             "scan" => { self.scan(); return Ok(()) }
+            "plaza" => { self.scan(); return self.plaza_opened() }
+            "look" => return self.look(),
+            "quiet" => { self.kept.quiet = on; self.keep(); return Ok(()) }
+            "get" => return self.get(open, t("game"), t("id")),
+            "remove" => return self.remove(open, t("game"), t("id")),
+            "renew" => return self.renew(open, v["what"] == "program"),
             "ground" => return self.set_ground(t("game"), t("how"), t("file")),
             _ => {}
         }
@@ -466,7 +494,16 @@ impl Program {
             }
             // To its page, which has events of its own.
             "page" => { let value = match &v["value"] { Value::String(s) => s.clone(), v => v.to_string() }; host.hub().page(plugin, id, &value)?; }
-            "set" => host.hub().set_setting(plugin, id, t("value"))?,
+            "set" => {
+                host.hub().set_setting(plugin, id, t("value"))?;
+                // Other data: the plugins begin anew with it.
+                if self.plugins.get(plugin).and_then(|f| f.is.as_ref().ok()).is_some_and(|m| m.chooses(id)) {
+                    let game = o.game.clone();
+                    let own = self.pause(open, &game, true);
+                    return self.go_on(open, own);
+                }
+            }
+            "data" => { let game = o.game.clone(); return self.data_again(&game, plugin, true); }
             "key" => host.hub().set_key(plugin, id, t("press"))?,
             "put" => {
                 let mut hub = host.hub();
@@ -476,12 +513,6 @@ impl Program {
             }
             "panels" => self.show_panels(on),
             "fetch" => { self.of(&o.game).fetch.insert(plugin.into(), on); self.keep(); host.hub().let_fetch(plugin, on); }
-            "function" => {
-                let off = &mut self.of(&o.game).off;
-                if on { off.remove(id); } else { off.insert(id.into()); }
-                self.keep();
-                if on { self.add(host, o, id); } else { host.remove(id); o.faults.remove(id); o.seen.retain(|k, _| k.0 != id); }
-            }
             "again" => self.add(host, o, plugin),
             other => return Err(format!("unknown order \"{other}\"")),
         }
@@ -508,6 +539,13 @@ fn face(folder: &Path, m: Option<&Manifest>) -> Value {
     [("title", own.title), ("number", own.number), ("text", own.text)].into_iter().map(|(n, f)| (n.to_string(), json!(f))).chain(colors).collect::<serde_json::Map<_, _>>().into()
 }
 
+/// Whose a host is: its last two names, or three below such as "com.cn".
+fn site(host: &str) -> &str {
+    let mut dots = host.rmatch_indices('.').map(|d| d.0);
+    let (Some(last), Some(second)) = (dots.next(), dots.next()) else { return host };
+    let at = if host.len() - last == 3 && last - second <= 4 { dots.next() } else { Some(second) };
+    at.map_or(host, |a| &host[a + 1..])
+}
 fn number(page: &str) -> Option<(f64, String)> { let v: Value = serde_json::from_str(page).ok()?; Some((v["number"].as_f64()?, v["note"].as_str()?.into())) }
 
 /// The places of all names of pictures in a page.

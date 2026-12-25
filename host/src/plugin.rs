@@ -272,6 +272,24 @@ impl Ctx {
         let r = self.shared.hub().room(&self.me, what, id);
         r.or_else(|e| stop(format!("{at}: {e}")))
     }
+    /// A search for a map that fills the picture.
+    fn large(&mut self, name: &'static str, call: &'static str, said: String, id: String, on: Resource<Sheets>, view: Resource<Frame>, near: Vec<atlas::Place>, find: impl FnOnce(&[&search::Sheet], (usize, usize, &[u8]), &[search::Place], usize) -> Result<Vec<search::Place>, String> + Send + 'static) -> Res<()> {
+        let sheets = self.table.get(&on)?.0.clone();
+        let view = self.table.get(&view)?.0.clone();
+        self.room(call, "waiting searches", &id)?;
+        let mut h = self.call(call, || said);
+        let bad = near.len() > 16 || near.iter().any(|p| p.sheet as usize >= sheets.len() || ![p.at.x, p.at.y, p.scale].iter().all(|n| n.is_finite()));
+        let near: Vec<search::Place> = near.into_iter().map(Into::into).collect();
+        let threads = self.shared.threads;
+        h.ask(&self.me, &id, name, name == "align" && !near.is_empty(), Box::new(move || {
+            if bad { return Err("`near` has more than 16 places, a sheet that is not there, or a place that cannot be".into()); }
+            let gray = view.read(view.whole(), (view.at.w, view.at.h), Format::Gray8);
+            find(&sheets.iter().collect::<Vec<_>>(), (view.at.w as usize, view.at.h as usize, &gray), &near, threads)
+        }));
+        drop(h);
+        self.shared.searches.ring();
+        Ok(())
+    }
     fn look(&self, word: &str, known: &'static [&'static str]) -> Res<&'static str> { look(self.who(), word, known).or_else(stop) }
     fn finite(&self, at: &str, n: &[f64]) -> Res<()> { if n.iter().all(|n| n.is_finite()) { Ok(()) } else { stop(format!("{at}: a number that is infinite or none")) } }
     /// Tells authors of a drawing that nobody sees.
@@ -406,21 +424,15 @@ impl atlas::Host for Ctx {
         Ok(())
     }
     fn align(&mut self, id: String, on: Resource<Sheets>, view: Resource<Frame>, near: Vec<atlas::Place>) -> Res<()> {
-        let sheets = self.table.get(&on)?.0.clone();
-        let view = self.table.get(&view)?.0.clone();
-        self.room("atlas.align", "waiting searches", &id)?;
-        let mut h = self.call("atlas.align", || format!("{id} near {}", near.len()));
-        let bad = near.len() > 16 || near.iter().any(|p| p.sheet as usize >= sheets.len() || ![p.at.x, p.at.y, p.scale].iter().all(|n| n.is_finite()));
-        let near: Vec<search::Place> = near.into_iter().map(Into::into).collect();
-        let threads = self.shared.threads;
-        h.ask(&self.me, &id, "align", !near.is_empty(), Box::new(move || {
-            if bad { return Err("`near` has more than 16 places, a sheet that is not there, or a place that cannot be".into()); }
-            let gray = view.read(view.whole(), (view.at.w, view.at.h), Format::Gray8);
-            Ok(search::align(&sheets.iter().collect::<Vec<_>>(), (view.at.w as usize, view.at.h as usize, &gray), &near, threads))
-        }));
-        drop(h);
-        self.shared.searches.ring();
-        Ok(())
+        let said = format!("{id} near {}", near.len());
+        self.large("align", "atlas.align", said, id, on, view, near, |on, view, near, threads| Ok(search::align(on, view, near, threads)))
+    }
+    fn survey(&mut self, id: String, on: Resource<Sheets>, view: Resource<Frame>, near: Vec<atlas::Place>, least: f64, most: f64) -> Res<()> {
+        let said = format!("{id} near {} from {least} to {most}", near.len());
+        self.large("survey", "atlas.survey", said, id, on, view, near, move |on, view, near, threads| {
+            if !(least > 0.0 && most >= least && most <= least * 100.0) { return Err("`least` is above 0, `most` is no less and at most 100 times that".into()); }
+            Ok(search::survey(on, view, near, (least, most), threads))
+        })
     }
     fn places(&mut self, id: String) -> Res<Result<Vec<atlas::Place>, String>> {
         let r = self.call("atlas.places", || id.clone()).answer(&self.me, &id);

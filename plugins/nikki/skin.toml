@@ -1,0 +1,35 @@
+# Warm paper, round, with rose and gold.
+[plate]
+fill = "#4a3f4ee0"
+corner = 14
+[text]
+color = "#f7eee9"
+[title]
+font = ["Noto Serif SC", "STZhongsong", "SimSun"]
+weight = 700
+color = "#fff4ee"
+[note]
+color = "#d6c6cb"
+[number]
+color = "#f2c6a0"
+weight = 700
+[arrow]
+color = "#f2c6a0"
+[pick]
+color = "#ffd9e2"
+[path]
+color = "#ffd9e2"
+[next]
+fill = "#4a3f4ee6"
+color = "#ffd9e2"
+[way]
+fill = "#4a3f4ee6"
+color = "#a9dfe6"
+
+[window]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
+color = "#fff4ee"
+accent = "#f0b9c4"
+shade = "#2a2029"
+sky = "#8d7f9c"
+ground = "#5a4a55"

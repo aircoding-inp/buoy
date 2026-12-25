@@ -1,0 +1,55 @@
+id = "wuwa"
+name = "鸣潮"
+version = "0.1.0"
+interface = "0.3.2"
+
+gives = ["position@1", "places@1", "map@1"]
+
+[game]
+id = "wuwa"
+skin = "skin.toml"
+window = { class = "UnrealWindow", title = ["鸣潮", "Wuthering Waves"] }
+
+[[screen]]
+id = "walking"
+fact = "position@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Nothing on it stays as it is: with each new version of its pictures the old ones are gone.
+[[data]]
+id = "index"
+name = "地图"
+from = "https://api.kurobbs.com/map/core"
+list = "index.txt"
+whole = true
+live = true
+
+[[data]]
+id = "places"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap"
+list = "places.txt"
+whole = true
+live = true
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap/tiles"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap/tiles"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://web-static.kurobbs.com"
+list = "icons.txt"

@@ -74,7 +74,18 @@ i,em{font-style:normal}
 /* functions of a game */
 .fn .v{font-family:var(--title);font-weight:800;letter-spacing:.02em}.fn:hover .v{color:var(--hi)}
 .fn .n b{font:400 1em/1 var(--number);font-variant-numeric:lining-nums;margin-right:.18em}.fn .n i{font-size:.5em;font-weight:600}
-.free{opacity:.5}.free:hover{opacity:1}.plus{opacity:.8}.plus:hover,.plus:focus-visible{opacity:1;color:var(--hi)}
+.plus{opacity:.8}.plus:hover,.plus:focus-visible{opacity:1;color:var(--hi)}
+
+/* the plaza */
+.shelf{background:color-mix(in srgb,var(--shade) 82%,#fff);font-size:max(14px,calc(var(--u)*16px))}
+.shelf button,.about button{padding:6px 0}.shelf button:hover,.about .row>button:hover{color:var(--hi)}
+.game{display:flex;align-items:flex-start;gap:20px;border-bottom:1px solid color-mix(in srgb,var(--ink) 18%,transparent);padding:calc(var(--u)*13px) 0}
+.game>.gname{flex:1 1 0;font-size:calc(var(--u)*25px);line-height:calc(var(--u)*36px);padding:0!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plugs{flex:0 0 58%}.plug{display:flex;align-items:center;gap:calc(var(--u)*22px);min-height:calc(var(--u)*36px)}.plug>span:first-child{flex:1;white-space:nowrap}
+.tag{margin-left:10px;padding:1px 6px 2px;font-size:12px;border:1px solid color-mix(in srgb,var(--ink) 45%,transparent)}
+.dim{opacity:.62;white-space:nowrap}.yes{color:#ffd25e}.plug>.yes:hover,.about .row>.yes:hover{color:#ffe6a6}
+.coming{position:relative;flex:none;width:9.5em;padding-bottom:5px;border-bottom:2px solid color-mix(in srgb,var(--ink) 25%,transparent);text-align:right;font-variant-numeric:tabular-nums}.coming i{position:absolute;left:0;bottom:-2px;height:2px;background:#ffd25e;transition:width .2s linear}.coming b{font-weight:600}
+.soon{padding:calc(var(--u)*20px) 0 calc(var(--u)*14px)}.soon p{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:8px;opacity:.8;line-height:1.7}
 
 /* choice */
 .tabs{display:flex;align-items:baseline;gap:calc(var(--u)*34px)}.tab{position:relative;padding-bottom:calc(var(--u)*9px)}.tab:not(.on){opacity:.72}.tab:hover{opacity:1}

@@ -4,6 +4,7 @@ use crate::contract::{self, Area, Corner};
 use crate::{keys, picture};
 use crate::words::{self, For};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -32,7 +33,9 @@ pub struct Setting { pub id: String, pub name: String, pub default: toml::Value,
     #[serde(default)] pub choices: Vec<(String, String)> }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Screen { pub game: Option<String>, pub id: String, pub looks: Vec<Look> }
+pub struct Screen { pub game: Option<String>, pub id: String, #[serde(default)] pub looks: Vec<Look>,
+    /// Instead of looks: it is open while this fact of the plugin's own is there.
+    pub fact: Option<String> }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Look { pub at: (String, f32, f32, f32, f32), pub file: String, pub score: f32 }
@@ -41,7 +44,11 @@ pub struct Look { pub at: (String, f32, f32, f32, f32), pub file: String, pub sc
 pub struct Data { pub id: String, /// What the player reads when he is asked whether it may be fetched.
     #[serde(default)] pub name: String, pub from: From, pub list: String,
     /// Without it the plugin can do nothing: it starts when all of it is there.
-    #[serde(default)] pub whole: bool }
+    #[serde(default)] pub whole: bool,
+    /// Its author changes it in place: it is fetched again now and then.
+    #[serde(default)] pub live: bool,
+    /// Only while this setting has this value.
+    pub when: Option<(String, String)> }
 /// One address, or several that have the same; the next one is tried when one fails.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -54,6 +61,13 @@ pub struct Game { pub id: String, pub window: Window, pub skin: Option<String> }
 #[serde(deny_unknown_fields)]
 pub struct Window { pub class: String, pub title: Vec<String> }
 
+/// Whether a plugin made for this version of the interface runs here.
+pub fn offered(v: (u32, u32, u32)) -> bool {
+    let own = contract::version();
+    // Before 1.0 the second number is what may break.
+    v.0 == own.0 && (v.0 != 0 || v.1 == own.1) && v <= own
+}
+
 /// Names that Windows keeps for devices.
 const RESERVED: &[&str] = &["nul", "con", "aux", "prn"];
 
@@ -65,8 +79,7 @@ impl Manifest {
         let Made { interface } = toml::from_str(text).map_err(|e| e.to_string())?;
         let v = contract::parts(&interface).ok_or(format!("interface \"{interface}\" is not a version such as \"0.3\""))?;
         let own = contract::version();
-        // Before 1.0 the second number is what may break.
-        if v.0 != own.0 || (v.0 == 0 && v.1 != own.1) || v > own {
+        if !offered(v) {
             return Err(format!("made for interface {interface}, this program offers {}.{}.{}", own.0, own.1, own.2));
         }
         let m: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -89,16 +102,28 @@ impl Manifest {
             s.takes(&t).map_err(|e| format!("setting \"{}\": `default`: {e}", s.id))?;
         }
         for s in &m.screen {
-            if s.looks.is_empty() { return Err(format!("screen \"{}\" has no `looks`", s.id)); }
+            match &s.fact {
+                Some(f) if !s.looks.is_empty() || !m.gives.contains(f) => return Err(format!("screen \"{}\": `fact` stands for `looks` and is one of `gives`", s.id)),
+                None if s.looks.is_empty() => return Err(format!("screen \"{}\" has no `looks`", s.id)),
+                _ => {}
+            }
             if s.game.is_none() && m.game.is_none() { return Err(format!("screen \"{}\": of which `game`?", s.id)); }
             for l in &s.looks { l.area()?; if !(0.3..=1.0).contains(&l.score) { return Err(format!("{}: a `score` of {}; from 0.3 to 1, or anything would match", l.file, l.score)); } }
         }
         if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
         if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| !f.starts_with("https://"))) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
+        for d in &m.data { if let Some((setting, value)) = &d.when {
+            let s = m.setting.iter().find(|s| s.id == *setting).ok_or_else(|| format!("data source \"{}\": `when`: {}", d.id, words::unknown("setting", setting, &m.setting.iter().map(|s| s.id.as_str()).collect::<Vec<_>>())))?;
+            s.takes(value).map_err(|e| format!("data source \"{}\": `when`: {e}", d.id))?;
+        } }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
         Ok(m)
     }
 
+    /// The data sources that count with these settings.
+    pub fn sources(&self, settings: &BTreeMap<String, String>) -> Vec<Data> { self.data.iter().filter(|d| d.when.as_ref().is_none_or(|(s, v)| settings.get(s) == Some(v))).cloned().collect() }
+    /// Whether this setting decides about data sources: then the plugin begins anew with it.
+    pub fn chooses(&self, setting: &str) -> bool { self.data.iter().any(|d| d.when.as_ref().is_some_and(|w| w.0 == setting)) }
     /// The facts it may read.
     pub fn reads(&self) -> impl Iterator<Item = &String> { self.needs.iter().chain(&self.uses) }
     /// Whether its `awake-on` names this screen.
@@ -111,7 +136,7 @@ impl Manifest {
 }
 
 /// They become names of folders and files.
-fn wrong(what: &str, id: &str) -> Option<String> {
+pub fn wrong(what: &str, id: &str) -> Option<String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') { return Some(format!("{what} id \"{id}\": letters a to z, digits, - and _ only")); }
     let device = RESERVED.contains(&id) || ["com", "lpt"].iter().any(|d| id.strip_prefix(d).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok()));
     (id.len() > 40 || device).then(|| format!("{what} id \"{id}\": Windows takes no such folder, or it is longer than 40"))
@@ -170,10 +195,12 @@ mod tests {
         let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
         assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
         let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if r.starts_with('[') || r.contains(" = ") => r, _ => l }).fold(String::new(), |a, l| a + l + "\n");
-        let m = Manifest::read(&all.replace("default = true", "default = \"long\""), For::Developer).unwrap();
+        let m = Manifest::read(&all.replace("default = true", "default = \"long\"").replace("gives = []", "gives = [\"position@1\"]"), For::Developer).unwrap();
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
+        let all = all.replace("gives = []", "gives = [\"position@1\"]");
         assert!(Manifest::read(&all, For::Developer).unwrap_err().contains("Known: short, long"));
-        assert_eq!(m.screens().next().unwrap().0, "silver:bag");
+        assert_eq!((m.screens().next().unwrap().0.as_str(), m.screen[1].fact.as_deref()), ("silver:bag", Some("position@1")));
+        assert!(m.data[0].live && m.chooses("hint") && m.sources(&[("hint".into(), "short".into())].into()).is_empty());
         assert_eq!((m.data[0].list.as_str(), m.data[0].from.all().len(), m.data[0].whole), ("files.txt", 2, true));
         assert!(m.game.unwrap().window.title.contains(&"SilverPalace".to_string()));
     }
@@ -185,6 +212,9 @@ mod tests {
         assert!(bad("\"0.3\"", "\"0.9\"").contains("0.9"));
         assert!(Manifest::read(&format!("{EXAMPLE}\n[[data]]\nid = \"a\"\nfrom = \"http://example.org\"\nlist = \"l\""), For::Player).unwrap_err().contains("https://"));
         assert!(Manifest::read(&format!("{EXAMPLE}\n[[data]]\nid = \"a\"\nfrom = [\"https://example.org\", \"http://example.org\"]\nlist = \"l\""), For::Player).unwrap_err().contains("https://"));
+        let with = |more: &str| Manifest::read(&format!("{EXAMPLE}\n{more}"), For::Player);
+        assert!(with("[[data]]\nid = \"a\"\nfrom = \"https://example.org\"\nlist = \"l\"\nwhen = [\"map\", \"x\"]").unwrap_err().contains("map"));
+        assert!(with("[[screen]]\ngame = \"g\"\nid = \"a\"\nfact = \"position@1\"").unwrap_err().contains("gives"));
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));

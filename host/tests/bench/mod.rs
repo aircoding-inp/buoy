@@ -39,7 +39,7 @@ impl Source for Screen {
 #[derive(Clone, Default)]
 pub struct Web(pub Arc<Mutex<Vec<String>>>);
 impl Net for Web {
-    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+    fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         self.0.lock().unwrap().push(url.into());
         if url.contains("missing") { return Err("404".into()); }
         if url.ends_with("files.txt") { return Ok((1..=40).map(|i| format!("photos/{i:03}.jpg\tp/{i}.jpg\n")).chain(["missing.bin\tp/missing.bin\n".to_string()]).collect::<String>().into_bytes()); }

@@ -1,0 +1,158 @@
+# Every game the plaza lists. `by`: the plugin that brings the game; `plugins`: what can be had in it, `trial` if it has not been
+# tried in the real game yet. A game without plugins is one that nobody has made any for.
+
+[[game]]
+id = "silver"
+name = "白银之城"
+by = "silver"
+plugins = [{ id = "collect" }]
+
+[[game]]
+id = "genshin"
+name = "原神"
+by = "genshin"
+plugins = [{ id = "collect", trial = true }]
+
+[[game]]
+id = "starrail"
+name = "崩坏：星穹铁道"
+by = "starrail"
+plugins = [{ id = "collect", trial = true }]
+
+[[game]]
+id = "zzz"
+name = "绝区零"
+plugins = []
+
+[[game]]
+id = "wuwa"
+name = "鸣潮"
+by = "wuwa"
+plugins = [{ id = "collect", trial = true }]
+
+[[game]]
+id = "endfield"
+name = "明日方舟：终末地"
+by = "endfield"
+plugins = [{ id = "collect", trial = true }]
+
+[[game]]
+id = "nikki"
+name = "无限暖暖"
+by = "nikki"
+plugins = [{ id = "collect", trial = true }]
+
+[[game]]
+id = "honkai3"
+name = "崩坏3"
+plugins = []
+
+[[game]]
+id = "arknights"
+name = "明日方舟"
+plugins = []
+
+[[game]]
+id = "bluearchive"
+name = "蔚蓝档案"
+plugins = []
+
+[[game]]
+id = "nte"
+name = "异环"
+plugins = []
+
+[[game]]
+id = "ananta"
+name = "无限大"
+plugins = []
+
+[[game]]
+id = "tof"
+name = "幻塔"
+plugins = []
+
+[[game]]
+id = "starresonance"
+name = "星痕共鸣"
+plugins = []
+
+[[game]]
+id = "pgr"
+name = "战双帕弥什"
+plugins = []
+
+[[game]]
+id = "snowbreak"
+name = "尘白禁区"
+plugins = []
+
+[[game]]
+id = "gfl2"
+name = "少女前线2：追放"
+plugins = []
+
+[[game]]
+id = "azurlane"
+name = "碧蓝航线"
+plugins = []
+
+[[game]]
+id = "reverse1999"
+name = "重返未来：1999"
+plugins = []
+
+[[game]]
+id = "nikke"
+name = "胜利女神：新的希望"
+plugins = []
+
+[[game]]
+id = "strinova"
+name = "卡拉彼丘"
+plugins = []
+
+[[game]]
+id = "aethergazer"
+name = "深空之眼"
+plugins = []
+
+[[game]]
+id = "deepspace"
+name = "恋与深空"
+plugins = []
+
+[[game]]
+id = "onmyoji"
+name = "阴阳师"
+plugins = []
+
+[[game]]
+id = "fgo"
+name = "命运－冠位指定"
+plugins = []
+
+[[game]]
+id = "priconne"
+name = "公主连结"
+plugins = []
+
+[[game]]
+id = "umamusume"
+name = "赛马娘"
+plugins = []
+
+[[game]]
+id = "wuhua"
+name = "物华弥新"
+plugins = []
+
+[[game]]
+id = "duetnightabyss"
+name = "二重螺旋"
+plugins = []
+
+[[game]]
+id = "azurpromilia"
+name = "蓝色星原：旅谣"
+plugins = []
