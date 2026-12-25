@@ -1,7 +1,7 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3.3"
+interface = "0.3.4"
 
 needs = ["position@1"]
 gives = ["items@1"]
@@ -16,6 +16,10 @@ default = "F8"
 id = "word"
 name = "word"
 default = "a"
+
+[[panel]]
+id = "p"
+name = "panel"
 
 [[screen]]
 id = "sign"

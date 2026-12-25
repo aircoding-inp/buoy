@@ -1,411 +1,313 @@
 // The program's window. The host sends everything it knows as one value whenever something in it changes, see program.rs;
 // what the player does goes back as `{do: …}`.
-import { arrow, clamp, cross, css, display, esc, ink, large, pole, px, ring } from './marks.js';
-import { shade } from './shade.js';
-
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const win = $('#win'), ui = $('#ui'), topb = $('#top'), scenes = $('#scenes'), over = $('#over');
-const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const win = $('#win'), view = $('#view'), bar = $('#bar'), over = $('#over');
 const tell = m => chrome.webview.postMessage(m);
-const COLORS = { ink: 'color', hi: 'accent', shade: 'shade', sky: 'sky', ground: 'ground' };
-const ADD = { id: '', name: '插件广场', face: { title: [], number: [], text: [], color: '#ffffffff', accent: '#ffffffff', shade: '#0c1015ff', sky: '#414d57ff', ground: '#20282fff' } };
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`);
+const sum = (l, f) => l.reduce((a, x) => a + f(x), 0), percent = d => `${Math.floor(d * 100)}%`;
+const mb = n => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`;
+const clear = name => name.replaceAll('·', '');
 
 /** On every page: whoever paid for the program has to see that somebody cheated them. */
-const FREE = '<div id="free"><b>免费软件，花钱买的就是被骗了</b>QQ 群 1134761752</div>';
+const FREE = '<div id="free">免费软件，花钱买的就是被骗了<span>QQ 群 1134761752</span></div>';
+/** The page of a game on how it looks there; all its other pages are called after their plugin. */
+const SHOW = ':show';
 
 /** What the host knows, and what only the window does. */
 let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} } };
-const S = { view: 'pick', game: '', focus: 0, fn: '', group: 0, recent: false, ask: null, sure: null, back: '', key: null, from: 'home', said: 0, drag: false };
+const S = { view: 'pick', game: '', first: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, ask: null, sure: null, key: null, said: 0, note: '', drag: false };
 
-const games = () => [...M.games, ADD], game = () => M.games.find(g => g.id === S.game) || ADD;
-const open = () => M.open?.game === S.game ? M.open : null;
-const plugins = () => open()?.plugins || [], fn = () => plugins().find(p => p.id === S.fn);
+const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
+const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
+/** The function whose page is seen, or the first that has something to choose: the foot stays the same on every page of a game. */
+const fn = () => functions().find(p => p.id === S.tab) || functions().find(p => p.choice) || functions()[0];
+const tab = () => S.tab === SHOW || !functions().length ? SHOW : fn().id;
 const running = () => !!open() && open().state !== 'off';
-const fonts = (list, last) => [...list.map(f => `"${f.replace(/["\\;{}<>]/g, '')}"`), `"${last}"`, 'sans-serif'].join(',');
-const face = g => g.look ??= { title: fonts(g.face.title, 'Microsoft YaHei UI'), number: fonts(g.face.number, 'Segoe UI'), text: fonts(g.face.text, 'Microsoft YaHei UI') };
-const skin = g => Object.entries(COLORS).map(([k, v]) => `--${k}:${g.face[v]}`).concat(Object.entries(face(g)).map(([k, v]) => `--${k}:${v.replaceAll('"', "'")}`)).join(';');
-const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+/** What a plugin cannot do without and is not there yet. */
+const lacking = () => open()?.fetch.find(f => f.missing);
 
-/* ---- geometry: every picture is put on the same horizon ---- */
-// Where the horizon and the player usually are in the pictures that the host takes, in shares.
-const HORIZON = .44, PLAYER = .4, DEPTH = 1.3, TITLE = 430;
-let W, H, u, m, Y, P = {};
-function metrics() {
-  W = win.clientWidth; H = win.clientHeight; u = clamp(Math.min(W / 1180, H / 760), .78, 1.5); m = Math.max(34, 48 * u); Y = Math.round(H * .44);
-  win.style.setProperty('--u', u); win.style.setProperty('--m', m + 'px');
+const COLOR = /^#[0-9a-f]{6,8}$/i;
+/** How a game looks, as variables for style.css. */
+function look(g) {
+  if (!g?.face) return '';
+  const f = g.face, title = [...f.title.map(t => `'${t.replace(/["'\\;{}<>]/g, '')}'`), "'Microsoft YaHei UI'", 'sans-serif'].join(',');
+  return `--title:${title};` + ['color', 'accent', 'shade', 'sky', 'ground'].filter(n => COLOR.test(f[n])).map(n => `--${n}:${f[n]}`).join(';');
 }
-const heroX = () => W * (W < 1000 ? .36 : .385), slit = () => Math.round(104 * u);
-const panels = new Map();
-/** One panel for each game, kept as long as the game is there so that it can move. */
-function scene() {
-  const all = games();
-  for (const [id, e] of panels) if (!all.some(g => g.id === id)) { e.remove(); panels.delete(id); }
-  all.forEach(g => {
-    let e = panels.get(g.id);
-    if (!e) { e = document.createElement('div'); e.className = 'panel'; e.innerHTML = '<svg><path fill="none" stroke="#fff" stroke-opacity=".1"/></svg>'; panels.set(g.id, e); }
-    e.style.cssText += ';' + skin(g);
-    if (scenes.children[all.indexOf(g)] !== e) scenes.insertBefore(e, scenes.children[all.indexOf(g)] || null);
-    if (e.picture === g.picture) return;
-    e.picture = g.picture;
-    if (!g.picture) { e.img?.remove(); e.img = null; return; }
-    const i = new Image(); i.alt = ''; i.src = 'shelf/' + g.picture;
-    i.decode().then(() => { if (e.picture !== g.picture) return; e.img?.remove(); e.img = i; e.append(i); still(() => render(false, true)); }, () => {});
-  });
+/** The last picture of a game, or a colour in its place. */
+function pic(g, word = '') {
+  const listed = M.shop.games.find(s => s.id === g.id)?.color, tint = COLOR.test(listed) ? listed : g.face?.sky || `hsl(${[...g.id].reduce((a, c) => a * 31 + c.charCodeAt() >>> 0, 7) % 360} 30% 50%)`;
+  return `<div class="pic" style="--tint:${tint}">${g.picture ? `<img src="shelf/${esc(g.picture)}" decoding="sync" alt="">` : esc(word)}</div>`;
 }
-function layout() {
-  const all = games(), sw = slit(); let x = 0;
-  all.forEach((g, i) => {
-    const e = panels.get(g.id); let l, w;
-    if (S.view === 'pick') { w = i === S.focus ? W - sw * (all.length - 1) : sw; l = x; x += w; } else { w = g.id === S.game ? W : 0; l = i <= all.findIndex(g => g.id === S.game) ? 0 : W; }
-    Object.assign(e.style, { left: l + 'px', width: w + 'px' }); e.l = l; e.w = w;
-    const full = Math.max(w, sw), hero = S.view === 'pick' ? i === S.focus ? w * .66 : sw * .5 : heroX();
-    const ar = e.img ? e.img.naturalWidth / e.img.naturalHeight : 16 / 9, h = Math.max(Y / HORIZON, (H - Y) / (1 - HORIZON), full / ar), iw = h * ar;
-    const left = clamp(hero - iw * PLAYER, full - iw, 0);
-    P[g.id] = { l: left, t: Y - h * HORIZON, w: iw, h, vx: left + iw / 2, f: DEPTH * h };
-    if (e.img) Object.assign(e.img.style, { left: left + 'px', top: P[g.id].t + 'px', width: iw + 'px', height: h + 'px' });
-    else if (w) {
-      let a = '';
-      for (let k = 1; k < 16; k++) a += `M0 ${(Y + (H - Y) * 1.1 / k).toFixed(1)}H${w}`;
-      for (let k = -26; k <= 26; k++) a += `M${w / 2} ${Y}L${w / 2 + k * 150 * u} ${H}`;
-      $('path', e).setAttribute('d', a);
-    }
-  });
-}
-function behind(x) {
-  for (const g of games()) {
-    const e = panels.get(g.id), p = P[g.id]; if (e.w < 2) continue;
-    x.save(); x.beginPath(); x.rect(e.l, 0, e.w, H); x.clip();
-    if (e.img) x.drawImage(e.img, e.l + p.l, p.t, p.w, p.h);
-    else { x.fillStyle = g.face.sky; x.fillRect(e.l, 0, e.w, Y); x.fillStyle = g.face.ground; x.fillRect(e.l, Y, e.w, H - Y); }
-    x.restore();
-  }
-}
-
-/* ---- parts ---- */
-const num = (t, size, more = '') => `<span class="num" style="font-size:${px(size)};${more}">${t}</span>`;
-const of = ([g, t], a, b) => num(g, a) + num(`<i style="margin:0 .07em 0 .05em">/</i>${t}`, b);
-const sum = (l, f) => l.reduce((a, x) => a + f(x), 0);
 function when(at) {
   if (!at) return '';
   const d = new Date(at), day = t => new Date(t).setHours(0, 0, 0, 0), time = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, days = Math.round((day(Date.now()) - day(at)) / 864e5);
-  return days === 0 ? time : days === 1 ? `昨天 ${time}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  return days === 0 ? `今天 ${time}` : days === 1 ? `昨天 ${time}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
-let theta = 0, lies = null;
-/** The large button: the arrow, a word and a line below it. */
-function goButton({ word, g = game(), sub = '', live, vx, th, x = 0, off, why = '' }) {
-  const R = 68 * u, ax = m + x + R * 1.5, ay = H - m - R * 1.02, f = face(g).title, size = 58 * u, q = ink(word, f, size), lx = R * 3.02 + 18 * u, mid = R * 1.15;
-  lies = { ax, ay, R, hz: Y, vx, live }; theta = th;
-  return `<button id="go" class="go f ${live ? 'live' : ''}" ${off ? 'disabled' : ''} title="${esc(why)}" style="${css({ left: m + x - 10, top: ay - mid, width: R * 2.9 + 170 * u, height: R * 2.15 })}"><svg width="1" height="1" style="left:${px(ax - m - x + 10)};top:${px(mid)}">${arrow({ ...lies, th })}</svg>
-   <span class="lb t" style="${large(f, size)};${css({ left: lx - q.l, top: mid + (sub ? 8 : 20) * u - q.b - q.d })}">${esc(word)}</span>${sub ? `<span class="sub t" style="${css({ left: lx, top: mid + 28 * u, 'font-size': Math.max(14, 16 * u) })}">${esc(sub)}</span>` : ''}</button>`;
-}
-function turn(to) {
-  if (!lies || calm) return;
-  cancelAnimationFrame(turn.frame);
-  const from = theta, t0 = performance.now();
-  const step = t => { const k = clamp((t - t0) / 380, 0, 1), e = $('.go svg', ui); theta = from + (to - from) * (1 - (1 - k) ** 3); if (e) e.innerHTML = arrow({ ...lies, th: theta }); if (k < 1) turn.frame = requestAnimationFrame(step); };
-  turn.frame = requestAnimationFrame(step);
-}
-const toward = x => { const p = P[S.game]; return clamp(Math.atan((x - p.vx) / (p.f * .55)), -.9, .9); };
+
+/* ---- parts ---- */
+const svg = (w, h, d, more = '') => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="currentColor" ${more}><path d="${d}"/></svg>`;
+const TICK = svg(12, 10, 'M1 5l3.4 3.5L11 1', 'stroke-width="2.2"'), ARROW = '<svg width="17" height="19" viewBox="0 0 17 19"><path d="M16.6.4 9.6 18.6 7 11 .3 6.800z"/></svg>';
+const CROSS = svg(13, 13, 'M1 1l11 11m0-11L1 12', 'stroke-width="1.6"'), DOTS = '<svg width="18" height="4" fill="currentColor"><circle cx="2" cy="2" r="2"/><circle cx="9" cy="2" r="2"/><circle cx="16" cy="2" r="2"/></svg>';
+const lever = (attrs, name, on) => `<button class="sw ${on ? 'on' : ''}" ${attrs} role="switch" aria-checked="${!!on}" aria-label="${esc(name)}"></button>`;
+const seg = (attrs, all, now) => `<span class="seg">${all.map(([v, t]) => `<button class="${v === now ? 'on' : ''}" aria-pressed="${v === now}" ${attrs} data-value="${esc(v)}">${esc(t)}</button>`).join('')}</span>`;
+const row = (name, what, tip = '') => `<div class="row"><span title="${esc(tip)}">${esc(name)}</span>${what}</div>`;
+const progress = (d, text = percent(d)) => `<div class="bar" role="progressbar" aria-valuenow="${Math.floor(d * 100)}"><i style="width:${percent(d)}"></i><span class="num">${text}</span></div>`;
+const image = i => i ? `<img src="shelf/${esc(i)}" decoding="sync" alt="">` : '<i></i>';
 
 /* ---- choosing a game ---- */
+/** The one that is played comes first. It keeps its place as long as the page is seen. */
+const foremost = () => (M.games.find(g => g.id === M.open?.game && M.open.state !== 'off') || M.games.find(g => g.there) || M.games.find(g => g.id === M.last) || M.games[0])?.id || '';
 function pick() {
-  const all = games(), g = all[S.focus], e = panels.get(g.id), x = e.l + m;
-  const strips = all.map((k, i) => {
-    if (i === S.focus) return '';
-    const e = panels.get(k.id), last = k === ADD, size = (last ? 22 : 31) * u, high = clamp(k.name.length * size * 1.22, 120 * u, Y - 70 * u);
-    return `<div class="skin still" style="${skin(k)}"><div class="hz" style="${css({ top: Y, left: e.l, width: e.w, right: 'auto' })}"></div><button class="mast" data-f="${i}" style="left:${px(e.l + 32 * u)};top:${Y}px;--i:${i * 3}" aria-label="${esc(k.name)}">${pole(high, 0, k.there, u)}<span class="v t" style="${css({ left: 9 * u, top: -high, 'font-size': size })}">${esc(k.name)}</span>${last && M.shop.news ? `<span class="n t" style="${css({ left: 10 * u, top: 16 * u, 'font-size': 20 * u })}">${M.shop.news}</span>` : ''}<span class="hit" style="${css({ left: -32 * u, top: -Y + 44, width: e.w, height: H - 44 })}"></span></button></div>`;
-  }).join('');
-  if (g === ADD) return strips;
-  const run = M.open?.game === g.id && M.open.state !== 'off', live = run || g.there;
-  const stat = run ? '引导中' : g.there ? '游戏已打开' : when(g.last), dot = `<svg width="${26 * u}" height="${14 * u}" viewBox="0 0 26 14" style="margin-right:${px(9 * u)};vertical-align:-1px"><ellipse cx="13" cy="7" rx="11" ry="5" fill="var(--hi)" fill-opacity="${run ? 1 : .2}" stroke="var(--hi)" stroke-width="2"/></svg>`;
-  return strips + `<div class="skin still" style="${skin(g)}"><div class="hz" style="${css({ top: Y, left: e.l, width: e.w, right: 'auto' })}"></div>
-   <button class="f" id="enter" tabindex="-1" aria-hidden="true" style="${css({ left: e.l, top: 44, width: e.w, height: H - 44 })}"></button>${display(g.name, face(g).title, x, Y - 13 * u, e.w - m * 2, 200 * u)}
-   <div class="stat f" style="${css({ left: x, top: Y + 16 * u })}">${stat ? `<span class="t" style="margin-right:${px(26 * u)}">${live ? dot : ''}${stat}</span>` : ''}${g.home ? `<span class="t"><b>${g.home[1]}</b>${esc(g.home[2])}</span>` : ''}</div>${goButton({ word: '进入', g, live: run, vx: e.l + P[g.id].vx, th: .12, x: e.l })}</div>`;
-}
-
-/* ---- a game and what it can do ---- */
-/** What a plugin cannot do without and is not there yet. */
-const lacking = () => open()?.fetch.find(f => f.missing);
-function start() {
-  const p = plugins()[0], o = open(), run = running(), f = lacking();
-  if (f && !run) return { word: f.on ? '开始' : `下载${f.whole}`, sub: !f.on ? f.from : f.why ? '下载失败，稍后重试' : `正在下载${f.whole} ${f.all - f.missing}/${f.all}`, vx: P[S.game].vx, th: .12, off: !!f.on, why: f.on ? f.why || '' : `${f.name}，来自 ${f.from}` };
-  const why = p?.stage === 'stopped' ? p.why : '';
-  const sub = why ? '出错了' : !run ? '' : p?.stage === 'starts' ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state];
-  return { word: run ? '结束' : '开始', sub, live: run, vx: P[S.game].vx, th: run ? .62 : .12, off: !o, why };
-}
-const left = () => m + (TITLE + 36) * u;
-function home() {
-  const g = game(), list = plugins().filter(p => p.function && p.added), n = list.length;
-  const sl = Math.min(128 * u, (W - m - left()) / (n + .5)), high = 176 * u, big = t => Math.min(36 * u, sl * .5, high * .92 / (t.length * 1.18));
-  const mast = (i, name, attrs, below) => `<button class="mast fn" ${attrs} aria-label="${esc(name)}" style="left:${px(left() + i * sl)};top:${Y}px;--i:${i * 2}">${pole(high, 0, false, u)}<span class="hit" style="${css({ left: -10 * u, top: -high, width: sl, height: high + 66 * u })}"></span><span class="v t" style="${css({ left: 12 * Math.min(u, sl / 100), top: -high, 'font-size': big(name) })}">${esc(name)}</span>${below ? `<span class="n t" style="${css({ left: 0, top: 20 * u, 'font-size': 34 * u })}">${below}</span>` : ''}</button>`;
-  return `<div class="hz f" style="top:${Y}px"></div>` + display(g.name, face(g).title, m, Y - 13 * u, TITLE * u, 160 * u)
-    + list.map((p, i) => {
-      const below = p.stage === 'stopped' ? '<i>出错了</i>' : p.home ? `<b>${p.home.number}</b><i>${esc(p.home.note)}</i>` : '';
-      return mast(i, p.name, `data-p="${esc(p.id)}" title="${esc(p.why)}"`, below);
-    }).join('')
-    + (open() ? `<button class="mast plus" data-plus style="left:${px(left() + n * sl)};top:${Y}px;--i:${n * 2}" aria-label="插件广场" title="插件广场"><svg width="1" height="1"><path class="p" d="M.5 0V${-54 * u}"/></svg><span class="hit" style="${css({ left: -24 * u, top: -96 * u, width: 48 * u, height: 100 * u })}"></span><svg width="1" height="1" class="t" style="top:${px(-70 * u)}">${cross(9 * u)}</svg></button>` : '')
-    + goButton(start());
-}
-
-/* ---- the plaza: what there is for which game, and the program itself ---- */
-const mb = n => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`, percent = d => `${Math.floor(d * 100)}%`;
-const coming = (d, word) => `<span class="coming" role="progressbar" aria-valuenow="${Math.floor(d * 100)}"><i style="width:${percent(d)}"></i><b>${word} ${percent(d)}</b></span>`;
-function plaza() {
-  const s = M.shop, p = s.program, f = face(ADD).title, x = left() - 26 * u, all = s.games, some = all.filter(g => g.plugins.length), none = all.filter(g => !g.plugins.length);
-  const act = (g, q) => {
-    const at = `data-game="${esc(g.id)}" data-id="${esc(q.id)}"`, get = word => q.early ? '<span class="dim">先更新浮标</span>' : `<button class="yes" data-get ${at} title="${esc(q.why || mb(q.size))}">${q.why ? '失败，重试' : word}</button>`;
-    if (q.done !== null) return coming(q.done, q.there ? '更新' : '下载');
-    return (!q.there || q.new ? get(q.there ? '更新' : '下载') : '') + (q.there ? `<button data-enter="${esc(g.id)}">进入</button>` : '') + (q.there && q.listed ? `<button data-remove ${at}>删除</button>` : '');
+  const first = M.games.find(g => g.id === S.first) || M.games[0], rest = M.games.filter(g => g !== first);
+  if (!first) return `<div class="pick none fill"><button class="go" data-plaza>插件广场</button></div>` + about();
+  const says = (g, numbers) => {
+    // What is written down of an open game is from the last time.
+    const now = M.open?.game === g.id && M.open.plugins.find(p => p.added && p.home)?.home, home = now ? [now.note, now.number] : g.home && [g.home[2], g.home[1]];
+    const run = M.open?.game === g.id && M.open.state !== 'off', stat = run ? '引导中' : g.there ? '游戏已打开' : when(g.last);
+    return `<p>${stat ? `<span class="${run || g.there ? 'live' : ''}">${stat}</span>` : ''}${numbers && home ? `<span>${esc(home[0])} ${home[1]}</span>` : ''}</p>`;
   };
-  const rows = some.map(g => `<div class="game">${g.there ? `<button class="gname" data-enter="${esc(g.id)}">${esc(g.name)}</button>` : `<span class="gname">${esc(g.name)}</span>`}<div class="plugs">${g.plugins.map(q => `<div class="plug"><span title="${esc(q.versions)}">${esc(q.name)}${q.trial ? '<i class="tag" title="还没有在真实的游戏里试过">测试版</i>' : ''}</span>${act(g, q)}</div>`).join('')}</div></div>`).join('');
-  const soon = none.length ? `<div class="soon"><span class="dim">还没有插件</span><p>${none.map(g => `<span>${esc(g.name)}</span>`).join('')}</p></div>` : '';
-  const bad = s.bad.map(b => `<div class="plug" title="${esc(b.why)}"><span>${esc(b.name)}</span><span class="dim">读不出来</span></div>`).join('');
-  const how = p.done !== null && p.done !== undefined ? coming(p.done, '更新') : p.new ? `<button class="yes" data-renew="program" title="${esc(p.why || mb(p.size))}">${p.why ? '更新失败，重试' : `更新到 ${esc(p.new)}`}</button>` : s.looks ? '<span class="dim">正在检查</span>' : `<button data-do="look" title="${esc(s.why || '')}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
-  const busy = p.done >= 0 && p.done !== null || all.some(g => g.plugins.some(q => q.done !== null)), size = sum(some, g => sum(g.plugins, q => q.new ? q.size : 0)) + (p.new ? p.size : 0);
-  return display('插件广场', f, m, Y - 13 * u, TITLE * u * .94, 160 * u) + `<div class="hz f" style="${css({ top: Y, right: W - x })}"></div>
-   <div class="f col about" style="${css({ left: m, top: Y + 12 * u, width: TITLE * u * .94 })}"><div class="row"><span>浮标 ${esc(p.version || '')}</span>${how}</div>${lever('data-quiet', '自动检查更新', !s.quiet)}<div class="row"><button data-do="feedback" title="把运行日志打成一个压缩包">反馈问题</button></div></div>
-   ${s.news > 1 && !busy ? goButton({ word: '全部更新', g: ADD, sub: mb(size), vx: P[S.game].vx, th: .12 }) : ''}
-   <div class="shelf f scroll" style="${css({ left: x, right: 0, top: 44, bottom: 0, padding: `${14 * u}px ${m}px ${m * .7}px ${26 * u}px` })}">${rows}${soon}${bad}<button class="link" data-do="folder">插件文件夹</button></div>`;
+  const card = (g, inside) => `<button class="card look" data-enter="${esc(g.id)}" style="${look(g)}">${pic(g)}<div>${inside}</div></button>`;
+  return `<div class="pick fill ${rest.length ? '' : 'one'}">${card(first, `<div><h1>${esc(first.name)}</h1>${says(first, true)}</div><span class="go">进入</span>`)}${rest.length ? `<div class="side scroll" data-of="side">${rest.map(g => card(g, `<div><h2>${esc(g.name)}</h2>${says(g)}</div>`)).join('')}</div>` : ''}</div>` + about();
+}
+/** The program itself. */
+function about() {
+  const s = M.shop, p = s.program;
+  const how = p.done !== null && p.done !== undefined ? progress(p.done) : p.new ? `<button class="btn main" data-renew="program" title="${esc(p.why || mb(p.size))}">${p.why ? '更新失败，重试' : `更新到 ${esc(p.new)}`}</button>`
+    : s.looks ? '<span class="dim">正在检查</span>' : `<button class="lnk" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
+  return `<div class="about"><span>浮标 ${esc(p.version)}</span>${how}<label>自动检查${lever('data-quiet', '自动检查更新', !s.quiet)}</label>${M.crashed ? '<span class="to">上次意外退出</span><button class="lnk" data-do="calm">忽略</button>' : ''}<button class="${M.crashed ? 'btn' : 'lnk to'}" data-do="feedback" title="把运行日志打成一个压缩包">反馈问题</button></div>`;
 }
 
-/* ---- the page of a function: what to choose from ---- */
-/** The areas side by side, each with the one in it. One that holds several stands for them all, and once it alone is chosen
- *  they stand beside it instead of the others. None of them chosen means all. */
-const within = (all, id) => all.filter(b => b.in === id);
+/* ---- one game ---- */
+function page() {
+  const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示']];
+  return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}</div></div>
+   <div class="body">${!open() ? '' : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
+}
+function body(p) {
+  const f = lacking(), wait = inside => `<div class="wait">${inside}</div>`;
+  const s = p.stage === 'stopped' ? p : !p.choice && plugins().find(p => p.stage === 'stopped');
+  if (s) return wait(`<h2 title="${esc(s.why)}">${esc(s.name)}出错了</h2><button class="btn" data-again="${esc(s.id)}">重试</button>`);
+  if (f) return wait(!f.on ? `<h2>${esc(f.name)}</h2><p class="dim">来自 ${esc(f.from)}</p>` : f.why ? `<h2>下载失败，稍后重试</h2><p class="dim">${esc(f.why)}</p>` : `<h2>正在下载${esc(f.whole)}</h2>${progress(f.all ? 1 - f.missing / f.all : 0, `${f.all - f.missing} / ${f.all}`)}`);
+  return p.choice ? choice(p.choice) : p.stage === 'starts' ? wait('<p class="dim">正在启动</p>') : '';
+}
+function foot() {
+  const o = open(), c = fn()?.choice, f = lacking(), run = running(), n = c && left(c), stopped = plugins().find(p => p.stage === 'stopped');
+  let says = '';
+  if (c) {
+    const { chosen } = areas(c), where = !chosen.length ? '' : chosen.length < 3 ? chosen.map(a => clear(a.name)).join('、') : `${chosen.length} 个区域`, none = !c.groups.some(g => g.kinds.some(k => k.on));
+    says = `<div class="sum">${n ? `<b class="num">${n}</b><span>处待收集${where && ` · ${esc(where)}`}</span>` : `<b class="word">${none ? '没有选种类' : '这里收完了'}</b>${where && !none ? `<span>${esc(where)}</span>` : ''}`}</div>${c.recent?.length ? '<button class="lnk" data-recent>最近收集</button>' : ''}`;
+  }
+  const starts = plugins().some(p => p.stage === 'starts');
+  const state = !run ? '' : stopped ? `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
+  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载${esc(f.whole)}</button>` : `<button class="go" id="go" ${!o || f || (c ? !n : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
+  return `<div class="foot">${says}${state || '<span class="to"></span>'}${button}</div>`;
+}
+
+/* ---- what to collect ---- */
+const rest = a => a.left ?? a.all - a.got, within = (all, id) => all.filter(b => b.in === id);
+/** What is left where and of what the player has chosen. */
+const left = c => sum(c.groups, g => sum(g.kinds, k => k.on ? k.left : 0));
+/** The areas, each with those in it. One that holds several stands for them all, and shows them when it is asked to. None of them
+ *  chosen means all. */
 function areas(c) {
   const all = c.areas.every(a => a.on), chosen = all ? [] : c.areas.filter(a => a.on);
-  const top = c.areas.filter(a => !c.areas.some(b => b.id === a.in)).map(a => {
-    const under = within(c.areas, a.id), own = [a, ...under];
-    return under.length < 2 ? { ...a, under } : { ...a, under: [], own, got: sum(own, b => b.got), all: sum(own, b => b.all), on: own.some(b => b.on) };
+  const rows = c.areas.filter(a => !c.areas.some(b => b.id === a.in)).flatMap(a => {
+    const under = within(c.areas, a.id), kids = under.map(b => ({ a: b, own: [b], name: b.name.startsWith(a.name) ? b.name.slice(a.name.length).replace(/^[·\s-]+/, '') || b.name : b.name, sub: true }));
+    if (under.length < 2) return [{ a, own: [a], name: a.name }, ...kids];
+    const more = S.more.has(a.id);
+    return [{ a, own: [a, ...under], name: a.name, more }, ...more ? kids : []];
   });
-  const alone = chosen.length ? top.find(a => a.own && chosen.every(b => b.id === a.id || b.in === a.id)) : null;
-  return { all, chosen, top: alone ? [{ ...alone, on: alone.own.every(b => b.on) }, ...alone.own.slice(1).map(b => ({ ...b, name: short(b.name, alone.name), under: [], on: b.on && chosen.length < alone.own.length }))] : top };
+  return { all, chosen, rows };
 }
-const COUNT = ['', '', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
-function title(name, chosen, all) {
-  if (!chosen.length) return [name];
-  const whole = chosen.find(a => !a.in && chosen.length === all.filter(b => b.in === a.id).length + 1 && chosen.every(b => b === a || b.in === a.id));
-  return whole ? [whole.name] : chosen.length < 3 ? chosen.map(a => a.name.replace('·', '')) : [`${chosen[0].name.replace('·', '')}等${COUNT[chosen.length] || chosen.length}处`];
-}
-const short = (name, parent) => name.startsWith(parent) ? name.slice(parent.length).replace(/^[·\s-]+/, '') || name : name;
-function choice() {
-  const p = fn(), c = p?.choice, f = face(game()).title;
-  if (!c) return display(p?.name || '', f, m, Y - 13 * u, TITLE * u, 160 * u) + `<div class="hz f" style="top:${Y}px"></div>` + goButton(start());
-  const { all, chosen, top } = areas(c), names = title(p.name, chosen, c.areas), x0 = left(), sl = (W - m - x0) / (top.length + 1);
-  const total = chosen.length ? [sum(chosen, a => a.got), sum(chosen, a => a.all)] : c.number, rest = p.home?.number, narrowed = rest !== total[1] - total[0];
-  const s = start();
-  if (!s.sub && narrowed && rest !== undefined) s.sub = `剩 ${rest}`;
-  let h = `<div class="hz f" style="top:${Y}px"></div>` + names.map((t, i) => display(t, f, m, Y - (13 + (names.length - 1 - i) * 92) * u, TITLE * u, (names.length > 1 ? 74 : 160) * u)).join('');
-  h += `<button class="f t" id="count" aria-expanded="${S.recent}" aria-label="最近收集" title="最近收集" style="${css({ left: m, top: Y + 14 * u, 'line-height': '1' })}">${of(total, 74 * u, 40 * u)}</button>`;
-  const high = 142 * u, size = Math.min(Math.max(14.5, 18 * u), Math.max(11.5, (high - 8 * u) / Math.max(1, ...top.map(a => a.name.length)))), small = Math.max(12, 14 * u);
-  const mast = (a, name, i, h, on) => `<button class="mast ${on ? 'on' : ''}" data-w="${esc(a?.id || '')}" aria-pressed="${on}" style="left:${px(x0 + i * sl)};top:${Y}px;--i:${i}" aria-label="${esc(name)}">${pole(h, a ? a.all && a.got / a.all : total[1] && c.number[0] / c.number[1], on, u)}
-   <span class="hit" style="${css(h > 0 ? { left: -8 * u, top: -h - 26 * u, width: sl, height: h + 30 * u } : { left: -8 * u, top: 4, width: sl, height: -h + 22 * u })}"></span><span class="v t" style="${css({ left: 7 * u, top: h > 0 ? 4 * u - h : 9 * u, 'font-size': h > 0 ? size : Math.max(13, 14.5 * u) })}">${esc(name)}</span>${a ? `<span class="n ${on ? 't' : 'q'}" style="${css({ left: -3 * u, top: h > 0 ? -h - 12 * u - small : 10 * u - h, 'font-size': small })}">${a.all - a.got}</span>` : ''}</button>`;
-  if (top.length) h += mast(null, '全部', 0, high, all) + top.map((a, i) => mast(a, a.name, i + 1, high, !all && a.on) + a.under.slice(0, 1).map(b => mast(b, short(b.name, a.name), i + 1, -62 * u, !all && b.on)).join('')).join('');
-  h += goButton(s);
-  // What to choose stands on the ground, from below one of the masts to the right edge.
-  const want = Math.min(heroX() + P[S.game].w * .06, W - m - 500 * u), step = top.length ? clamp(Math.ceil((want - x0) / sl), 0, 3) : 0, gx = Math.min(x0 + step * sl, W - m - 440 * u), gw = W - m - gx, gy = Y + 100 * u;
-  if (S.recent) return h + `<div class="f tabs" style="${css({ left: gx, top: gy, width: gw })}"><span class="t gname">最近收集</span><button class="t all" data-do="import">导入进度</button><button class="t all" id="rback" style="margin-left:0">关闭</button></div><div class="f scroll" style="${css({ left: gx, top: gy + 58 * u, width: gw + 12, height: H - gy - 58 * u - m * .6 })}">${c.recent?.map(r => `<div class="rec" style="${css({ height: 42 * u, 'font-size': Math.max(13.5, 16 * u) })}">${r.image ? `<img src="shelf/${r.image}" width="${30 * u}" height="${30 * u}" alt="">` : ''}<span class="t">${esc(r.name)}</span><span class="t q2">${esc(r.area.replace('·', ''))}</span><span class="t">${when(r.at)}</span><button class="t" data-back="${esc(r.id)}">撤回</button></div>`).join('') || ''}</div>`;
-  const now = c.groups[S.group] || c.groups[0];
-  if (!now) return h;
-  const full = now.kinds.every(k => k.on), n = now.kinds.length, many = n > 6, cy = gy + 62 * u;
-  h += `<div class="f tabs" style="${css({ left: gx, top: gy, width: gw })}">${c.groups.length < 2 ? '' : c.groups.map((q, i) => `<button data-g="${i}" class="tab ${q === now ? 'on' : ''} ${q.kinds.some(k => k.on) ? '' : 'none'}" aria-pressed="${q === now}"><span class="t gname">${esc(q.name)}</span><i class="part"></i></button>`).join('')}<button class="t all" data-all>${full ? '全不选' : '全选'}</button></div>`;
-  const image = (k, s) => k.image ? `<img class="ic" decoding="sync" src="shelf/${k.image}" width="${s}" height="${s}" alt="">` : `<span class="ic" style="${css({ width: s, height: s })}"></span>`, says = k => `class="kind ${many ? 'line' : ''} f ${k.on ? 'on' : ''} ${k.left ? '' : 'none'}" data-k="${esc(k.id)}" aria-pressed="${k.on}"`;
-  if (many) {
-    // Down the columns as long as all fit; else along the rows, and the list scrolls.
-    const room = H - cy - m * .5, cw = gw / 3, rows = Math.ceil(n / 3), long = room / rows < 30 * u, rh = long ? 36 * u : Math.min(42 * u, room / rows), s = rh * .76;
-    const at = i => long ? {} : { left: gx + Math.floor(i / rows) * cw, top: cy + i % rows * rh };
-    return h + (long ? `<div class="f scroll" data-of="${esc(now.name)}" style="${css({ left: gx, top: cy, width: gw, height: room, display: 'grid', 'grid-template-columns': 'repeat(3, 1fr)', 'align-content': 'start' })}">` : '') + now.kinds.map((k, i) => `<button ${says(k)} style="${css({ ...at(i), width: cw - 8 * u, height: rh })}"><i class="pic" style="${css({ width: s * 1.2, height: s })}">${ring(s * .6, s * .2, `left:50%;top:${px(s - 4 * u)}`)}${image(k, s)}</i><span class="t" style="${css({ 'font-size': Math.max(13, 15 * u), 'max-width': cw - s * 1.2 - 20 * u, overflow: 'hidden', 'text-overflow': 'ellipsis' })}">${esc(k.name)}<span class="left">${k.left}</span></span></button>`).join('') + (long ? '</div>' : '');
-  }
-  const rows = n > 4 ? 2 : 1, cols = Math.ceil(n / rows), cw = gw / cols;
-  return h + now.kinds.map((k, i) => {
-    const r = Math.floor(i / cols), y = cy + (rows > 1 ? [62, 196][r] : 112) * u, s = (rows > 1 ? [66, 76][r] : 92) * u, rx = s * .6;
-    return `<button ${says(k)} style="${css({ left: gx + i % cols * cw, top: y - s + 5 * u, width: cw })}">${ring(rx, rx * clamp((y - Y) / P[S.game].f, .17, .5), `left:50%;top:${px(s - 5 * u)}`)}${image(k, s)}<span class="lb t" style="${css({ 'margin-top': 12 * u, 'font-size': Math.max(14, 17 * u) })}">${esc(k.name)}<span class="left">${k.left}</span></span></button>`;
+function choice(c) {
+  const { all, rows } = areas(c), many = rows.some(r => r.more !== undefined);
+  const line = (id, name, n, how, more) => `<div class="ar ${how}"><button class="tick" data-area="${esc(id)}" role="checkbox" aria-checked="${how.includes('some') ? 'mixed' : how.split(' ').includes('on')}" aria-label="${esc(name)}"><span class="box">${TICK}</span></button><button class="nm" data-only="${esc(id)}"><span>${esc(name)}</span><span class="num">${n}</span></button>${more === undefined ? '' : `<button class="more" data-more="${esc(id)}" aria-expanded="${more}" aria-label="${esc(name)}">${svg(7, 12, 'M1 1l5 5-5 5', 'stroke-width="1.8"')}</button>`}</div>`;
+  const list = rows.map(({ a, own, name, sub, more }) => {
+    const n = sum(own, rest), done = !n && sum(own, b => b.all) > 0 && own.every(b => b.got === b.all), on = !all && own.every(b => b.on), some = !all && !on && own.some(b => b.on);
+    return line(a.id, name, done ? '已收完' : n, `${on ? 'on' : some ? 'some' : ''} ${sub ? 'sub' : ''} ${done ? 'done' : ''}`, more);
   }).join('');
+  // Some games have no icons at all: then no empty places for them either.
+  const icons = c.groups.some(g => g.kinds.some(k => k.image));
+  const kinds = c.groups.map((g, i) => `<div class="gh"><h3>${esc(g.name)}</h3><button class="lnk" data-group="${i}">${g.kinds.every(k => k.on) ? '全不选' : '全选'}</button></div><div class="grid">${g.kinds.map(k => `<button class="k ${k.on ? 'on' : ''} ${k.left ? '' : 'zero'}" data-kind="${esc(k.id)}" aria-pressed="${k.on}">${icons ? image(k.image) : ''}<span>${esc(k.name)}</span><b class="num">${k.left}</b></button>`).join('')}</div>`).join('');
+  return `<div class="choice ${c.areas.length > 1 ? '' : 'whole'} ${icons ? '' : 'bare'}">${c.areas.length > 1 ? `<div class="areas scroll ${many ? 'many' : ''}" data-of="areas">${line('', '全部区域', sum(c.areas, rest), `all ${all ? 'on' : 'some'}`)}${list}</div>` : ''}<div class="kinds scroll" data-of="kinds">${kinds}</div></div>`;
 }
+const sheet = c => `<div class="sheet look" role="dialog" aria-modal="true" aria-label="最近收集" style="${look(game())}"><header><h2>最近收集</h2><button class="icon" data-recent aria-label="关闭">${CROSS}</button></header><div class="scroll fill" data-of="recent">${(c.recent || []).map(r => `<div class="rc">${image(r.image)}<span>${esc(r.name)}<small>${esc([clear(r.area), when(r.at)].filter(Boolean).join(' · '))}</small></span><button class="btn" data-back="${esc(r.id)}">撤回</button></div>`).join('')}</div><footer><button class="btn" data-do="import">导入进度</button></footer></div>`;
 
-/* ---- how it looks in the game: the panels above the horizon, solid ground below it ---- */
-const slider = (p, id, name, v, a, b) => { const k = (v - a) / (b - a) * 100; return `<div class="row"><span>${name}</span><label class="sl"><input type="range" aria-label="${name}" min="${a}" max="${b}" value="${v}" data-r="${id}" data-plugin="${esc(p.plugin)}" data-panel="${esc(p.id)}"><b></b><s style="width:${k}%"></s><u style="left:${k}%"></u></label><i class="val">${v}%</i></div>`; };
-const seg = (attrs, all, now) => `<span class="seg">${all.map(([v, t]) => `<button class="${v === now ? 'on' : ''}" aria-pressed="${v === now}" ${attrs} data-value="${esc(v)}">${esc(t)}</button>`).join('')}</span>`;
-const lever = (attrs, name, on, why = '') => `<button class="tgr row" ${attrs} role="switch" aria-checked="${on}" title="${esc(why)}"><span>${esc(name)}</span><svg class="sw ${on ? 'on' : ''}" width="40" height="20" viewBox="0 0 46 20"><path d="M3 10H43"/><ellipse cx="${on ? 34 : 12}" cy="10" rx="10" ry="6"/></svg></button>`;
-function columns() {
-  const list = open()?.panels || [], gap = 44 * u, free = W - 2 * m, last = Math.min(380 * u, free), each = list.length ? Math.min(360 * u, (free - last - gap * list.length) / list.length) : 0;
-  return { list, each, last, at: i => m + i * (each + gap) };
-}
-function previews() {
-  const { list, each, at } = columns(), top = 58 * u, room = Y - top - 26 * u;
-  return list.map((p, i) => {
-    // As it is at its usual size it leaves room to grow.
-    const k = Math.min(each / (p.at.w / p.size) * .8, room / (p.at.h / p.size) * .8, 1 / devicePixelRatio), s = Math.min(k, each / p.at.w, room / p.at.h), w = p.at.w * s, h = p.at.h * s;
-    return `<img src="shelf/${p.image}" alt="" style="${css({ left: at(i), top, width: w, height: h })}"><i class="pole" style="${css({ position: 'absolute', left: at(i) + 18 * u, top: top + h, height: Y - top - h })};width:1px"></i>`;
-  }).join('');
-}
+/* ---- how it looks in the game ---- */
 /** The keys of the program itself. */
 const OWN = { moves: { name: '移动面板' }, note: { name: '记下这一刻', tip: '定位出错时按一下，当时的画面会留进日志' } };
-function settings() {
-  const o = open(), { list, last, at } = columns(), ks = plugins().filter(p => p.added).flatMap(p => p.keys.map(k => ({ ...k, plugin: p.id }))).concat((o?.keys || []).map(k => ({ ...k, plugin: '', ...OWN[k.id] })));
-  const several = plugins().filter(p => p.settings.length).length > 1;
-  const rows = plugins().filter(p => p.added).flatMap(p => p.settings.map(s => {
-    const at = `data-set="${esc(s.id)}" data-plugin="${esc(p.id)}"`, name = several ? `${p.name} · ${s.name}` : s.name;
-    return s.yes ? lever(at, name, s.value === 'true') : `<div class="row"><span>${esc(name)}</span>${s.choices.length ? seg(at, s.choices, s.value) : `<input class="txt" ${at} ${s.number ? 'type="number" step="any"' : ''} value="${esc(s.value ?? '')}">`}</div>`;
-  }));
-  const fetches = (o?.fetch || []).map(f => lever(`data-fetch="${esc(f.plugin)}"`, `下载${f.name}`, !!f.on, f.from)
-    + (f.on && f.live ? `<div class="row"><span>${esc(f.name.split('、')[0])}数据</span><span class="dim" title="${esc(f.live.why || '')}">${f.live.busy ? '更新中' : f.live.why ? '更新失败' : when(f.live.at)}</span><button class="link" data-renew="${esc(f.plugin)}" ${f.live.busy ? 'disabled' : ''}>更新</button></div>` : ''));
-  const g = game(), ground = `<div class="row"><span>窗口背景</span>${seg('data-ground', [['last', '游戏画面'], ['own', '图片'], ['none', '无']], g.ground)}</div>`;
-  return `<div class="desk" style="top:${Y}px"></div><div class="pv">${previews()}</div><div class="low" style="${css({ top: Y + 20 * u, left: 0, right: 0, bottom: m * .5 })}"><div class="cols">`
-    + list.map((p, i) => `<div class="f col" style="${css({ left: at(i), width: columns().each })}">${slider(p, 'size', '大小', Math.round(p.size * 100), 60, 200)}${slider(p, 'shade', '底色', Math.round(p.shade * 100), 0, 100)}<div class="row"><button class="link" data-reset="${esc(p.id)}" data-plugin="${esc(p.plugin)}" ${p.own ? '' : 'disabled'}>还原</button></div></div>`).join('')
-    + `<div class="f col scroll" style="${css({ left: list.length ? W - m - last : m, width: last })}">${rows.join('')}${fetches.join('')}${ground}</div></div>`
-    + `<div class="keys f" style="margin:0 ${px(m)}">${ks.map(k => { const asks = S.key?.plugin === k.plugin && S.key.id === k.id; return `<button class="hot ${asks ? 'asks' : ''} ${k.taken ? 'taken' : ''}" data-h="${esc(k.id)}" data-plugin="${esc(k.plugin)}" title="${k.taken ? '被其他程序占用' : k.tip || ''}"><span>${esc(k.name)}</span>${asks ? '<kbd>…</kbd>' : k.press.split('+').map(t => `<kbd>${esc(t)}</kbd>`).join('')}</button>`; }).join('')}</div></div>`;
+const chosenPanel = () => { const l = open()?.panels || []; return l.find(p => p.plugin + '/' + p.id === S.panel) || l[0]; };
+/** The panels where they lie on the screen. */
+const panels = () => { const now = chosenPanel(); return open().panels.map(p => { const at = p.at; return `<button class="pn ${p === now ? 'on' : ''}" data-panel="${esc(p.plugin + '/' + p.id)}" aria-pressed="${p === now}" aria-label="${esc(p.name)}" style="left:${at.x / at.wide * 100}%;top:${at.y / at.high * 100}%;width:${at.w / at.wide * 100}%">${image(p.image)}</button>`; }).join(''); };
+function setting(p, s, name) {
+  const at = `data-set="${esc(s.id)}" data-plugin="${esc(p.id)}"`;
+  return row(name, s.yes ? lever(at, name, s.value === 'true') : s.choices.length ? seg(at, s.choices, s.value) : `<input class="txt" aria-label="${esc(name)}" ${at} ${s.number ? 'type="number" step="any"' : ''} value="${esc(s.value)}">`);
+}
+function show() {
+  const o = open(), now = chosenPanel(), wide = now ? now.at.wide / now.at.high : 16 / 9, several = plugins().filter(p => p.settings.length).length > 1;
+  const slider = (id, name, v, a, b) => row(name, `<input type="range" aria-label="${name}" min="${a}" max="${b}" value="${v}" data-slide="${id}"><span class="val num">${v}%</span>`);
+  // A setting that is called as a panel belongs to it.
+  const of = (p, s) => o.panels.find(q => q.plugin === p.id && q.id === s.id), all = plugins().flatMap(p => p.settings.map(s => [p, s]));
+  const panel = now ? `<h3>${esc(now.name)}${now.own ? '<button class="lnk" data-reset>还原</button>' : ''}</h3>${slider('size', '大小', Math.round(now.size * 100), 60, 200)}${slider('shade', '底色', Math.round(now.shade * 100), 0, 100)}${all.filter(([p, s]) => of(p, s) === now).map(([p, s]) => setting(p, s, s.name)).join('')}` : '';
+  const keys = plugins().flatMap(p => p.keys.map(k => ({ ...k, plugin: p.id }))).concat(o.keys.map(k => ({ ...k, plugin: '', ...OWN[k.id] }))).map(k => {
+    const asks = S.key?.plugin === k.plugin && S.key.id === k.id;
+    return row(k.name, `<button class="key ${asks ? 'asks' : ''}" data-key="${esc(k.id)}" data-plugin="${esc(k.plugin)}" aria-label="${esc(k.name)}">${asks ? '按下新的组合' : (k.taken ? '<span class="bad">被其他程序占用</span>' : '') + k.press.split('+').map(t => `<kbd>${esc(t)}</kbd>`).join('')}</button>`, k.tip);
+  }).join('');
+  const fetches = o.fetch.map(f => row(`下载${f.name}`, lever(`data-fetch="${esc(f.plugin)}"`, `下载${f.name}`, f.on), f.from)
+    + (f.on && f.live ? row(`${f.name.split('、')[0]}数据`, `<span class="dim" title="${esc(f.live.why)}">${f.live.busy ? '更新中' : f.live.why ? '更新失败' : when(f.live.at)}</span><button class="lnk" data-data="${esc(f.plugin)}" ${f.live.busy ? 'disabled' : ''}>更新</button>` ) : '')).join('');
+  return `<div class="show"><div class="stage"><div><div id="screen" style="--wide:${wide}">${pic(game())}<div id="panels">${panels()}</div></div></div></div><div class="opts scroll" data-of="opts">${panel}<h3>快捷键</h3>${keys}<h3>其他</h3>${all.filter(([p, s]) => !of(p, s)).map(([p, s]) => setting(p, s, several ? `${p.name} · ${s.name}` : s.name)).join('')}${fetches}${row('窗口背景', seg('data-ground', [['last', '游戏画面'], ['own', '图片'], ['none', '无']], game().ground))}</div></div>`;
+}
+
+/* ---- the plaza: what there is for which game ---- */
+function plaza() {
+  const s = M.shop, busy = s.games.some(g => g.plugins.some(q => q.done !== null));
+  const act = (g, q) => {
+    const at = `data-game="${esc(g.id)}" data-id="${esc(q.id)}"`, menu = `${g.id}/${q.id}`, more = q.there && q.listed ? `<button class="icon" data-menu="${esc(menu)}" aria-label="更多" aria-expanded="${S.menu === menu}">${DOTS}</button>${S.menu === menu ? `<div class="menu"><button data-remove ${at}>删除</button></div>` : ''}` : '';
+    if (q.done !== null) return progress(q.done);
+    const get = q.there && !q.new ? '' : q.early ? '<span class="dim">先更新浮标</span>' : `<button class="btn main" data-get ${at} title="${esc(q.why || mb(q.size))}">${q.why ? '重试' : q.there ? '更新' : '下载'}</button>`;
+    return (get || `<button class="btn" data-enter="${esc(g.id)}">进入</button>`) + more;
+  };
+  const says = q => [q.name, q.trial && '测试版'].filter(Boolean).map(esc).join(' · ') + (q.why ? ' · <span class="bad">下载失败</span>' : ''), word = g => [...g.name.split(/[：:]/).pop()][0];
+  const cards = s.games.map(g => {
+    const own = M.games.find(m => m.id === g.id) || g, one = g.plugins.length === 1 && g.plugins[0];
+    return `<div class="pl">${pic(own, word(g))}${one ? `<div class="plug"><div title="${esc(one.versions)}"><h2>${esc(g.name)}</h2><p>${says(one)}</p></div><div class="do">${act(g, one)}</div></div>`
+      : `<div><h2>${esc(g.name)}</h2>${g.plugins.map(q => `<div class="plug"><p title="${esc(q.versions)}">${says(q)}</p><div class="do">${act(g, q)}</div></div>`).join('')}</div>`}</div>`;
+  }).join('') + s.bad.map(b => `<div class="pl">${pic({ id: b.name }, '?')}<div title="${esc(b.why)}"><h2>${esc(b.name)}</h2><p class="bad">读不出来</p></div></div>`).join('');
+  const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2>连不上插件广场</h2><p class="dim">${esc(s.why)}</p><button class="btn" data-do="look">重试</button>` : '<p class="dim">正在加载</p>'}</div>`;
+  return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${list}</div>`;
 }
 
 /* ---- the frame ---- */
 function chromeOf() {
-  const g = game(), v = S.view, back = { home: '全部游戏', plaza: M.games.find(g => g.id === S.back)?.name || '全部游戏', choice: g.name, settings: S.from === 'choice' ? fn()?.name || g.name : g.name }[v];
-  const tail = v === 'choice' && fn()?.choice && !areas(fn().choice).all ? `<i>${esc(fn().name)}</i>` : '';
-  return (v === 'pick' ? `<div id="mark" class="t"${S.focus ? ` style="left:${px((slit() - 66) / 2)}"` : ''}><svg width="17" height="24" viewBox="0 0 17 24" stroke-width="1.6"><path d="M8.5 20V2"/><path d="M8.5 2h7v5h-7" fill="currentColor"/><ellipse cx="8.5" cy="20" rx="7.5" ry="3"/></svg>浮标</div>`
-    : v === 'plaza' && !M.games.length ? '' : `<button id="back" class="look t" style="${skin(g)}"><svg width="9" height="16" viewBox="0 0 9 16" stroke-width="2"><path d="M8 1 1 8l7 7"/></svg>${esc(back)}${tail}</button>`)
-    + FREE
-    + (open() && (v === 'home' || v === 'choice') ? `<button id="cfg" class="look t" style="${skin(g)}">游戏内显示</button>` : '')
-    + [['mi', '最小化', 'M0 5.5h11'], ['x', '关闭', 'M.5.5l10 10m0-10-10 10']].map(([id, t, d]) => `<button id="${id}" class="wb" aria-label="${t}"><span class="t"><svg width="11" height="11" stroke-width="1.4"><path d="${d}"/></svg></span></button>`).join('');
+  const mark = `<span id="mark"><svg width="15" height="22" viewBox="0 0 17 24" stroke-width="1.700"><path d="M8.5 20V2"/><path d="M8.5 2h7v5h-7" fill="currentColor"/><ellipse cx="8.5" cy="20" rx="7.500" ry="3"/></svg>浮标</span>`;
+  return (S.view === 'pick' ? mark : `<button id="back"><svg width="9" height="15" viewBox="0 0 9 16" stroke-width="2"><path d="M8 1 1 8l7 7"/></svg>全部游戏</button>`) + FREE
+    + `<div id="right">${S.view === 'pick' && M.games.length ? `<button id="shop" data-plaza>插件广场${M.shop.news ? `<b class="num">${M.shop.news}</b>` : ''}</button>` : ''}<button id="mi" aria-label="最小化">${svg(11, 11, 'M0 5.5h11')}</button><button id="x" aria-label="关闭">${svg(11, 11, 'M.5.5l10 10m0-10-10 10')}</button></div>`;
 }
-function question() {
-  if (S.sure) return ['', `<div class="look ask" role="dialog" aria-modal="true" style="${skin(ADD)}"><p>${esc(S.sure.text)}</p><p><small>${esc(S.sure.small)}</small></p><div><button data-sure="0">取消</button><button class="yes" data-sure="1">${esc(S.sure.word)}</button></div></div>`];
-  if (S.ask) return ['', `<div class="look ask" role="dialog" aria-modal="true" style="${skin(game())}"><p>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</p><p><small>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</small></p><div><button data-let="0">不用</button><button class="yes" data-let="1">允许</button></div></div>`];
-  if (M.crashed && !S.note && (S.view === 'pick' || S.view === 'home')) return ['note', `<div class="look ask" role="status" style="${skin(game())}"><span>上次意外退出</span><button data-do="calm">忽略</button><button class="yes" data-do="feedback">反馈问题</button></div>`];
-  return S.note ? ['note', `<div class="look ask" role="status" style="${skin(game())}">${esc(S.note)}</div>`] : ['', ''];
+/** What lies over the page, the most urgent alone: its kind and itself. */
+function above() {
+  const box = (inside, role) => `<div class="box2 look" style="${look(S.view === 'game' ? game() : null)}" role="${role}">${inside}</div>`, c = S.view === 'game' && fn()?.choice;
+  if (S.sure) return ['ask', box(`<h2>${esc(S.sure.text)}</h2><p>${esc(S.sure.small)}</p><div><button class="btn" data-sure="0">取消</button><button class="btn main" data-sure="1">${esc(S.sure.word)}</button></div>`, 'dialog')];
+  if (S.ask) return ['ask', box(`<h2>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</h2><p>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</p><div><button class="btn" data-let="0">不用</button><button class="btn main" data-let="1">下载</button></div>`, 'dialog')];
+  if (S.note) return ['note', box(esc(S.note), 'status')];
+  if (S.recent && c) return ['', sheet(c)];
+  return ['', ''];
 }
 /** The focused control stays focused when it is drawn anew. */
-const tag = e => !e || e === document.body ? null : e.id ? '#' + e.id : Object.entries(e.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${CSS.escape(v)}"]`).join('') || null;
-let drawn = '';
-const VIEWS = { pick, home, choice, settings, plaza };
-function render(moves, anew) {
-  metrics(); scene(); layout();
-  const body = S.view === 'pick' ? pick() : `<div class="skin" style="${skin(game())}">${VIEWS[S.view]()}</div>`, head = chromeOf(), [kind, ask] = question(), all = [body, head, ask, W, H, S.focus].join('\n');
-  if (all === drawn && !anew) return;
-  drawn = all;
-  const focus = tag(document.activeElement), list = $('.scroll', ui), scroll = list?.scrollTop, of = list?.dataset.of;
-  ui.className = `${S.view} ${moves && !calm ? 'in' : 'instant'}`;
-  ui.innerHTML = body; topb.innerHTML = head; over.className = kind; over.innerHTML = ask;
-  if (scroll && !moves) { const now = $('.scroll', ui); if (now?.dataset.of === of) now.scrollTop = scroll; }
-  if (S.ask || S.sure) ($(focus || ':not(*)', over) || $('.yes', over)).focus(); else if (focus) $(focus, win)?.focus({ preventScroll: true });
-  const parts = S.view === 'pick' ? games().map(g => panels.get(g.id).l) : [0], desk = S.view === 'settings' || S.view === 'plaza';
-  shade({ win, canvas: $('#burn'), texts: $$('.t', win), W, H, paint: behind, parts, dark: rgb(S.view === 'pick' ? '#0c1015' : game().face.shade), still: !moves || desk || calm });
+const tag = e => !e || e === document.body ? null : e.id ? '#' + e.id : Object.entries(e.dataset).map(([k, v]) => `[data-${k}="${CSS.escape(v)}"]`).join('') || null;
+let drawn = [], was = '';
+function render(anew) {
+  if (S.view === 'game' && !game()) S.view = 'pick';
+  const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
+  const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
+  if (!anew && all.every((t, i) => t === drawn[i])) return;
+  const focus = tag(document.activeElement), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
+  view.style.cssText = bar.style.cssText = all[3]; view.className = 'look' + (moves ? ' in' : ''); bar.className = 'look';
+  if (all[0] !== drawn[0]) view.innerHTML = all[0];
+  if (all[1] !== drawn[1]) bar.innerHTML = all[1];
+  if (all[2] !== over0) { over.className = kind + (over0?.length > 4 ? '' : ' in'); over.innerHTML = lies; }
+  drawn = all; was = at;
+  if (!moves) for (const e of $$('.scroll')) e.scrollTop = kept.get(e.dataset.of) || 0;
+  if (S.ask || S.sure) ($(focus || ':not(*)', over) || $('.main', over)).focus(); else if (focus && !document.activeElement?.matches(focus)) $(focus, win)?.focus({ preventScroll: true });
 }
-/** Without moving anything there. */
-function still(f) { scenes.classList.add('instant'); f(); requestAnimationFrame(() => requestAnimationFrame(() => scenes.classList.remove('instant'))); }
-function go(view, o = {}) {
-  if (S.view === 'settings' && view !== 'settings') tell({ do: 'panels', on: false });
-  if (view === 'settings') { S.from = S.view; tell({ do: 'panels', on: true }); }
-  if (view === 'plaza') { tell({ do: 'plaza' }); o = { ...o, back: S.view === 'home' ? S.game : '', game: '' }; }
-  Object.assign(S, { recent: false, key: null }, o, { view });
-  render(true);
+function size() { const k = Math.min(innerWidth / 1180, innerHeight / 760); win.style.zoom = Math.min(1.6, Math.max(1, k)); win.classList.toggle('small', k < .9); }
+/** To another page. The panels are painted only while they are seen. */
+function go(to, o = {}) {
+  const seen = () => S.view === 'game' && !!open() && tab() === SHOW, before = seen();
+  if (to === 'pick' && S.view !== 'pick') S.first = foremost();
+  Object.assign(S, { recent: false, key: null, menu: '' }, o, { view: to });
+  if (seen() !== before) tell({ do: 'panels', on: !before });
+  render();
 }
-const again = () => { const from = theta; render(false); if (lies && S.view !== 'settings') { const to = theta; if (to !== from) { theta = from; turn(to); } } };
 
 /* ---- from the host ---- */
 let wait = 0, next = null, began = false;
 /** What was just changed here is already drawn; what the host sends until it has taken it in would flicker. */
-function mine(change) { change?.(); wait = performance.now() + 400; again(); setTimeout(() => next && take(next), 420); }
+function mine(change) { change?.(); wait = performance.now() + 400; render(); setTimeout(() => next && take(next), 420); }
 function take(m) {
-  if (began && (performance.now() < wait || S.drag)) { next = m; if (S.drag) { M = m; const e = $('.pv', ui); if (e) e.innerHTML = previews(); } return; }
+  if (began && (performance.now() < wait || S.drag)) { next = m; if (S.drag && m.open) { M = m; const e = $('#panels'); if (e) e.innerHTML = panels(); } return; }
   next = null; M = m;
-  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; again(); }, 6000); if (!open() && S.view !== 'pick' && S.view !== 'plaza') S.view = 'pick'; }
+  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, 6000); if (S.view === 'game' && !open()) S.view = 'pick'; }
   if (!began) {
-    began = true;
-    S.focus = Math.max(0, m.games.findIndex(g => g.id === m.last));
+    began = true; S.first = foremost();
     // A game that is open is guided: the window was closed meanwhile.
-    if (m.open) Object.assign(S, { view: 'home', game: m.open.game });
-    else if (!m.games.length) { S.view = 'plaza'; tell({ do: 'plaza' }); }
-    return still(() => render(true));
+    if (m.open) Object.assign(S, { view: 'game', game: m.open.game });
   }
-  if (S.view !== 'pick' && S.view !== 'plaza' && !m.games.some(g => g.id === S.game)) S.view = 'pick';
-  if (S.view === 'pick' && !m.games.length) Object.assign(S, { view: 'plaza', game: '', back: '' });
-  S.focus = clamp(S.focus, 0, Math.max(0, m.games.length - 1));
-  again();
+  if (!M.games.some(g => g.id === S.first)) S.first = foremost();
+  render();
 }
 chrome.webview.addEventListener('message', e => take(e.data));
 
 /* ---- from the player ---- */
-const back = () => S.view === 'plaza' ? M.games.length && (M.games.some(g => g.id === S.back) ? go('home', { game: S.back }) : go('pick', { focus: clamp(S.focus, 0, M.games.length - 1) })) : S.view === 'settings' ? go(S.from) : S.view === 'choice' ? go('home') : S.view === 'home' && (tell({ do: 'leave' }), go('pick', { focus: Math.max(0, M.games.findIndex(g => g.id === S.game)) }));
-const enter = (g = games()[S.focus]) => { if (g === ADD) return go('plaza'); tell({ do: 'enter', game: g.id }); go('home', { game: g.id, group: 0 }); };
+function back() { if (S.view === 'pick') return; const left = S.view === 'game'; go('pick'); if (left) tell({ do: 'leave' }); }
 function run() {
   if (running()) return tell({ do: 'start', on: false });
   const f = lacking();
   if (f) return f.on || mine(() => { f.on = true; tell({ do: 'fetch', plugin: f.plugin, on: true }); });
   const ask = open().fetch.filter(f => f.on === null);
-  if (ask.length) { S.ask = ask; return render(false); }
+  if (ask.length) { S.ask = ask; return render(); }
   tell({ do: 'start', on: true });
 }
 const change = (id, list, on) => { const p = fn().id; for (const x of list) if (x.on !== on(x)) { x.on = on(x); tell({ do: 'page', plugin: p, id, value: { id: x.id, on: x.on } }); } };
-function area(id) {
-  const all = fn().choice.areas, under = within(all, id), own = under.length > 1 ? [id, ...under.map(a => a.id)] : [id];
-  // One of those in an area that is chosen whole: from now on that one alone.
-  const up = all.find(a => a.id === id)?.in, whole = all.every(a => a.on) || up && within(all, up).length > 1 && all.every(a => a.on === (a.id === up || a.in === up));
-  const to = whole || !all.every(a => a.on || !own.includes(a.id));
-  let on = a => own.includes(a.id) ? to : !whole && a.on;
+/** An area is put to those chosen or taken from them; with `only` it stays alone, and a second time brings all back. */
+function area(id, only) {
+  const all = fn().choice.areas, whole = all.every(a => a.on), under = within(all, id), own = new Set(under.length > 1 ? [id, ...under.map(a => a.id)] : [id]);
+  const alone = !whole && all.every(a => a.on === own.has(a.id)), to = whole || !all.every(a => a.on || !own.has(a.id));
+  let on = a => only ? !alone && own.has(a.id) : own.has(a.id) ? to : !whole && a.on;
   if (!id || !all.some(on)) on = () => true;
   const want = new Map(all.map(a => [a.id, on(a)]));
+  if (only && under.length > 1 && !alone) S.more.add(id);
   mine(() => change('area', all, a => want.get(a.id)));
 }
+const DO = {
+  plaza: () => { tell({ do: 'plaza' }); go('plaza'); },
+  enter: d => { tell({ do: 'enter', game: d.enter }); go('game', { game: d.enter, tab: '', panel: '' }); },
+  tab: d => go('game', { tab: d.tab }),
+  again: d => tell({ do: 'again', plugin: d.again }),
+  area: d => area(d.area, false), only: d => area(d.only, true),
+  more: d => { S.more.has(d.more) ? S.more.delete(d.more) : S.more.add(d.more); render(); },
+  group: d => { const l = fn().choice.groups[d.group].kinds, on = !l.every(k => k.on); mine(() => change('kind', l, () => on)); },
+  kind: d => mine(() => { const g = fn().choice.groups.find(g => g.kinds.some(k => k.id === d.kind)); change('kind', g.kinds, k => k.id === d.kind ? !k.on : k.on); }),
+  recent: () => { S.recent = !S.recent; render(); },
+  back: d => mine(() => { const p = fn(); p.choice.recent = p.choice.recent.filter(r => r.id !== d.back); tell({ do: 'page', plugin: p.id, id: 'back', value: { id: d.back } }); }),
+  panel: d => { S.panel = d.panel; render(); },
+  reset: () => { const p = chosenPanel(); tell({ do: 'put', plugin: p.plugin, id: p.id }); },
+  key: d => { S.key = S.key?.id === d.key && S.key.plugin === d.plugin ? null : { id: d.key, plugin: d.plugin }; render(); },
+  set: d => mine(() => { const s = plugins().find(p => p.id === d.plugin).settings.find(s => s.id === d.set); s.value = d.value ?? String(s.value !== 'true'); tell({ do: 'set', plugin: d.plugin, id: d.set, value: s.value }); }),
+  fetch: d => mine(() => { const f = open().fetch.find(f => f.plugin === d.fetch); f.on = !f.on; tell({ do: 'fetch', plugin: d.fetch, on: f.on }); }),
+  data: d => mine(() => { open().fetch.find(f => f.plugin === d.data).live.busy = true; tell({ do: 'data', plugin: d.data }); }),
+  ground: d => tell({ do: 'ground', game: S.game, how: d.value }),
+  quiet: () => mine(() => { M.shop.quiet = !M.shop.quiet; tell({ do: 'quiet', on: M.shop.quiet }); }),
+  renew: d => tell({ do: 'renew', what: d.renew }),
+  menu: d => { S.menu = S.menu === d.menu ? '' : d.menu; render(); },
+  get: d => tell({ do: 'get', game: d.game, id: d.id }),
+  remove: d => { const g = M.shop.games.find(g => g.id === d.game), q = g.plugins.find(q => q.id === d.id); S.menu = ''; S.sure = { text: `删除${g.name}的「${q.name}」插件？`, small: '记录会留着，重新下载后还在', word: '删除', tell: { do: 'remove', game: g.id, id: q.id } }; render(); },
+  sure: d => { const s = S.sure; S.sure = null; if (d.sure === '1') tell(s.tell); render(); },
+  let: d => { for (const f of S.ask) { f.on = d.let === '1'; tell({ do: 'fetch', plugin: f.plugin, on: f.on }); } S.ask = null; render(); tell({ do: 'start', on: true }); },
+  do: d => tell({ do: d.do, plugin: fn()?.id }),
+};
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
-  if (!b) return;
-  if (S.key && d.h === undefined) S.key = null;
+  if (S.menu && !d?.menu && d?.remove === undefined) { S.menu = ''; render(); if (!b) return; }
+  if (!b) { if (e.target === over && !S.ask && !S.sure && S.recent) DO.recent(); return; }
+  if (S.key && !d.key) { S.key = null; if (!Object.keys(d).length) render(); }
   if (b.id === 'x') return tell({ do: 'close' });
   if (b.id === 'mi') return tell({ do: 'minimize' });
-  if (d.let) { for (const f of S.ask) { f.on = d.let === '1'; tell({ do: 'fetch', plugin: f.plugin, on: f.on }); } S.ask = null; render(false); return tell({ do: 'start', on: true }); }
-  if (S.ask) return;
-  if (d.sure) { const s = S.sure; S.sure = null; if (d.sure === '1') tell(s.tell); return render(false); }
-  if (S.sure) return;
-  if (d.f) { if (games()[d.f] === ADD) return go('plaza'); S.focus = +d.f; render(true); return $('#go', ui)?.focus({ preventScroll: true }); }
-  if (b.id === 'enter' || b.id === 'go' && S.view === 'pick') return enter();
-  // The second click of a double click would take back the first.
-  if (b.id === 'go' && S.view === 'plaza') return e.detail < 2 && tell({ do: 'renew' });
-  if (b.id === 'go') return e.detail < 2 && run();
-  if (d.get !== undefined) return tell({ do: 'get', game: d.game, id: d.id });
-  if (d.remove !== undefined) { const g = M.shop.games.find(g => g.id === d.game), q = g.plugins.find(q => q.id === d.id); S.sure = { text: `删除${g.name}的${q.name}？`, small: '记录会留着，重新下载后还在', word: '删除', tell: { do: 'remove', game: g.id, id: q.id } }; return render(false); }
-  if (d.renew) return tell({ do: 'renew', what: d.renew });
-  if (d.enter) return enter(M.games.find(g => g.id === d.enter));
-  if (d.quiet !== undefined) return mine(() => { M.shop.quiet = !M.shop.quiet; tell({ do: 'quiet', on: M.shop.quiet }); });
   if (b.id === 'back') return back();
-  if (b.id === 'cfg') return go('settings');
-  if (b.id === 'count' || b.id === 'rback') { S.recent = !S.recent; return again(); }
-  if (d.do === 'feedback' && e.detail > 1) return;
-  if (d.do) return tell({ do: d.do, plugin: S.fn });
-  if (d.plus !== undefined) return go('plaza');
-  if (d.p) {
-    const p = plugins().find(p => p.id === d.p);
-    if (p.stage === 'stopped') return tell({ do: 'again', plugin: p.id });
-    return p.choice || p.stage === 'starts' ? go('choice', { fn: p.id, group: 0 }) : go('settings');
-  }
-  if (d.w !== undefined) return area(d.w);
-  if (d.g) { S.group = +d.g; return again(); }
-  const c = fn()?.choice, g = c?.groups[S.group] || c?.groups[0];
-  if (d.all !== undefined) { const on = !g.kinds.every(k => k.on); return mine(() => change('kind', g.kinds, () => on)); }
-  if (d.k) return mine(() => change('kind', g.kinds, k => k.id === d.k ? !k.on : k.on));
-  if (d.back) return mine(() => { c.recent = c.recent.filter(r => r.id !== d.back); tell({ do: 'page', plugin: S.fn, id: 'back', value: { id: d.back } }); });
-  if (d.set) return mine(() => { const s = plugins().find(p => p.id === d.plugin).settings.find(s => s.id === d.set); s.value = d.value ?? String(s.value !== 'true'); tell({ do: 'set', plugin: d.plugin, id: d.set, value: s.value }); });
-  if (d.renew) return mine(() => { open().fetch.find(f => f.plugin === d.renew).live.busy = true; tell({ do: 'data', plugin: d.renew }); });
-  if (d.fetch) return mine(() => { const f = open().fetch.find(f => f.plugin === d.fetch); f.on = !f.on; tell({ do: 'fetch', plugin: d.fetch, on: f.on }); });
-  if (d.ground !== undefined) return tell({ do: 'ground', game: S.game, how: d.value });
-  if (d.reset) return tell({ do: 'put', plugin: d.plugin, id: d.reset });
-  if (d.h) { S.key = S.key?.id === d.h && S.key.plugin === d.plugin ? null : { id: d.h, plugin: d.plugin }; return again(); }
+  // The second click of a double click would take back the first.
+  if (b.id === 'go') return e.detail < 2 && run();
+  if (e.detail > 1 && (d.do || d.renew)) return;
+  // Some have `game`, `id`, `plugin` and `value` besides what they do.
+  const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d);
 });
-document.addEventListener('change', e => { const d = e.target.dataset; if (e.target.type === 'range') { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
+document.addEventListener('change', e => { const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
 /** Every change of a slider is painted anew by the host, so not more than it can keep up with. */
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; send.timer ||= setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {
-  const i = e.target, d = i.dataset; if (!d.r) return;
-  S.drag = true;
-  const row = i.parentNode, k = (i.value - i.min) / (i.max - i.min) * 100, all = $$(`input[data-plugin="${CSS.escape(d.plugin)}"][data-panel="${CSS.escape(d.panel)}"]`, ui), v = n => all.find(i => i.dataset.r === n).value / 100;
-  $('s', row).style.width = k + '%'; $('u', row).style.left = k + '%'; $('.val', row.parentNode).textContent = i.value + '%';
-  send({ do: 'put', plugin: d.plugin, id: d.panel, size: v('size'), shade: v('shade') });
+  const i = e.target; if (!i.dataset.slide) return;
+  S.drag = true; i.nextElementSibling.textContent = i.value + '%';
+  const p = chosenPanel(), v = n => $(`[data-slide=${n}]`).value / 100;
+  send({ do: 'put', plugin: p.plugin, id: p.id, size: v('size'), shade: v('shade') });
 });
-document.addEventListener('pointerover', e => {
-  const b = e.target.closest?.('.mast');
-  for (const [i, g] of games().entries()) panels.get(g.id)?.classList.toggle('hov', S.view === 'pick' && !!b && +b.dataset.f === i);
-  if (b && (S.view === 'home' || S.view === 'choice') && !running() && b.dataset.plus === undefined) turn(toward(parseFloat(b.style.left)));
-});
-document.addEventListener('pointerout', e => { const b = e.target.closest?.('.mast'); if (b && !b.contains(e.relatedTarget) && (S.view === 'home' || S.view === 'choice') && !running()) turn(.12); });
 const KEY = { PageUp: 'PageUp', PageDown: 'PageDown', End: 'End', Home: 'Home', ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Insert: 'Insert', Delete: 'Delete' };
 function pressed(e) {
   const c = e.code, last = /^Key([A-Z])$/.exec(c)?.[1] || /^Digit(\d)$/.exec(c)?.[1] || (/^Numpad(\d)$/.test(c) ? 'Num' + c.at(-1) : /^F\d+$/.test(c) ? c : KEY[c]);
@@ -417,19 +319,15 @@ function pressed(e) {
 addEventListener('keydown', e => {
   if (S.key) {
     e.preventDefault();
-    if (e.key === 'Escape') { S.key = null; return again(); }
+    if (e.key === 'Escape') { S.key = null; return render(); }
     const press = pressed(e); if (!press) return;
-    tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return again();
+    tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return render();
   }
-  if (e.key === 'Escape') { if (S.ask) { S.ask = null; return render(false); } if (S.sure) { S.sure = null; return render(false); } if (S.recent) { S.recent = false; return again(); } return back(); }
-  const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (!d || e.target.matches?.('input')) return;
-  if (S.view === 'pick') { const n = clamp(S.focus + d, 0, Math.max(0, M.games.length - 1)); if (n !== S.focus) { S.focus = n; render(true); } return; }
-  const l = $$('.mast', ui), i = l.indexOf(document.activeElement); if (i >= 0) l[clamp(i + d, 0, l.length - 1)].focus();
+  if (e.key !== 'Escape') return;
+  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['recent', false]]) if (S[k]) { S[k] = none; return render(); }
+  back();
 });
-const idle = () => win.classList.toggle('idle', !document.hasFocus());
-addEventListener('blur', idle);
 // He may have put a plugin into the folder.
-addEventListener('focus', () => { idle(); if (S.view === 'pick' || S.view === 'plaza') tell({ do: 'scan' }); });
-let size; addEventListener('resize', () => { cancelAnimationFrame(size); size = requestAnimationFrame(() => began && still(() => render(false))); });
-document.fonts.ready.then(() => tell({ do: 'hello' }));
+addEventListener('focus', () => { if (S.view !== 'game') tell({ do: 'scan' }); });
+addEventListener('resize', size);
+size(); tell({ do: 'hello' });

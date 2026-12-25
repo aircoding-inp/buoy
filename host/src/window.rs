@@ -42,13 +42,11 @@ const LEAVE: u32 = WM_APP + 5;
 const SIZE: (i32, i32) = (1180, 760);
 const LEAST: (i32, i32) = (980, 640);
 /// Behind the page until it is there.
-const GROUND: (u8, u8, u8) = (0x20, 0x28, 0x2f);
+const GROUND: (u8, u8, u8) = (0x18, 0x20, 0x25);
 
-const PAGE: [(&str, &str, &[u8]); 5] = [
+const PAGE: [(&str, &str, &[u8]); 3] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
-    ("marks.js", "text/javascript; charset=utf-8", include_bytes!("../ui/marks.js")),
-    ("shade.js", "text/javascript; charset=utf-8", include_bytes!("../ui/shade.js")),
     ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
 ];
 

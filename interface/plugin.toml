@@ -22,7 +22,11 @@ name = "走法提示"
 default = true                       # or a number or a text; the plugin gets it as text: "true"
 # choices = [["short", "短"], ["long", "长"]]   # only these; the plugin gets the first of each pair, as `default` names it, the player reads the second
 
-# The parts below are switched off here. Any plugin may have the first two.
+# The parts below are switched off here. Any plugin may have the first three.
+#
+# [[panel]]                          # 0.3.4: what the player reads where he sets up the panel with this id; a setting with the same id stands beside it
+# id = "photo"
+# name = "照片"
 #
 # [[screen]]                         # open while all its looks match; checked a few times a second, all screens from one picture
 # game = "silver"                    # left out in the game's own plugin

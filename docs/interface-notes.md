@@ -18,6 +18,8 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 
 `program.rs` holds what the window shows and does, without any window; `window.rs` has the icon in the tray and the WebView2 window; `host/ui` is the page. The page gets the whole state as one JSON each time something changed and answers with orders such as `{"do":"enter","game":"silver"}`. It can reach nothing but its own files and the pictures the program has put on the shelf. A game's colours and fonts come from `[window]` in its skin.
 
+Three pages: the games one has, one game, the plaza. A place has one name wherever it is spoken of. A game's page has a tab for each plugin with a choice and 游戏内显示, where the panels stand at their real places on a picture of the game: the host paints a panel with `Painter::alone` and says where it lies, the plugin names it in `[[panel]]`, and a setting with the same `id` stands beside its panel. The foot with 开始 is on every tab.
+
 - Closing the window ends WebView2 with all its processes. While the player is guided the program stays in the tray, else it ends. A second start opens the window of the first.
 - The debug build reads `host/ui` from the disk, the release build carries it.
 - `buoy-dev window <recording> <folder>` opens the window with a recording in place of the game. `BUOY_ASIDE=1` opens it beside the screen without taking the focus; with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` a script can then click and take pictures.
@@ -37,11 +39,11 @@ How the overlay is made: `draw/` lays a scene out and paints it, in one picture 
 
 `net.rs` uses WinHTTP: HTTPS only, the proxy set in Windows, no redirects (the player agreed to the servers he was shown), no cookies, no name of the program. A plugin's list may give a file a body to be sent with a POST, always the same one. Only status 200 counts; a web page, an empty file, one that breaks off, more than 64 MB or two minutes are errors, and what failed is tried again after 30 s while somebody waits for it. Eight files at a time; what is on the screen comes before what is fetched for later. If a source names several addresses, the next is tried when one fails. A plugin with a `whole` source starts when all of it is there, and so do those that need its facts: a plugin asleep would not hear of facts that come later.
 
-Three things renew themselves, each on its own: the program, the plugins, the data of a map. Data is not bound to a plugin's version: a source that its author changes in place is `live`, asked for again once a day or when the player wants it; one at a fixed address changes with the plugin. If a game has several sources, the plugin offers them as a setting and each `[[data]]` says `when` it counts.
+Three things renew themselves, each on its own: the program (asked for at the foot of the first page), the plugins (in the plaza, whose number counts only them), the data of a map. Data is not bound to a plugin's version: a source that its author changes in place is `live`, asked for again once a day or when the player wants it; one at a fixed address changes with the plugin. If a game has several sources, the plugin offers them as a setting and each `[[data]]` says `when` it counts.
 
 ## The plaza
 
-`shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists every game, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
+`shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists the games that have a plugin, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
 
 ## The log
 

@@ -89,8 +89,9 @@ fill = "#0e1015db"
 color = "#7dd3fc"
 width = 2
 
-# The program's window while this game is chosen. `shade` lies under texts where the picture behind them is too bright; `sky` and
-# `ground` are there as long as there is no picture of the game. An empty list of fonts: that of Windows.
+# The program's window while this game is chosen. `title` is for the game's name; an empty list of fonts: that of Windows. The
+# surfaces are dark and take their tint from `shade`. `sky` and `ground` are there as long as there is no picture of the game.
+# `number` and `text` are not used any more.
 [window]
 title = []
 number = []

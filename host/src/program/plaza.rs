@@ -60,7 +60,7 @@ impl Program {
     /// By itself, unless the player does not want that.
     pub(super) fn look_now_and_then(&mut self) {
         let old = |k: &Kept| !k.quiet && now_ms().saturating_sub(k.looked) > OLD_MS;
-        if self.shop.looked.is_none() && (old(&self.kept) || self.kept.renews) && let Err(e) = self.look() { self.shop.why = Some(e); }
+        if self.shop.looked.is_none() && old(&self.kept) && let Err(e) = self.look() { self.shop.why = Some(e); }
     }
     pub(super) fn plaza_opened(&mut self) -> Result<(), String> { if self.shop.why.is_none() && self.shop.looked.is_some_and(|l| l.elapsed() < STALE) { Ok(()) } else { self.look() } }
 
@@ -92,7 +92,7 @@ impl Program {
     fn lacks(&self, game: &str, id: &str) -> Vec<String> { self.by(game).into_iter().chain([id.to_string()]).filter(|p| self.newer(p)).collect() }
     fn stands(&self, game: &str, id: &str) -> bool { self.by(game).is_some_and(|b| self.has(&b)) && self.has(id) && self.is_on(game, id) }
     fn to_renew(&self) -> Vec<(String, String)> {
-        self.all_games().into_iter().flat_map(|(g, _)| self.offers(&g).into_iter().map(move |o| (g.clone(), o.0))).filter(|(g, f)| self.stands(g, f) && self.lacks(g, f).iter().any(|p| self.fits(p))).collect()
+        self.all_games().into_iter().flat_map(|(g, _)| self.offers(&g).into_iter().map(move |o| (g.clone(), o.0))).filter(|(g, f)| self.stands(g, f)).filter(|(g, f)| { let l = self.lacks(g, f); !l.is_empty() && l.iter().all(|p| self.fits(p)) }).collect()
     }
     fn fits(&self, id: &str) -> bool { self.shop.list.plugin(id).is_none_or(|p| p.fits()) }
     fn program_newer(&self) -> bool { self.world.program.is_some() && shop::later(&self.shop.list.program.version, version()) }
@@ -140,10 +140,10 @@ impl Program {
         }
         self.begin(game, id, parts)
     }
-    pub(super) fn renew(&mut self, open: &mut Option<(Host, Open)>, program_alone: bool) -> Result<(), String> {
-        if !program_alone { for (g, f) in self.to_renew() { self.get(open, &g, &f)?; } }
-        // The last of all: it begins anew.
-        if self.program_newer() { self.kept.renews = !program_alone; self.keep(); self.begin("", "", vec![SELF.into()])?; }
+    /// All plugins that have something later, or the program, which begins anew then.
+    pub(super) fn renew(&mut self, open: &mut Option<(Host, Open)>, program: bool) -> Result<(), String> {
+        if program { return if self.program_newer() { self.begin("", "", vec![SELF.into()]) } else { Ok(()) }; }
+        for (g, f) in self.to_renew() { self.get(open, &g, &f)?; }
         Ok(())
     }
     /// Takes a function out of a game, and with the last one the game. What the player has done in it stays.
@@ -233,9 +233,7 @@ impl Program {
                         self.shop.why = None;
                         self.kept.looked = now_ms();
                         if i.serial >= self.shop.list.serial { files::put(&self.file(), &text)?; self.shop.list = i; }
-                        let more = std::mem::take(&mut self.kept.renews);
                         self.keep();
-                        if more { return self.renew(open, false); }
                     }
                     Err(e) => self.shop.why = Some(e),
                 }
@@ -305,7 +303,8 @@ impl Program {
             let (sum, got) = all.iter().fold((0, 0), |(a, b), (p, n)| (a + n, b + s.work.get(p).map_or(*n, |w| (*w).min(*n))));
             (size, coming.then(|| if sum > 0 { got as f64 / sum as f64 } else { 0.0 }), g.and_then(|g| g.why.clone()))
         };
-        let games: Vec<Value> = self.all_games().into_iter().map(|(game, name)| {
+        // A game for which there is nothing to have is not shown.
+        let games: Vec<Value> = self.all_games().into_iter().filter_map(|(game, name)| {
             let by = self.by(&game);
             let plugins: Vec<Value> = self.offers(&game).into_iter().map(|(id, trial)| {
                 let parts = self.lacks(&game, &id);
@@ -317,12 +316,12 @@ impl Program {
                 json!({ "id": id, "name": name, "trial": trial, "there": there, "new": there && !parts.is_empty(), "size": size, "done": done, "why": why, "early": parts.iter().any(|p| !self.fits(p)),
                     "listed": s.list.plugin(&id).is_some(), "versions": versions.join(" · ") })
             }).collect();
-            json!({ "id": game, "name": name, "there": self.bringer(&game).is_some(), "plugins": plugins })
+            (!plugins.is_empty()).then(|| json!({ "id": game, "name": name, "color": self.shop.list.game(&game).and_then(|g| g.color.clone()), "there": self.bringer(&game).is_some(), "plugins": plugins }))
         }).collect();
         let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
         let (size, done, why) = how("", "", &[SELF.to_string()]);
         let new = self.program_newer();
-        json!({ "looks": s.looks, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len() + new as usize,
+        json!({ "looks": s.looks, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len(),
             "program": { "version": version(), "new": new.then_some(&s.list.program.version), "size": size, "done": done, "why": why } })
     }
 }

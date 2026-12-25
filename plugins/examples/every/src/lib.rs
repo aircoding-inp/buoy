@@ -6,7 +6,7 @@ use buoy::{Area, Corner, Cut, Event, Plugin, Point, Settings, atlas, capture, fa
 
 const AREA: Area = Area { origin: Corner::TopLeft, x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
 const HOME: &str = r#"{"number":1,"note":"n"}"#;
-const CHOICE: &str = r#"{"number":[0,1],"areas":[],"groups":[]}"#;
+const CHOICE: &str = r#"{"number":[0,1],"areas":[{"id":"a","name":"a","in":"","got":0,"all":1,"left":1,"on":true}],"groups":[]}"#;
 
 struct Every { sheets: Option<atlas::Sheets> }
 

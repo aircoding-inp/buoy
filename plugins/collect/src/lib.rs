@@ -234,6 +234,7 @@ impl Collect {
         let areas: Vec<Value> = d.areas.iter().enumerate().filter(|(_, z)| has.contains(z.id.as_str())).map(|(a, z)| json!({
             "id": z.id, "name": z.name, "in": z.within, "on": self.areas.get(&z.id) != Some(&false),
             "got": count(&|i| d.places[i].area == a && m.got[i]), "all": count(&|i| d.places[i].area == a),
+            "left": (0..d.places.len()).filter(|&i| d.places[i].area == a && !m.got[i] && self.on(d.places[i].kind)).count(),
         })).collect();
         let mut groups: Vec<(&str, Vec<Value>)> = vec![];
         for (k, kind) in d.kinds.iter().enumerate() {

@@ -20,6 +20,7 @@ pub struct Manifest {
     pub awake_on: Option<Vec<String>>,
     #[serde(default)] pub key: Vec<Key>,
     #[serde(default)] pub setting: Vec<Setting>,
+    #[serde(default)] pub panel: Vec<Named>,
     #[serde(default)] pub screen: Vec<Screen>,
     #[serde(default)] pub data: Vec<Data>,
     pub game: Option<Game>,
@@ -31,6 +32,10 @@ pub struct Key { pub id: String, pub name: String, pub default: String }
 #[serde(deny_unknown_fields)]
 pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
     #[serde(default)] pub choices: Vec<(String, String)> }
+/// What the player reads of a panel.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named { pub id: String, pub name: String }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Screen { pub game: Option<String>, pub id: String, #[serde(default)] pub looks: Vec<Look>,
@@ -84,7 +89,7 @@ impl Manifest {
         }
         let m: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
         let ids = [("plugin", vec![&m.id]), ("key", m.key.iter().map(|k| &k.id).collect()), ("setting", m.setting.iter().map(|s| &s.id).collect()),
-            ("data source", m.data.iter().map(|d| &d.id).collect()), ("game", m.game.iter().map(|g| &g.id).collect())];
+            ("panel", m.panel.iter().map(|p| &p.id).collect()), ("data source", m.data.iter().map(|d| &d.id).collect()), ("game", m.game.iter().map(|g| &g.id).collect())];
         for (what, ids) in ids {
             for (i, id) in ids.iter().enumerate() {
                 if let Some(e) = wrong(what, id) { return Err(e); }

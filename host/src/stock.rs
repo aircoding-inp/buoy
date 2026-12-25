@@ -71,6 +71,7 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
     let ids: Vec<&str> = plugins.iter().filter_map(|p| p["id"].as_str()).collect();
     let games = games["game"].as_array().ok_or("no [[game]]")?;
     for g in games {
+        if g["plugins"].as_array().is_none_or(Vec::is_empty) { return Err(format!("{}: nothing can be had for it", g["id"])); }
         for id in g["by"].as_str().into_iter().chain(g["plugins"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())) {
             if !ids.contains(&id) { return Err(format!("{}: there is no plugin {id}", g["id"])); }
         }

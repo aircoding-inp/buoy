@@ -84,9 +84,7 @@ pub struct World {
 struct Kept { /// The one chosen last.
     game: String, games: BTreeMap<String, Of>,
     /// The player does not want it to look for new versions by itself; when it did last, in Unix milliseconds.
-    quiet: bool, looked: u64,
-    /// It begins anew in the middle of renewing everything: the plugins may have waited for it.
-    renews: bool }
+    quiet: bool, looked: u64 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Of {
@@ -472,23 +470,24 @@ impl Program {
         };
         all.into_iter().filter_map(|(plugin, panel, own)| {
             let key = (plugin.clone(), panel.id.clone());
-            // Where it lies does not change how it looks.
-            let look = Own { x: 0.0, y: 0.0, ..own };
-            if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, look)) {
-                let image = match self.paint(&scene, &plugin, &panel, look, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
-                let at = json!({ "w": image.w, "h": image.h, "high": size.1 });
+            if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, own)) {
+                let (image, at) = match self.paint(&scene, &plugin, &panel, own, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
+                let at = json!({ "x": at.x, "y": at.y, "w": at.w, "h": at.h, "wide": size.0, "high": size.1 });
                 let name = self.put(Where::Bytes(image.png().ok()?.into()));
-                if let Some(old) = self.painted.insert(key.clone(), (panel, look, name, at)) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
+                if let Some(old) = self.painted.insert(key.clone(), (panel, own, name, at)) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
             }
             let p = self.painted.get(&key)?;
-            Some(json!({ "plugin": plugin, "id": key.1, "image": p.2, "at": p.3, "size": own.size, "shade": own.shade, "own": own != Own::default() }))
+            let name = self.plugins.get(&plugin).and_then(|f| f.is.as_ref().ok()).and_then(|m| m.panel.iter().find(|n| n.id == key.1).map(|n| &n.name).or(Some(&m.name)));
+            Some(json!({ "plugin": plugin, "id": key.1, "name": name, "image": p.2, "at": p.3, "size": own.size, "shade": own.shade, "own": own != Own::default() }))
         }).collect()
     }
-    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Panel, look: Own, size: (u32, u32)) -> windows::core::Result<Image> {
+    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Arc<Panel>, own: Own, size: (u32, u32)) -> windows::core::Result<(Image, Rect)> {
         if self.painter.is_none() { self.painter = Some(Painter::new()?); }
         let Some(painter) = &mut self.painter else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
         let mut scene = scene.clone();
-        scene.own = [((plugin.to_string(), panel.id.clone()), look)].into();
+        // Its pictures are those of what is in the scene, and nothing is while no game runs.
+        scene.panels = vec![(plugin.to_string(), panel.clone())];
+        scene.own = [((plugin.to_string(), panel.id.clone()), own)].into();
         painter.alone(&scene, plugin, panel, size)
     }
 
@@ -569,7 +568,7 @@ fn face(folder: &Path, m: Option<&Manifest>) -> Value {
     let Some(g) = m.and_then(|m| m.game.as_ref()) else { return Value::Null };
     let own = g.skin.as_ref().and_then(|s| std::fs::read_to_string(folder.join(s)).ok()).and_then(|t| Skin::read(&t).ok()).unwrap_or_default().window;
     let colors = [("color", own.color), ("accent", own.accent), ("shade", own.shade), ("sky", own.sky), ("ground", own.ground)].map(|(n, c)| (n.to_string(), json!(c.to_string())));
-    [("title", own.title), ("number", own.number), ("text", own.text)].into_iter().map(|(n, f)| (n.to_string(), json!(f))).chain(colors).collect::<serde_json::Map<_, _>>().into()
+    std::iter::once(("title".to_string(), json!(own.title))).chain(colors).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// Whose a host is: its last two names, or three below such as "com.cn".

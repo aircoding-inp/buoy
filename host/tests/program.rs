@@ -119,10 +119,11 @@ fn a_game_is_chosen_set_up_and_guided() {
     let home = home();
     // From an earlier time in the game.
     home.put("data/games/silver/panels.json", json!([
-        { "plugin": "every", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["row", "", "plain"], ["text", "去那里", "title"], ["key", "go", ""], ["end", "", ""]] } },
+        { "plugin": "every", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["row", "", "plain"], ["text", "去那里", "title"], ["key", "go", ""], ["end", "", ""], ["image", "red.png", "photo"]] } },
         { "plugin": "every", "panel": { "id": "bad", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["end", "", ""]] } },
         { "plugin": "gone", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["text", "x", "text"]] } },
     ]).to_string().as_bytes());
+    home.put("plugins/every/red.png", &Image { w: 40, h: 20, rgba: [255, 0, 0, 255].repeat(800) }.png().unwrap());
     let mut p = open(&home);
     p.tell(json!({ "do": "hello" }));
     let v = p.until("there", |v| v["games"].is_array());
@@ -154,6 +155,10 @@ fn a_game_is_chosen_set_up_and_guided() {
     let small = p.image(&v["open"]["panels"][0]["image"]);
     assert_eq!((v["open"]["panels"].as_array().unwrap().len(), v["open"]["panels"][0]["own"].clone()), (1, json!(false)));
     assert!(small.w > 40 && small.h > 15 && small.rgba.chunks(4).any(|p| p[3] == 0) && small.rgba.chunks(4).any(|p| p[3] > 200), "{}x{}", small.w, small.h);
+    assert!(small.rgba.chunks(4).filter(|p| p[0] > 200 && p[1] < 40).count() > 100, "with its picture, though nothing is shown in the game");
+    let (at, name) = (v["open"]["panels"][0]["at"].clone(), v["open"]["panels"][0]["name"].clone());
+    assert_eq!((name, at["wide"].clone(), at["high"].clone()), (json!("panel"), json!(2560), json!(1440)), "called as its plugin.toml says");
+    assert!((at["x"].as_i64().unwrap() - 144).abs() < 200 && (at["y"].as_i64().unwrap() - 144).abs() < 100, "{at}");
     p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "size": 1.5, "shade": 0.5 }));
     let v = p.until("larger", |v| v["open"]["panels"][0]["own"] == true);
     let large = p.image(&v["open"]["panels"][0]["image"]);
@@ -351,7 +356,7 @@ fn the_plaza() {
     let (home, again) = (Folder::new("empty"), Again::default());
     let mut p = open_with(&home, &store, &again);
     // It looks by itself, and nothing is there but what could be had.
-    let v = p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| g.len() == 3));
+    let v = p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| g.len() == 2));
     assert_eq!((&v["games"], &offer(&v, "silver", "every")["there"], &offer(&v, "gold", "every")["trial"], &v["shop"]["news"], &v["shop"]["program"]["new"]), (&json!([]), &json!(false), &json!(true), &json!(0), &Value::Null));
 
     *store.held.lock().unwrap() = "@plugin";
@@ -383,7 +388,7 @@ fn the_plaza() {
     store.list(json!({ "serial": 4, "plugins": [], "games": [] }));
     p.tell(json!({ "do": "look" }));
     let v = p.until("looked", |v| v["shop"]["looks"] == false);
-    assert_eq!(v["shop"]["games"].as_array().unwrap().len(), 3);
+    assert_eq!(v["shop"]["games"].as_array().unwrap().len(), 2);
 
     // The program itself.
     home.put("buoy.exe", b"old");
@@ -417,7 +422,7 @@ fn the_plaza() {
     let mut p = open_with(&home, &store, &again);
     p.tell(json!({ "do": "look" }));
     let v = p.until("told", |v| v["shop"]["why"].is_string());
-    assert_eq!((v["shop"]["games"].as_array().unwrap().len(), home.0.join("buoy.exe.old").exists()), (3, false));
+    assert_eq!((v["shop"]["games"].as_array().unwrap().len(), home.0.join("buoy.exe.old").exists()), (2, false));
     p.end();
 }
 

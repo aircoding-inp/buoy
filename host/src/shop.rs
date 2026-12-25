@@ -51,10 +51,10 @@ pub struct File { /// Where it goes, and where it is below `from`. One that ends
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Plugin { pub id: String, pub name: String, pub interface: String, #[serde(flatten)] pub package: Package }
-/// All games are listed, also those that nobody has made a plugin for: `by` is the plugin that brings the game.
+/// `by` is the plugin that brings the game, `color` stands for it as long as there is no picture.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Game { pub id: String, pub name: String, pub by: Option<String>, pub plugins: Vec<Offer> }
+pub struct Game { pub id: String, pub name: String, pub color: Option<String>, pub by: Option<String>, pub plugins: Vec<Offer> }
 /// `trial`: not yet tried in the real game.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]

@@ -50,7 +50,7 @@ pub fn page(name: &str, payload: &str) -> Result<(), String> {
             form(&v, name, "number:l areas:l groups:l recent:l?")?;
             each(&v, name, "recent", "id:t name:t area:t image:t at:n")?;
             if v["number"].as_array().is_none_or(|n| n.len() != 2 || n.iter().any(|n| !n.is_number())) { return Err(format!("{name}: `number` is [collected, total]")); }
-            each(&v, name, "areas", "id:t name:t in:t got:n all:n on:b")?;
+            each(&v, name, "areas", "id:t name:t in:t got:n all:n left:n? on:b")?;
             each(&v, name, "groups", "name:t kinds:l")?;
             for g in v["groups"].as_array().into_iter().flatten() { each(g, name, "kinds", "id:t name:t image:t left:n on:b")?; }
             Ok(())
