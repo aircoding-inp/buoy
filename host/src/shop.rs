@@ -18,15 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-/// Where the list is, the first choice first, and whose seal it has.
+/// Where the list is, the first choice first, with `{}` for the state of the shop that is asked for, and whose seal it has.
 #[derive(Clone)]
 pub struct Address { pub urls: Vec<String>, pub key: Public }
 
 /// Ours. The secret half is with the maintainer alone.
 pub fn ours() -> Address {
-    let at = |s: &str| format!("https://{s}/index.json");
+    let at = |s: &str| format!("https://{s}{{}}/index.json");
     let key = seal::unhex(include_str!("shop.key").trim()).and_then(|k| k.try_into().ok()).unwrap_or([0; 64]);
-    Address { urls: vec![at("cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@main"), at("fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@main"), at("raw.githubusercontent.com/aircoding-inp/buoy-shop/main")], key }
+    Address { urls: vec![at("cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@"), at("fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@"), at("raw.githubusercontent.com/aircoding-inp/buoy-shop/")], key }
 }
 
 /// Things that are not known here are passed over: a newer list has to be read by every older program, or that could not be renewed.
@@ -147,10 +147,19 @@ fn again(net: &dyn Net, all: &[Far], to: &Path) -> Result<Vec<(PathBuf, PathBuf)
     Ok(new)
 }
 
+/// Servers keep the newest list they have seen for hours, and each its own. But every list also stands under its number for ever,
+/// and that there is none yet they forget within a minute: so whoever has a list is asked for the next one until there is none.
 fn look(at: &Address, net: &dyn Net) -> Result<(Index, Vec<u8>), String> {
     let mut why = String::new();
     for url in &at.urls {
-        match net.get(url, &mut |_| ()).and_then(|b| Ok((Index::read(&b, &at.key)?, b))) { Ok(i) => return Ok(i), Err(e) => why = format!("{url}: {e}") }
+        let list = |of: &str| net.get(&url.replace("{}", of), &mut |_| ()).and_then(|b| Ok((Index::read(&b, &at.key)?, b)));
+        match list("main") {
+            Ok(mut last) => {
+                while let Ok(next) = list(&format!("s{}", last.0.serial + 1)) && next.0.serial > last.0.serial { last = next; }
+                return Ok(last);
+            }
+            Err(e) => why = format!("{url}: {e}"),
+        }
     }
     Err(why)
 }
@@ -269,6 +278,23 @@ mod tests {
         assert_eq!(look(&at(&["https://none/i", "https://a/i", "https://b/i"]), &web).unwrap().0.serial, 3);
         assert!(look(&at(&["https://a/i"]), &web).is_err());
         assert!(ours().key != [0; 64], "shop.key is there");
+    }
+
+    #[test]
+    fn a_server_with_an_old_list_is_asked_for_the_next() {
+        let key = seal::new().unwrap();
+        let list = |n: u64| Index::sealed(&json!({ "serial": n }), &key).unwrap();
+        let at = Address { urls: vec!["https://none/{}/i".into(), "https://a/{}/i".into(), "https://b/{}/i".into()], key: key[..64].try_into().unwrap() };
+        let found = |has: &[(&str, Vec<u8>)]| {
+            let web = Web(has.iter().map(|(u, b)| (format!("https://a/{u}/i"), b.clone())).collect(), Mutex::default());
+            let serial = look(&at, &web).unwrap().0.serial;
+            (serial, web.1.into_inner().unwrap().iter().skip(1).map(|u| u.trim_start_matches("https://").to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(found(&[("main", list(2)), ("s2", list(2)), ("s3", list(3)), ("s4", list(4))]), (4, vec!["a/main/i".into(), "a/s3/i".into(), "a/s4/i".into(), "a/s5/i".into()]));
+        assert_eq!(found(&[("main", list(4))]).0, 4, "it is the newest");
+        // What stands under the next number has to be a later list of ours.
+        assert_eq!(found(&[("main", list(2)), ("s3", b"<html>".to_vec()), ("s4", list(4))]).0, 2);
+        assert_eq!(found(&[("main", list(2)), ("s3", list(2))]).0, 2, "and it ends");
     }
 
     #[test]

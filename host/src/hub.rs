@@ -616,10 +616,13 @@ impl Hub {
         }
     }
     /// Whether another one that gives what this one needs has yet to start. Those that need each other do not wait.
+    /// Who has said some of it in its `start` has said what it knows there: it may still be opening its map for seconds.
     fn gives_first(&self, id: &str) -> bool {
         let before = |id: &str| -> Vec<String> { self.slots.get(id).into_iter().flat_map(|s| &s.manifest.needs).filter_map(|n| self.giver(n)).filter(|g| *g != id).map(String::from).collect() };
         before(id).into_iter().any(|g| {
             if !self.slots.get(&g).is_some_and(|s| matches!(s.stage, Stage::Ready | Stage::Starts) || s.stage == Stage::Waits && s.lacks) { return false; }
+            // A kept one may be of an earlier day.
+            if self.slots.get(id).is_some_and(|s| s.manifest.needs.iter().any(|n| self.facts.get(n).is_some_and(|f| f.by == g && !f.keep))) { return false; }
             let (mut all, mut i) = (vec![g], 0);
             while let Some(next) = all.get(i).map(|g| before(g)) { for n in next { if !all.contains(&n) { all.push(n); } } i += 1; }
             !all.iter().any(|a| a == id)

@@ -43,7 +43,7 @@ Three things renew themselves, each on its own: the program (asked for at the fo
 
 ## The plaza
 
-`shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists the games that have a plugin, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
+`shop.rs` reads the index, `stock.rs` makes it, `seal.rs` checks it. The index lists the games that have a plugin, the plugins, the program, and of every file its size and hash; it is signed with a key that is not in this repository, and nothing is installed that it does not vouch for. It lives in a repository of its own, `buoy-shop`, one tag `s<serial>` for each publication; a serial below the last one seen is refused. jsDelivr keeps the branch for up to 12 hours, but not that a tag is missing: the program takes the list of the branch and asks the same server for `s<serial + 1>` until there is none, so a new list is seen as soon as its tag is pushed. The program is replaced by renaming, so that a failure leaves the old one. A plugin and what it needs of a game are fetched together; deleting one leaves the player's progress.
 
 ## The log
 

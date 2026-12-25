@@ -26,7 +26,7 @@ The JSON of a fact or page form never changes, not even by a new name in it: tha
 | `page` | what was used on the page | the new value, as JSON |
 | `timer` | the id given to `timer.after` | |
 
-When a plugin first wakes it hears what is so: `game`, every open screen, every fact that is there. So the order in which plugins start does not matter. On each later waking it hears what has changed since, and nothing of a fact that is as it was: read that one.
+When a plugin first wakes it hears what is so: `game`, every open screen, every fact that is there. So the order in which plugins start does not matter. A plugin starts after those that give what it needs, or as soon as one of them has published some of that in its `start`: publish first, open maps after. On each later waking it hears what has changed since, and nothing of a fact that is as it was: read that one.
 While awake it hears of every screen, also of those not in its `awake-on`.
 While a plugin is busy, a `changed`, `found`, `fact` or `timer` replaces a waiting one of the same id. Only a `gone` stays: a fact that was gone in between, also while the plugin slept, is told as `gone` and then `new`.
 

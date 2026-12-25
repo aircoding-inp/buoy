@@ -135,8 +135,9 @@ buoy::plugin!(Silver);
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
         let mut s = Silver { sheets: vec![], arrow: Arrow::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, turn: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
-        s.load();
+        // The page waits for the places, and nobody yet for the map.
         s.places();
+        s.load();
         s
     }
     fn handle(&mut self, now: u64, events: Vec<Event>) {

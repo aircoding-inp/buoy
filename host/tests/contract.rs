@@ -398,6 +398,24 @@ fn a_publisher_that_never_starts_does_not_block_another() {
     assert_eq!(r, Ok(()), "a waits for items@1, which nobody gives");
 }
 
+/// Opening a large map takes seconds, and the page needs only the places.
+#[test]
+fn what_is_said_in_start_is_used_before_its_end() {
+    let mut s = set("early");
+    let dir = s.dir.0.clone();
+    let ((send, _a), (other, _b)) = (std::sync::mpsc::channel::<Order>(), std::sync::mpsc::channel::<Order>());
+    let load = |s: &mut Set, rest: &str, id: &str, life, send| { let m = Manifest::read(&toml(id, rest), For::Developer).unwrap(); s.b.host.hub().load(m, dir.clone(), life, Some(send)).unwrap() };
+    let map = load(&mut s, "gives = [\"position@1\", \"places@1\", \"items@1\"]", "map", 98, send);
+    load(&mut s, "needs = [\"position@1\", \"places@1\", \"items@1\"]", "a", 99, other);
+    let mut h = s.b.host.hub();
+    assert!(!h.deliver("a") && h.deliver("map") && !h.deliver("a"), "first the one that gives");
+    h.publish("map", "items@1", Some(json!({ "whole": true, "items": [] }).to_string()), true).unwrap();
+    assert!(!h.deliver("a"), "a kept fact may be old");
+    h.publish("map", "places@1", Some(json!({ "file": "places.json", "version": "1" }).to_string()), false).unwrap();
+    assert!(h.deliver("a"), "the places are there, the position comes when he plays");
+    h.done(&map, Ok(()), 1.0, 0);
+}
+
 /// "So the order in which plugins start does not matter", also when a fact was kept.
 #[test]
 fn a_kept_fact_and_the_files_of_its_publisher() {
