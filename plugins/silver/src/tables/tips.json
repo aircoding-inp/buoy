@@ -6,6 +6,7 @@
   "MailBox": "没有按键提示：对准小门长按左键，直到门打开",
   "explore_LostPackage": "走近就捡起；太高就长按左键抓下来",
   "explore_pin": "要碰到图钉才会解锁",
+"explore_rumor": "走到四五米内会出现眼睛标记，对准它按住右键约 3 秒",
   "explore_grid": "电激核心是发光方块，抓来放到电网旁的空底座；P 重置",
   "explore_doorlock": "电激核心是发光方块，抓来放到门旁的空底座上",
   "explore_restart": "按罗马数字顺序，把电胞投进墙上的紫环，不是底座",

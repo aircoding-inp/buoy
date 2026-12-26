@@ -104,6 +104,8 @@ impl Route {
         Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
+    /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
+    fn reach(&self, i: usize) -> f64 { ARRIVE.max(self.d.places[i].within) }
     pub fn target(&self) -> Option<usize> { self.order.first().copied() }
     fn gate(&self) -> Option<usize> { self.d.gate_to(self.here.as_ref()?, self.target()?) }
 
@@ -210,8 +212,9 @@ impl Route {
         if self.through != gate.is_some() { (self.through, self.near, self.photo) = (gate.is_some(), None, None); }
         // An entrance is near only from outside: from inside it looks different.
         let away = self.d.away(here, gate.map_or(self.at(t), |g| &self.d.entrances[g].at));
-        self.arrived = gate.is_none() && away <= if self.arrived { LEAVE } else { ARRIVE };
-        let near = away <= if self.near.is_some() { NO_LONGER_NEAR } else { NEAR };
+        let more = if gate.is_none() { self.reach(t) - ARRIVE } else { 0.0 };
+        self.arrived = gate.is_none() && away <= more + if self.arrived { LEAVE } else { ARRIVE };
+        let near = away <= more + if self.near.is_some() { NO_LONGER_NEAR } else { NEAR };
         if near && self.near.is_none() { self.photo_until = now + PHOTO_MS; }
         self.near = near.then(|| self.near.unwrap_or(now));
     }
@@ -221,7 +224,7 @@ impl Route {
         let (d, target) = (&self.d, self.target());
         let Some(here) = self.here.filter(|_| self.fresh) else { return target };
         let away = |i: usize| d.away(&here, self.at(i));
-        if self.meant.is_some() || target.is_some_and(|t| away(t) <= ARRIVE) { return target; }
+        if self.meant.is_some() || target.is_some_and(|t| away(t) <= self.reach(t)) { return target; }
         let reach = target.map_or(ARRIVE, |t| (away(t) - CLEARLY).min(ARRIVE));
         (0..d.places.len()).filter(|&i| m.left(i) && away(i) <= reach).min_by(|&a, &b| away(a).total_cmp(&away(b)))
             // At a chest that has opened, what unlocks it is done too.
@@ -240,7 +243,7 @@ impl Route {
         let later = places.iter().copied().filter(|&i| m.later[i]).collect();
         let target = self.target();
         // Told if he may not have meant it: another place, or a target that is still far off.
-        if target != Some(place) || !self.here.is_some_and(|h| d.away(&h, self.at(place)) <= LEAVE) { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); }
+        if target != Some(place) || !self.here.is_some_and(|h| d.away(&h, self.at(place)) <= self.reach(place) - ARRIVE + LEAVE) { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); }
         if target == Some(place) { self.begin_leg(); } else { self.planned = None; }
         self.order.retain(|&i| i != place);
         self.history.push(Step { place, target, here: self.here, undone: Undone::Collected { places: places.clone(), later } });
@@ -537,6 +540,17 @@ mod tests {
         let mut p = town(&[at("a", 380.0, 380.0)]);
         p.go("b1", 200.0, 200.0);
         assert_eq!((p.view().gate, p.view().tips.len()), (Some(1), 0));
+    }
+
+    #[test]
+    fn anywhere_around_there() {
+        let mut p = town(&[with(at("r", 200.0, 200.0), json!({ "within": 16 })), at("a", 380.0, 200.0)]);
+        assert!(!p.at(175.0, 200.0).view().arrived);
+        assert_eq!(p.view().metres, 25.0);
+        assert!(p.at(185.0, 200.0).view().arrived && p.at(180.0, 200.0).view().arrived);
+        assert_eq!(p.collect(), ["r"]);
+        assert_eq!((p.view().notice, p.target()), (None, "a"), "he was there, so nothing has to be told");
+        assert!(!p.at(368.0, 200.0).view().arrived, "another place is where it is");
     }
 
     #[test]

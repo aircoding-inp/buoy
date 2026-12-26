@@ -82,10 +82,10 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 |---|---|
 | all | `rough`* (0.3.1): how many metres a length is was only guessed, so say "about" |
 | chart | `world`* (0.3.1): what is on charts of another one is nowhere near, whatever its x and y, and no way leads there · `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
-| kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it |
+| kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it · `aside`* (`collect` 0.2.3): switched off until the player wants it, and not counted while it is off |
 | area | `shape`*: its edge on the charts that have no `area` · `in`*: the area above it |
 | entrance | from a spot on a chart into the area `to`; on which of its floors is not said. `way`*: where it is hidden · `tip`*: how it opens |
-| place | `or`*: other charts that look the same there, so that `position@1` may name one of them · `name`*: if not that of the kind · `at`*: where, in a word or two · `way`*: how to get there · `tip`*: what is special here · `skill`*: how all of its like are done · `code`*: what it asks for · `by`*: the only entrance known to lead there · `opens`*: places that are shut until this one is done · `z`*, `photo`* |
+| place | `or`*: other charts that look the same there, so that `position@1` may name one of them · `name`*: if not that of the kind · `at`*: where, in a word or two · `way`*: how to get there · `tip`*: what is special here · `skill`*: how all of its like are done · `code`*: what it asks for · `by`*: the only entrance known to lead there · `opens`*: places that are shut until this one is done · `z`*, `photo`* · `within`* (`collect` 0.2.3): only the area is known, and it may be so many metres from there |
 
 `taken@1`, by the game's plugin, if the game itself shows which places are still to be collected. Ids of `places@1`, all that was seen since the plugin started: `left`, the game shows them; `taken`, it does not though it shows others like them. What is in neither was not seen well enough.
 ```json

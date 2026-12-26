@@ -50,12 +50,12 @@ struct Shown { ids: BTreeSet<String>, near: f64 }
 #[derive(Default)]
 pub struct Signs { places: Vec<Place>, states: Vec<State>, shown: BTreeMap<String, Shown> }
 
-/// The game shows nothing for paintings, papers, plants and dangers. Inside a house or a cellar it may do otherwise than outside:
+/// The game shows nothing for paintings, papers, plants, dangers and rumours. Inside a house or a cellar it may do otherwise than outside:
 /// that is a kind of its own.
 fn sign(kind: &str) -> Option<Sign> {
     match kind {
         "explore_LostPackage" => Some(Sign::Card),
-        k if k.starts_with("gather") || k == "explore_danger" => None,
+        k if k.starts_with("gather") || k == "explore_danger" || k == "explore_rumor" => None,
         _ => Some(Sign::Badge),
     }
 }

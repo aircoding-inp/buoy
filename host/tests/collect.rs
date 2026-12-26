@@ -259,6 +259,37 @@ fn what_the_game_shows() {
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
 }
 
+/// A kind that came with a newer map and that few want: who has everything still has everything, until he switches it on.
+#[test]
+fn a_kind_that_is_kept_aside() {
+    let state = Folder::new("state-aside");
+    let mut l = life(&state, Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    let mut f: Value = serde_json::from_slice(&l.b.host.hub().slots["city"].store.get("places.json").unwrap()).unwrap();
+    f["kinds"].as_array_mut().unwrap().push(json!({ "id": "rumour", "name": "流言", "group": "收藏", "image": "", "aside": true }));
+    f["places"].as_array_mut().unwrap().push(json!({ "id": "R1", "kind": "rumour", "area": "tower", "chart": "surface", "x": 60, "y": 45, "name": "招聘启事", "at": "流言", "within": 12 }));
+    l.b.host.hub().slots.get_mut("city").unwrap().store.set("places.json", Some(f.to_string().as_bytes())).unwrap();
+    l.b.fact("city", "places@1", Some(json!({ "file": "places.json", "version": "2" })));
+    l.tell();
+    l.b.host.step(400);
+    let tower = |l: &Life| { let a = l.b.page("collect", "choice@1")["areas"][0].clone(); (a["all"].clone(), a["left"].clone()) };
+    let texts = |l: &Life| l.b.panels().iter().flat_map(|p| p.texts().map(str::to_string).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!((l.number(), tower(&l), l.b.page("collect", "home@1")["number"].clone()), (json!([0, 30]), (json!(12), json!(12)), json!(30)));
+    for k in KINDS { l.choose("kind", k.0, false); }
+    l.choose("kind", "rumour", true);
+    assert_eq!((l.number(), tower(&l), l.b.page("collect", "home@1")["number"].clone()), (json!([0, 31]), (json!(13), json!(1)), json!(1)));
+    assert!(texts(&l).contains(&"约 15 米".to_string()) && texts(&l).contains(&"招聘启事".to_string()) && l.arrow().is_some(), "{:?}", texts(&l));
+    // Now it may be anywhere around him.
+    l.at.y = 55.0;
+    l.tell();
+    l.b.host.step(400);
+    assert!(texts(&l).iter().any(|t| t.contains("就在附近")) && l.arrow().is_none(), "{:?}", texts(&l));
+    l.b.key("collect", "collect");
+    assert_eq!(l.number(), json!([1, 31]));
+    l.choose("kind", "rumour", false);
+    assert_eq!(l.number(), json!([0, 30]));
+    assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
 /// It is added to what is known, and nothing in it is lost, not even what the map does not know. One of them can be taken back.
 #[test]
 fn progress_of_another_program() {

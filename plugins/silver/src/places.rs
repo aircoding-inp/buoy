@@ -13,6 +13,8 @@ const HIGH: f64 = 4096.0;
 const UNITS: f64 = 100.0;
 /// Of the same kind this close to one that is added, it is that very one, drawn by the map's author meanwhile. In map pixels.
 const SAME: f64 = 60.0;
+/// The map leaves this kind switched off. It counts for a district like the others, but the map knows only the area of each.
+const RUMOUR: &str = "explore_rumor";
 
 /// The value that a script gives to a name.
 fn assigned(script: &str, name: &str) -> Result<Value, String> {
@@ -140,16 +142,18 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
     }
 
     let categories = assigned(data, "const categories")?;
-    let kinds: Vec<Value> = categories.as_array().ok_or("categories is no list")?.iter().flat_map(|c| list(c, "items").iter().filter(|i| i["visible"] != false).map(move |i| {
+    let kinds: Vec<Value> = categories.as_array().ok_or("categories is no list")?.iter().flat_map(|c| list(c, "items").iter().filter(|i| i["visible"] != false || i["id"] == RUMOUR).map(move |i| {
         let mut k = json!({ "id": i["id"], "name": i["name"], "group": c["name"], "image": format!("icons/{}.webp", text(i, "id")) });
         // Plants and ores grow again.
         if c["id"] == "gather" { k["again"] = true.into(); }
+        // The picture of it that goes with the others is no cut-out, so this one is our own.
+        if i["id"] == RUMOUR { k["aside"] = true.into(); k["image"] = "looks/rumour.png".into(); }
         k
     })).collect();
     let known: BTreeSet<&str> = kinds.iter().map(|k| text(k, "id")).collect();
 
     let (mut places, mut skills) = (vec![], Map::new());
-    // Kinds that the map leaves switched off, talks and rumours, cannot be collected.
+    // The other kinds that the map leaves switched off are tasks.
     points.retain(|p| known.contains(text(p, "itemId")));
     points.sort_by(|a, b| text(a, "id").cmp(text(b, "id")));
     let there: BTreeSet<&str> = points.iter().map(|p| text(p, "id")).collect();
@@ -180,14 +184,23 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
         put("area", area.into());
         put("x", round(x).into());
         put("y", round(y).into());
-        put("name", name.into());
+        let rumour = p["itemId"] == RUMOUR;
+        // What is written there tells him what to look for; the map's author calls those without a title so.
+        let title = Some(text(p, "title")).filter(|t| rumour && !t.is_empty() && !t.starts_with("无标题"));
+        put("name", title.unwrap_or(name).into());
+        if rumour {
+            let (a, b) = (metres(spot(&p["range"][0])), metres(spot(&p["range"][1])));
+            put("within", Some(far(a, b) / 2.0).filter(|w| w.is_finite()).map_or(Value::Null, |w| w.ceil().into()));
+        }
         if let Some(z) = own_heights[id].as_f64().or(heights.get(id).copied()) { put("z", round(z / UNITS).into()); }
         if let Some(f) = photo(id, &p["image"]) { put("photo", f.into()); }
-        put("at", match (tips["places"][id].as_str(), levels[id].as_str()) {
+        let at: Value = match (tips["places"][id].as_str(), levels[id].as_str()) {
             (Some(t), _) | (None, Some(t)) => t.into(),
             (None, None) if p["itemId"] == "chest_sky" => "半空气球".into(),
             _ => Value::Null,
-        });
+        };
+        // Called by its title, it has to say what it is.
+        put("at", if title.is_some() { [name, at.as_str().unwrap_or("")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ").into() } else { at });
         put("way", tips["ways"][id].clone());
         put("tip", tips["points"][id].clone());
         put("by", tips["via"][id].clone());
@@ -210,10 +223,12 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
 mod tests {
     use super::*;
 
-    const DATA: &str = r#"const categories = [{"id":"chest","name":"宝箱","items":[{"id":"chest_safe","name":"保险箱"},{"id":"talk","name":"对话","visible":false}]}];
+    const DATA: &str = r#"const categories = [{"id":"chest","name":"宝箱","items":[{"id":"chest_safe","name":"保险箱"},{"id":"talk","name":"对话","visible":false},{"id":"explore_rumor","name":"流言","visible":false}]}];
 const markersData = [{"id":"SF9901","itemId":"chest_safe","name":"保险箱-甲区","region":"甲区","pos":[4095,2],"title":"密码：0123","image":"./assets/图 1.webp"},
 {"id":"SF9902","itemId":"chest_safe","name":"保险箱-甲区·下水道","region":"","pos":[1,1],"indoor":{"s":"tower","f":"floor_11602","x":10,"y":20}},
-{"id":"T1","itemId":"talk","name":"对话","pos":[1,1]}];
+{"id":"T1","itemId":"talk","name":"对话","pos":[1,1]},
+{"id":"RM1","itemId":"explore_rumor","name":"流言-甲区","region":"甲区","title":"招聘启事","pos":[4050,5],"range":[[4040,5],[4060,5]]},
+{"id":"RM2","itemId":"explore_rumor","name":"流言-甲区","region":"甲区","title":"无标题流言 · RM2","pos":[4050,5]}];
 const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[4000,9],[4000,0]]}];"#;
     const INDOOR: &str = r#"window.INDOOR = {"scenes":[{"id":"tower","name":"甲区·下水道","floors":[{"id":"floor_11602"}],"entries":[{"id":"E","pos":[4094,4]}]}]};"#;
 
@@ -224,6 +239,9 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
         let at = |id: &str| list(&v, "places").iter().find(|p| p["id"] == id).unwrap();
         assert_eq!((&at("SF9901")["area"], &at("SF9901")["x"], &at("SF9901")["y"], &at("SF9901")["z"], &at("SF9901")["code"][0]), (&json!("a"), &json!(0.78), &json!(0.39), &json!(12.5), &json!("0123")));
         assert_eq!((&at("SF9902")["chart"], &at("SF9902")["area"], &at("SF9902")["x"], &at("SF9902")["name"]), (&json!("tower-b2"), &json!("tower"), &json!(761.07), &json!("保险箱")));
+        assert_eq!((&at("RM1")["name"], &at("RM1")["at"], &at("RM1")["within"]), (&json!("招聘启事"), &json!("流言"), &json!(4.0)));
+        assert_eq!((&at("RM2")["name"], &at("RM2")["at"], &at("RM2")["within"]), (&json!("流言"), &Value::Null, &Value::Null));
+        assert!(v["kinds"][1]["aside"] == true && v["kinds"][0]["aside"] == Value::Null);
         assert!(!m.places.contains("T1") && v["areas"][1]["in"] == "a" && v["charts"][1]["floor"] == "B2" && v["entrances"][0]["to"] == "tower");
         assert_eq!(m.photos, "photos/SF9901.webp\tassets/%E5%9B%BE%201.webp\n");
         assert!(make("", INDOOR, "").is_err());
@@ -238,7 +256,7 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
         let m = make(&data, &indoor, &routes).unwrap();
         let v: Value = json::from_str(&m.places).unwrap();
         let n = |k: &str| list(&v, k).len();
-        assert_eq!((n("charts"), n("kinds"), n("areas"), n("entrances"), n("places")), (8, 32, 16, 12, 1459));
+        assert_eq!((n("charts"), n("kinds"), n("areas"), n("entrances"), n("places")), (8, 33, 16, 12, 1588));
         if let Ok(to) = std::env::var("MADE") { std::fs::write(to, &m.places).unwrap(); std::fs::write(dir.join("../../../../runs/gucia/photos.txt"), &m.photos).unwrap(); }
     }
 }

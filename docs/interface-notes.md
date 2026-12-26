@@ -116,7 +116,7 @@ With 24 cut maps of 星穹铁道 shown before their cut minimaps, 14 minimaps we
 
 The minimap of Silver Palace has a sign at every chest, package and puzzle that is still to be done, and none where that is done. `plugins/silver/src/signs.rs` reads this and gives `taken@1`; the collecting plugin marks by it, but never takes a mark away: that is for the player alone. Found on the recording (2026-12-24), where all seven places that could be judged came out right: five with a sign, two that had been marked as collected without one. Not seen yet: any kind of chest but the middle one with a sign, a chest being opened, signs in sewers (left out for now), signs of places inside houses (a kind of their own, so that they prove nothing for those outside).
 
-No sign proves something only if the game would show one. So a kind counts after two of its places were seen with a sign, once one sign was seen since the start, and what a puzzle opens only after that puzzle is done. Our own drawings are never in our captures; the marks are left off the minimap for the player's sake (`alone` in the skin).
+No sign proves something only if the game would show one. So a kind counts after two of its places were seen with a sign, once one sign was seen since the start, and what a puzzle opens only after that puzzle is done. By one guide it shows nothing at all for a 坊间流言, not on the map either: those the player marks himself, and they are kept `aside` until he wants them. Our own drawings are never in our captures; the marks are left off the minimap for the player's sake (`alone` in the skin).
 
 The game also counts what was found, for each district and kind (map, the district's name, 资源回收). Reading that page would settle whole groups at once and check the rest.
 

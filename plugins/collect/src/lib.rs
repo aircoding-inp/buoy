@@ -175,7 +175,7 @@ impl Collect {
         self.marked();
     }
 
-    fn on(&self, kind: usize) -> bool { let k = &self.data.kinds[kind]; *self.kinds.get(&k.id).unwrap_or(&!k.again) }
+    fn on(&self, kind: usize) -> bool { let k = &self.data.kinds[kind]; *self.kinds.get(&k.id).unwrap_or(&!(k.again || k.aside)) }
     /// What the ids say, for each place; and the pages, which count them.
     fn marked(&mut self) {
         let d = self.data.clone();
@@ -227,7 +227,7 @@ impl Collect {
     fn pages(&self) {
         let (d, m) = (&self.data, &self.marked);
         // What grows again is never complete, so it does not count.
-        let counts = |i: &usize| !d.kinds[d.places[*i].kind].again;
+        let counts = |i: &usize| { let k = d.places[*i].kind; !d.kinds[k].again && (!d.kinds[k].aside || self.on(k)) };
         let count = |fits: &dyn Fn(usize) -> bool| (0..d.places.len()).filter(counts).filter(|&i| fits(i)).count();
         // A map also names areas in which there is nothing.
         let has: BTreeSet<&str> = d.places.iter().flat_map(|p| { let a = &d.areas[p.area]; [a.id.as_str(), a.within.as_str()] }).collect();
@@ -330,6 +330,7 @@ impl Collect {
             },
             _ if v.floors != 0 => line.push(format!("往{}，到 {}", if v.floors > 0 { "下" } else { "上" }, c.floor)),
             _ => {
+                if v.arrived && p.within > 0.0 { line.push("就在附近".into()); }
                 if d.area_at(&here) != Some(p.area) { line.push(d.areas[p.area].name.clone()); }
                 line.extend([&c.floor, &p.words].into_iter().filter(|t| !t.is_empty()).cloned());
                 if let Some(h) = v.climb { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
@@ -338,7 +339,9 @@ impl Collect {
         let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.to_string(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
         if v.arrived { rest.push("here".into()); } else { rest.push(String::new()); }
         rest.extend(v.tips.iter().cloned());
-        Bar { turn: (!lost && !v.apart).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough { "约 " } else { "" }, v.metres) }, rest }
+        // Of an entrance the spot is known.
+        let about = v.gate.is_none() && p.within > 0.0;
+        Bar { turn: (!lost && !v.apart && !(about && v.arrived)).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough || about { "约 " } else { "" }, v.metres) }, rest }
     }
 
     /// Draws the bar if it differs enough; else tells when to look again.

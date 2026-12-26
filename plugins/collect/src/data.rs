@@ -15,9 +15,9 @@ const APART: f64 = 1e6;
 /// `group`: charts that are the floors of one place have the same one, `level` counts them from the top.
 #[derive(Default)]
 pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32, pub world: String }
-/// `again`: grows again once it is taken, so it can never be complete.
+/// `again`: grows again once it is taken, so it can never be complete. `aside`: counts only while the player has it switched on.
 #[derive(Default)]
-pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool }
+pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool, pub aside: bool }
 #[derive(Default)]
 pub struct Area { pub id: String, pub name: String, pub within: String, shape: Vec<(f64, f64)> }
 /// From a chart into the area of others; on which of its floors one comes out is not known.
@@ -28,6 +28,8 @@ pub struct Place {
     /// The place in words, how to get there, how it is done here, how its like are done.
     pub words: String, pub way: String, pub tip: String, pub skill: String,
     pub code: Vec<String>, pub photo: String,
+    /// So far from there it may be; 0 if the spot is known.
+    pub within: f64,
     /// The only entrance that is known to lead there.
     by: Option<usize>,
     /// What unlocks it, and what it unlocks.
@@ -86,7 +88,7 @@ impl Data {
             let level = d.charts.iter().filter(|o| o.group == group).count() as i32;
             d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level, world: text(c, "world") });
         }
-        d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true }).collect();
+        d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true, aside: k["aside"] == true }).collect();
         d.areas = list(v, "areas").iter().map(|a| Area { id: text(a, "id"), name: text(a, "name"), within: text(a, "in"), shape: list(a, "shape").iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect() }).collect();
         d.skills = v["skills"].as_object().into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect();
         let spot = |o: &Value| -> Result<Spot, String> {
@@ -111,7 +113,7 @@ impl Data {
             let by = if p["by"].is_string() { Some(find(&entrances, p, "by")?) } else { None };
             d.places.push(Place {
                 id: text(p, "id"), kind, area: find(&areas, p, "area")?, name, at: spot(p)?, words: text(p, "at"), way: text(p, "way"), tip: text(p, "tip"), skill: text(p, "skill"),
-                code: texts(p, "code"), photo: text(p, "photo"), by, opened_by: None, opens,
+                code: texts(p, "code"), photo: text(p, "photo"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), by, opened_by: None, opens,
             });
         }
         if places.len() != d.places.len() { return Err("two places have the same id".into()); }
