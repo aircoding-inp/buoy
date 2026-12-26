@@ -6,9 +6,11 @@
 mod arrow;
 mod map;
 mod places;
+mod rim;
 mod signs;
 
 use arrow::Arrow;
+use rim::Rim;
 use signs::Signs;
 use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer};
 
@@ -24,11 +26,16 @@ const SHOWN: &str = "shown";
 /// A square around the disc of the minimap, measured in a picture 1440 high; the game draws it alike in every size.
 const MINIMAP_PX: f32 = 212.0;
 const MINIMAP: Area = square(149.0, 84.0, MINIMAP_PX);
+/// With all of its rim; and how far in it the square above begins.
+const AROUND: Area = square(125.0, 60.0, rim::SIDE as f32);
+const INSIDE: f32 = 24.0;
 /// The disc without its rim, around the same middle.
 const DISC: Area = square(153.0, 88.0, 204.0);
 const fn square(x: f32, y: f32, side: f32) -> Area { Area { origin: Corner::TopLeft, x: x / 1440.0, y: y / 1440.0, w: side / 1440.0, h: side / 1440.0 } }
-/// From the middle of that square to the point that the arrow turns around, in its pixels.
+/// From the middle of that square to the point that the arrow turns around, and the minimap too if it turns; in its pixels.
 const ASIDE: (f64, f64) = (-1.26, 0.48);
+/// Half of that square, for lengths as parts of the way from its middle to its edge.
+const HALF: f64 = MINIMAP_PX as f64 / 2.0;
 const EVERY: u32 = 100;
 
 /// The picture searched for: cells across, and which of them show the map, as parts of the way from the middle to the edge.
@@ -60,13 +67,27 @@ fn kind(chart: usize) -> usize { (chart >= KINDS[1].1.start) as usize }
 impl Chart {
     /// Sheet pixels for a cell of the picture searched for.
     fn scale(&self) -> f32 { (self.sight / self.per) as f32 * MINIMAP_PX / SIDE as f32 }
-    /// The middle of the square lies on the sheet there while the player stands at (x, y); and back.
-    fn place(&self, sheet: usize, x: f64, y: f64) -> atlas::Place {
-        let at = Point { x: (x - self.x - ASIDE.0 * self.sight) / self.per, y: (y - self.y - ASIDE.1 * self.sight) / self.per };
-        atlas::Place { sheet: sheet as u32, at, scale: 0.0, turn: 0.0, score: 0.0, runner_up: 0.0 }
+    /// The way from the middle of the square to the player, in metres, while that direction points up.
+    fn aside(&self, turn: f32) -> (f64, f64) { turned((ASIDE.0 * self.sight, ASIDE.1 * self.sight), turn) }
+    /// About there on the sheet lies the middle of the square while the player stands at (x, y).
+    fn place(&self, sheet: usize, x: f64, y: f64, turn: f32) -> atlas::Place {
+        let (dx, dy) = self.aside(turn);
+        let at = Point { x: (x - self.x - dx) / self.per, y: (y - self.y - dy) / self.per };
+        atlas::Place { sheet: sheet as u32, at, scale: 0.0, turn, score: 0.0, runner_up: 0.0 }
     }
-    fn in_metres(&self, p: Point) -> (f64, f64) { (self.x + p.x * self.per + ASIDE.0 * self.sight, self.y + p.y * self.per + ASIDE.1 * self.sight) }
+    /// Where he stands if the middle lies there.
+    fn in_metres(&self, p: Point, turn: f32) -> (f64, f64) {
+        let (dx, dy) = self.aside(turn);
+        (self.x + p.x * self.per + dx, self.y + p.y * self.per + dy)
+    }
 }
+
+/// Clockwise by so many degrees; y grows downwards.
+fn turned((x, y): (f64, f64), by: f32) -> (f64, f64) {
+    let (s, c) = (by as f64).to_radians().sin_cos();
+    (x * c - y * s, x * s + y * c)
+}
+fn apart(a: f32, b: f32) -> f32 { ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs() }
 
 /// What he can cover in a second, and a little for what the last place was off; in metres.
 const SPEED: f64 = 12.0;
@@ -83,7 +104,7 @@ const LEAD: f32 = 0.13;
 const CLEARLY: f32 = 0.03;
 
 #[derive(Clone, Copy)]
-struct Hit { chart: usize, x: f64, y: f64, score: f32, runner_up: f32 }
+struct Hit { chart: usize, x: f64, y: f64, turn: f32, score: f32, runner_up: f32 }
 #[derive(Clone, Copy)]
 struct Seen { chart: usize, x: f64, y: f64, at: u64 }
 
@@ -102,6 +123,7 @@ struct Silver {
     /// As in KINDS.
     sheets: Vec<atlas::Sheets>,
     arrow: Arrow,
+    rim: Rim,
     /// The game shows the screen with the minimap, and no window lies over the game.
     open: bool,
     covered: bool,
@@ -114,7 +136,8 @@ struct Silver {
     /// The last place found, and whether he is still followed from there.
     last: Option<Seen>,
     following: bool,
-    turn: f32,
+    /// Where the arrow points on the screen, in degrees clockwise from up.
+    facing: f32,
     /// He is not where he was last, neither above nor below: everything has to be searched. Which kind of chart is next,
     /// how often all was in vain, and not before when it may be tried again.
     away: bool,
@@ -122,7 +145,8 @@ struct Silver {
     fails: u32,
     wait: u64,
     blind: bool,
-    told: Option<(Seen, f32, Vec<usize>)>,
+    /// Where he was, which way he looked, what pointed up in the minimap, and the other charts it may have been.
+    told: Option<(Seen, f32, f32, Vec<usize>)>,
     signs: Signs,
     /// The minimap in colour as the search under way sees it; and when signs were looked at last.
     colours: Option<Vec<u8>>,
@@ -134,7 +158,7 @@ buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
-        let mut s = Silver { sheets: vec![], arrow: Arrow::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, turn: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
+        let mut s = Silver { sheets: vec![], arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
         // The page waits for the places, and nobody yet for the map.
         s.places();
         s.load();
@@ -196,42 +220,45 @@ impl Silver {
     /// Starts the next search, unless one is under way or there is nothing new to see.
     fn go(&mut self, now: u64) {
         if !self.seeing || !self.stale || self.busy != Busy::No || now < self.wait || self.sheets.is_empty() { return }
-        let Some(frame) = capture::look(MINIMAP) else { timer::after("again", 200); return };
+        let Some(frame) = capture::look(AROUND) else { timer::after("again", 200); return };
         self.stale = false;
-        // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.37 at most if not.
-        let (turn, sure) = self.arrow.read(&frame);
-        if sure < 0.7 {
+        // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.37 at most if not; of the
+        // rim 0.85 and 0.42.
+        let (facing, sure) = self.arrow.read(&frame);
+        let up = if sure < 0.7 { None } else { Some(self.rim.read(&frame)).filter(|r| r.sure >= 0.7) };
+        let Some(up) = up else {
             if !std::mem::replace(&mut self.blind, true) { timer::after("blind", 600); }
             return;
-        }
+        };
         if std::mem::take(&mut self.blind) { timer::cancel("blind"); }
-        self.turn = turn;
+        self.facing = facing;
         capture::keep(&frame);
-        let what = patch(&frame);
-        let (w, h) = frame.size();
-        self.colours = (now >= self.looked + signs::EVERY_MS).then(|| frame.read(Cut { x: 0, y: 0, w, h }, (signs::SIDE, signs::SIDE), capture::Format::Rgba8));
+        let what = patch(&frame, up.turn);
+        // What looked like the north was something else if he is found nowhere with it.
+        let turns: Vec<f32> = (0..if up.clear && self.fails == 0 { 1 } else { 4 }).map(|q| (up.turn + 90.0 * q as f32) % 360.0).collect();
+        self.colours = (now >= self.looked + signs::EVERY_MS).then(|| frame.read(inside(&frame), (signs::SIDE, signs::SIDE), capture::Format::Rgba8));
         if let Some(l) = self.last.filter(|_| self.following) {
             // As long as no change was heard he has stood still.
             let since = now.saturating_sub(l.at.max(self.moved.saturating_sub(2 * EVERY as u64))) as f64 / 1000.0;
             let kind = kind(l.chart);
-            self.locate("near", kind, &what, Some((l, SPEED * since + SLACK)));
+            self.locate("near", kind, &what, &turns, Some((l, SPEED * since + SLACK)));
             self.busy = Busy::Near { at: now, kind };
         } else if let Some(l) = self.last.filter(|_| !self.away) {
-            for (kind, (id, _)) in KINDS.iter().enumerate() { self.locate(id, kind, &what, Some((l, HATCH))); }
+            for (kind, (id, _)) in KINDS.iter().enumerate() { self.locate(id, kind, &what, &turns, Some((l, HATCH))); }
             self.busy = Busy::Hatch { at: now, left: KINDS.len() };
         } else {
-            self.locate(KINDS[self.next].0, self.next, &what, None);
+            self.locate(KINDS[self.next].0, self.next, &what, &turns, None);
             self.busy = Busy::Whole { at: now, kind: self.next };
         }
     }
 
-    /// Only within so many metres of a place, or everywhere. The minimap never turns.
-    fn locate(&self, id: &str, kind: usize, what: &atlas::Patch, around: Option<(Seen, f64)>) {
+    /// Only within so many metres of a place, or everywhere.
+    fn locate(&self, id: &str, kind: usize, what: &atlas::Patch, turns: &[f32], around: Option<(Seen, f64)>) {
         let charts = KINDS[kind].1.clone();
         let c = &CHARTS[charts.start];
-        let near = around.map_or(vec![], |(l, _)| charts.clone().map(|i| CHARTS[i].place(i - charts.start, l.x, l.y)).collect());
+        let near = around.map_or(vec![], |(l, _)| charts.clone().map(|i| CHARTS[i].place(i - charts.start, l.x, l.y, turns[0])).collect());
         let radius = around.map_or(0.0, |(_, metres)| metres / c.per) as f32;
-        atlas::locate(id, &self.sheets[kind], what, &atlas::Search { turns: vec![0.0], scales: vec![c.scale()], near, radius });
+        atlas::locate(id, &self.sheets[kind], what, &atlas::Search { turns: turns.to_vec(), scales: vec![c.scale()], near, radius });
     }
 
     fn near(&mut self, now: u64) {
@@ -286,24 +313,24 @@ impl Silver {
     }
 
     fn found(&mut self, h: &Hit, mut or: Vec<usize>, at: u64) {
-        let (Hit { chart, x, y, .. }, c) = (*h, &CHARTS[h.chart]);
+        let (Hit { chart, x, y, turn: up, .. }, c) = (*h, &CHARTS[h.chart]);
+        let turn = (up + self.facing) % 360.0;
         let here = Seen { chart, x, y, at };
         (self.last, self.following, self.away, self.next, self.fails, self.wait) = (Some(here), true, false, 0, 0, 0);
-        if let Some(px) = self.colours.take().filter(|_| chart == 0) { self.looked = at; self.signs(at, (x, y), &px); }
-        let turned = |from: f32| ((from - self.turn + 540.0).rem_euclid(360.0) - 180.0).abs();
+        if let Some(px) = self.colours.take().filter(|_| chart == 0) { self.looked = at; self.signs(at, (x, y), up, &px); }
         or.sort();
-        if self.told.as_ref().is_some_and(|(t, turn, o)| t.chart == chart && *o == or && buoy::far(t.x - x, t.y - y) < 0.05 && turned(*turn) < 0.5) { return }
+        if self.told.as_ref().is_some_and(|(t, was, top, o)| t.chart == chart && *o == or && buoy::far(t.x - x, t.y - y) < 0.05 && apart(*was, turn) < 0.5 && apart(*top, up) < 0.2) { return }
         let round = |v: f64| (v * 100.0).round() / 100.0;
         let or_charts: Vec<&str> = or.iter().map(|i| CHARTS[*i].name).collect();
-        self.told = Some((here, self.turn, or));
-        let fact = json::json!({ "chart": c.name, "floor": c.floor, "or": or_charts, "x": round(x), "y": round(y), "turn": round(self.turn as f64), "sure": round(h.score as f64) });
+        self.told = Some((here, turn, up, or));
+        let fact = json::json!({ "chart": c.name, "floor": c.floor, "or": or_charts, "x": round(x), "y": round(y), "turn": round(turn as f64), "sure": round(h.score as f64) });
         if let Err(e) = facts::publish("position@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
-        overlay::view("minimap", c.name, DISC, true, Point { x: x - ASIDE.0 * c.sight, y: y - ASIDE.1 * c.sight }, c.sight * 1440.0, 0.0);
+        let (dx, dy) = c.aside(up);
+        overlay::view("minimap", c.name, DISC, true, Point { x: x - dx, y: y - dy }, c.sight * 1440.0, up);
     }
 
-    fn signs(&mut self, now: u64, at: (f64, f64), px: &[u8]) {
-        let half = MINIMAP_PX as f64 / 2.0;
-        if !self.signs.look(now, at, (half + ASIDE.0, half + ASIDE.1), CHARTS[0].sight, px) { return }
+    fn signs(&mut self, now: u64, at: (f64, f64), up: f32, px: &[u8]) {
+        if !self.signs.look(now, at, (HALF + ASIDE.0, HALF + ASIDE.1), CHARTS[0].sight, up, px) { return }
         if let Err(e) = store::set(SHOWN, Some(self.signs.shown().to_string().as_bytes())) { log(&format!("{SHOWN}: {e}")); }
         if let Err(e) = facts::publish("taken@1", Some(&self.signs.fact().to_string()), false) { log(&format!("publish: {e}")); }
     }
@@ -335,23 +362,33 @@ fn places(id: &str, kind: usize) -> Vec<Hit> {
     let all = atlas::places(id).unwrap_or_else(|e| { log(&format!("{id}: {e}")); vec![] });
     all.iter().map(|p| {
         let chart = KINDS[kind].1.start + p.sheet as usize;
-        let (x, y) = CHARTS[chart].in_metres(p.at);
-        Hit { chart, x, y, score: p.score, runner_up: p.runner_up }
+        let (x, y) = CHARTS[chart].in_metres(p.at, p.turn);
+        Hit { chart, x, y, turn: p.turn, score: p.score, runner_up: p.runner_up }
     }).collect()
 }
 
-/// The minimap in grey, without the arrow, the rim and the signs on it.
-fn patch(minimap: &capture::Frame) -> atlas::Patch {
-    let (w, h) = minimap.size();
+/// The square of MINIMAP in a picture of AROUND.
+fn inside(around: &capture::Frame) -> Cut {
+    let (w, h) = around.size();
+    let to = |pixels: f32| (pixels * w as f32 / rim::SIDE as f32).round() as u32;
+    let (at, side) = (to(INSIDE), to(MINIMAP_PX));
+    Cut { x: at, y: at, w: side.min(w - at), h: side.min(h - at) }
+}
+
+/// The minimap in grey, without the arrow, the rim and the signs on it, while that direction points up.
+fn patch(around: &capture::Frame, turn: f32) -> atlas::Patch {
     let n = SIDE as usize;
-    let px = minimap.read(Cut { x: 0, y: 0, w, h }, (SIDE, SIDE), capture::Format::Rgba8);
+    let px = around.read(inside(around), (SIDE, SIDE), capture::Format::Rgba8);
     let px: Vec<[i32; 3]> = px.chunks_exact(4).map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]).collect();
     // Signs are whiter, bluer or more golden than anything on the map; the walls of the sewers come close to white.
     let sign: Vec<bool> = px.iter().map(|&[r, g, b]| r.min(g).min(b) >= WHITE || (b >= 165 && b - r >= 36) || (r >= 218 && g >= 200 && r - b >= 32)).collect();
     let half = SIDE as f32 / 2.0;
     let mask = (0..n * n).map(|i| {
         let (x, y) = (i % n, i / n);
-        let (a, b) = (((x as f32 + 0.5 - half) / half).abs(), ((y as f32 + 0.5 - half) / half).abs());
+        // Where it would lie with the north up: the letters turn along.
+        let (px, py) = (ASIDE.0 / HALF, ASIDE.1 / HALF);
+        let (a, b) = turned((((x as f32 + 0.5 - half) / half) as f64 - px, ((y as f32 + 0.5 - half) / half) as f64 - py), turn);
+        let (a, b) = ((a + px).abs() as f32, (b + py).abs() as f32);
         let letter = (a.max(b) - 1.0).hypot(a.min(b)) < LETTER;
         let signs = (y.saturating_sub(1)..(y + 2).min(n)).any(|y| (x.saturating_sub(1)..(x + 2).min(n)).any(|x| sign[y * n + x]));
         if SHOWS.contains(&a.hypot(b)) && !letter && !signs { 255 } else { 0 }

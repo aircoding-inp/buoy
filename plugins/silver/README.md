@@ -1,6 +1,6 @@
 # 《白银之城》 for authors of plugins
 
-This plugin gives `position@1` while the minimap can be seen, `taken@1` as far as its signs tell, and shows two views that `overlay.marks` draws on: the minimap on `silver:walking`, the large map on `silver:map`. Other screens are not described yet; a plugin that needs one describes it in its own plugin.toml.
+This plugin gives `position@1` while the minimap can be seen, `taken@1` as far as its signs tell, and shows two views that `overlay.marks` draws on: the minimap on `silver:walking`, turned as the game turns it, the large map on `silver:map`. Other screens are not described yet; a plugin that needs one describes it in its own plugin.toml.
 
 ## Charts
 

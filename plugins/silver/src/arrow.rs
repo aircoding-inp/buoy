@@ -1,13 +1,13 @@
 //! Which way the player's arrow in the middle of the minimap points, and whether it is there at all.
-use crate::MINIMAP_PX;
+use crate::rim;
 use buoy::{Cut, capture::{Format, Frame}};
 
 /// The arrow is compared with drawings of itself, this many degrees apart; the top between two gives the rest.
 const STEP: f32 = 4.0;
-/// The part of the minimap around it, in pixels of a picture 1440 high, and in it the point that it turns around.
-const PART: (f32, f32, u32) = (81.0, 82.0, 48);
+/// The part of the picture around it, in pixels of one 1440 high, and in it the point that it turns around.
+const PART: (f32, f32, u32) = (105.0, 106.0, 48);
 const PIVOT: (f32, f32) = (23.74, 24.48);
-/// Head and tail, pale with a dark rim; measured from the pivot while it points north.
+/// Head and tail, pale with a dark rim; measured from the pivot while it points up.
 const HEAD: [(f32, f32); 6] = [(1.75, -20.25), (16.3, 11.1), (10.5, 10.25), (1.75, -7.6), (-7.4, 10.25), (-13.25, 10.9)];
 const TAIL: [(f32, f32); 6] = [(1.6, -2.4), (8.2, 10.25), (4.4, 14.1), (1.3, 21.0), (-1.5, 14.1), (-5.25, 10.25)];
 const RIM: f32 = 2.0;
@@ -32,9 +32,9 @@ impl Arrow {
         }).collect())
     }
 
-    /// Degrees clockwise from north, and how much it looks like the arrow: 1 is the same.
+    /// Degrees clockwise from up, and how much it looks like the arrow: 1 is the same.
     pub fn read(&self, minimap: &Frame) -> (f32, f32) {
-        let k = minimap.size().0 as f32 / MINIMAP_PX;
+        let k = minimap.size().0 as f32 / rim::SIDE as f32;
         let [x, y, side] = [PART.0, PART.1, PART.2 as f32].map(|v| (v * k).round() as u32);
         let px = minimap.read(Cut { x, y, w: side, h: side }, (PART.2, PART.2), Format::Gray8);
         let score: Vec<f32> = self.0.iter().map(|d| {
@@ -53,7 +53,7 @@ impl Arrow {
 }
 
 /// How far a point lies outside a shape; negative inside.
-fn outside(shape: &[(f32, f32)], x: f32, y: f32) -> f32 {
+pub fn outside(shape: &[(f32, f32)], x: f32, y: f32) -> f32 {
     let (mut d, mut inside) = (f32::MAX, false);
     for (i, &(ax, ay)) in shape.iter().enumerate() {
         let (bx, by) = shape[(i + 1) % shape.len()];

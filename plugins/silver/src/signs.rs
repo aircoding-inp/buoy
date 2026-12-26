@@ -5,7 +5,7 @@
 //! No sign can have other reasons, so it counts only for what the game is known to show: two others of the same kind have been
 //! seen with a sign. A puzzle's sign gives way to a yellow disc when the player comes close, until he is well away again; and
 //! what a puzzle opens has none before it is solved.
-use crate::MINIMAP_PX;
+use crate::{MINIMAP_PX, turned};
 use buoy::json::{self, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,14 +83,14 @@ impl Signs {
         s
     }
 
-    /// The player stood at (x, y) when this picture was taken; `middle`: his pixel, `sight`: metres in a pixel. Whether
-    /// anything is known now that was not before.
-    pub fn look(&mut self, now: u64, (x, y): (f64, f64), middle: (f64, f64), sight: f64, px: &[u8]) -> bool {
+    /// The player stood at (x, y) when this picture was taken; `middle`: his pixel, `sight`: metres in a pixel, `turn`: the
+    /// direction that points up in it, in degrees; signs stay upright. Whether anything is known now that was not before.
+    pub fn look(&mut self, now: u64, (x, y): (f64, f64), middle: (f64, f64), sight: f64, turn: f32, px: &[u8]) -> bool {
         let mut new = false;
         let Some(light) = light(px, middle) else { return false };
         for i in 0..self.places.len() {
             let p = &self.places[i];
-            let (dx, dy) = ((p.x - x) / sight, (p.y - y) / sight);
+            let (dx, dy) = turned(((p.x - x) / sight, (p.y - y) / sight), -turn);
             let away = buoy::far(dx, dy);
             let puzzle = p.kind.starts_with("explore") && p.sign == Sign::Badge;
             if away < PUZZLE.0 { self.states[i].close = true; } else if away > PUZZLE.1 { self.states[i].close = false; }
@@ -169,15 +169,16 @@ mod tests {
     use super::*;
 
     const PER: f64 = 0.4;
-    struct Walk { s: Signs, now: u64, signs: Vec<(f64, f64, bool)>, dim: f32 }
+    struct Walk { s: Signs, now: u64, signs: Vec<(f64, f64, bool)>, dim: f32, turn: f32 }
     impl Walk {
-        fn new(places: Value, shown: Value) -> Walk { Walk { s: Signs::read(&json!({ "places": places }), &shown), now: 0, signs: vec![], dim: 1.0 } }
+        fn new(places: Value, shown: Value) -> Walk { Walk { s: Signs::read(&json!({ "places": places }), &shown), now: 0, signs: vec![], dim: 1.0, turn: 0.0 } }
         /// He stands there for so many looks; signs are at these places in metres, a badge or a card.
         fn at(&mut self, x: f64, looks: u32) {
             let mut px = [90, 80, 70, 255].repeat((SIDE * SIDE) as usize);
             for (x, y) in (100..112).flat_map(|y| (100..112).map(move |x| (x, y))) { px[(y * SIDE as usize + x) * 4..][..3].copy_from_slice(&[247, 239, 190]); }
             for &(sx, sy, badge) in &self.signs {
-                let (cx, cy) = (106 + ((sx - x) / PER) as i32, 106 + (sy / PER) as i32);
+                let (dx, dy) = turned(((sx - x) / PER, sy / PER), -self.turn);
+                let (cx, cy) = (106 + dx.round() as i32, 106 + dy.round() as i32);
                 for (dx, dy) in (-11..=11).flat_map(|dy| (-11..=11).map(move |dx| (dx, dy))) {
                     let (px_x, px_y) = (cx + dx, cy + dy);
                     if !(0..SIDE as i32).contains(&px_x) || !(0..SIDE as i32).contains(&px_y) { continue; }
@@ -187,7 +188,7 @@ mod tests {
                 }
             }
             for p in px.iter_mut() { *p = (*p as f32 * self.dim) as u8; }
-            for _ in 0..looks { self.now += EVERY_MS; self.s.look(self.now, (x, 0.0), (106.0, 106.0), PER, &px); }
+            for _ in 0..looks { self.now += EVERY_MS; self.s.look(self.now, (x, 0.0), (106.0, 106.0), PER, self.turn, &px); }
         }
         fn told(&self) -> (Vec<String>, Vec<String>) {
             let f = self.s.fact();
@@ -242,6 +243,16 @@ mod tests {
         w.signs.push((30.0, 0.0, true));
         w.at(40.0, 3);
         assert_eq!(w.told(), (texts(&["A", "B"]), vec![]));
+    }
+    #[test]
+    fn the_minimap_turns_with_him() {
+        let known = json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 } });
+        let mut w = Walk::new(json!([chest("A", -30.0), chest("B", 30.0)]), known);
+        w.signs = vec![(30.0, 0.0, true)];
+        for turn in [90.0, 180.0, 202.0] { w.turn = turn; w.at(0.0, 8); assert_eq!(w.told(), (texts(&["B"]), texts(&["A"])), "{turn}"); }
+        // East is up: the sign of B is drawn above him.
+        let px = |(x, y): (f64, f64)| (x.round(), y.round());
+        assert_eq!(px(turned((75.0, 0.0), -90.0)), (0.0, -75.0));
     }
     #[test]
     fn what_a_puzzle_opens() {
