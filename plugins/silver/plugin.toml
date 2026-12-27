@@ -1,6 +1,6 @@
 id = "silver"
 name = "白银之城"
-version = "0.1.4"
+version = "0.1.5"
 interface = "0.3.3"
 
 gives = ["position@1", "places@1", "taken@1"]
@@ -27,22 +27,40 @@ looks = [
 
 # The map and its photos are other players' work and not in this repository: each player fetches them from their authors.
 # One version, as it was checked: src/tables corrects just that one. For another take new ids, or what is there already stays.
+# jsDelivr stands behind two networks. Fastly, always behind `fastly` and at times behind `cdn`, sends whoever asks from China for a picture
+# on to GitHub, and nobody is followed to a server that is not named here; `gcore` is the other network. The first address stays the first:
+# another one there means other data, and all would be fetched again.
 [[data]]
 id = "map"
 name = "地图"
-from = ["https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2", "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2"]
+from = [
+    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.2",
+]
 list = "map.txt"
 whole = true
 
 [[data]]
 id = "icons"
 name = "图标"
-from = ["https://cdn.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1", "https://fastly.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1"]
+from = [
+    "https://cdn.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
+    "https://gcore.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
+    "https://fastly.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
+    "https://raw.githubusercontent.com/XinLinYu/silver-palace-map-companion/v1.2.1",
+]
 list = "icons.txt"
 
 # Each when it is first needed. The plugin makes the list from the map.
 [[data]]
 id = "photos"
 name = "实景照片"
-from = ["https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2", "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2"]
+from = [
+    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
+    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.2",
+]
 list = "photos.txt"

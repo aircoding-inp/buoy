@@ -16,7 +16,8 @@ type Res<T> = Result<T, String>;
 /// What only the author of a plugin needs.
 pub const OWN: [&str; 5] = ["src", "target", "Cargo.toml", "Cargo.lock", "README.md"];
 /// Plugins come over a network for files. That one takes no programs, so ours comes from the repository itself.
-const PLUGINS: [&str; 3] = ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/"];
+/// `gcore`: the others may send a player in China who asks for a picture on to GitHub, where nobody follows.
+const PLUGINS: [&str; 4] = ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://gcore.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/"];
 const PROGRAM: [&str; 1] = ["https://raw.githubusercontent.com/aircoding-inp/buoy-shop/"];
 
 fn read(p: &Path) -> Res<Vec<u8>> { std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())) }
