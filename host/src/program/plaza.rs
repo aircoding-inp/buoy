@@ -24,6 +24,10 @@ pub(super) struct Shop {
     gets: Vec<Get>,
     /// Plugins of a game whose data is being asked for again, and why that failed.
     data: BTreeMap<(String, String), Option<String>>,
+    /// The file with the picture of each game, those that are being fetched, and whether that was begun in this run.
+    art: BTreeMap<String, String>,
+    paints: BTreeSet<String>,
+    painted: bool,
 }
 /// How old data that changes in place may get.
 const DATA_OLD: Duration = Duration::from_secs(24 * 3600);
@@ -38,6 +42,10 @@ impl Program {
     /// What was known the last time.
     pub(super) fn remember(&mut self) {
         if let Ok(i) = std::fs::read(self.file()).map_err(|e| e.to_string()).and_then(|b| Index::read(&b, &self.world.shop.key)) { self.shop.list = i; }
+        for f in std::fs::read_dir(self.pictures()).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()) {
+            let Some((game, which)) = f.rsplit_once('-').filter(|n| n.1.len() == 8 && !n.1.contains('.')) else { continue };
+            if self.listed(game, which).is_some() || !self.shop.art.contains_key(game) { self.shop.art.insert(game.into(), f); }
+        }
         if let Some(p) = &self.world.program { shop::clean(p); }
         let _ = std::fs::remove_dir_all(self.world.data.join("new"));
     }
@@ -47,6 +55,30 @@ impl Program {
             self.shop.tasks = Some(shop::worker(at, net, move |n| line.tell(Msg::Shop(n))));
         }
         self.shop.tasks.as_ref().and_then(|s| s.send(t).ok()).ok_or_else(|| { self.shop.tasks = None; "下载出错了，再试一次".to_string() })
+    }
+
+    // ---- pictures of the games, by their makers
+
+    fn pictures(&self) -> PathBuf { self.world.data.join("pictures") }
+    fn listed(&self, game: &str, which: &str) -> Option<&shop::Art> { self.shop.list.game(game)?.art.iter().find(|a| a.name() == which) }
+    /// Each on a thread of its own: a slow server holds up neither the others nor a plugin. One that is there stays until the list has
+    /// others.
+    fn fetch_art(&mut self) {
+        let there = |g: &shop::Game| self.shop.art.get(&g.id).and_then(|f| self.listed(&g.id, f.rsplit_once('-')?.1)).is_some();
+        let lack: Vec<(String, Vec<shop::Art>)> = self.shop.list.games.iter().filter(|g| !g.art.is_empty() && !self.shop.paints.contains(&g.id) && !there(g)).map(|g| (g.id.clone(), g.art.clone())).collect();
+        for (game, all) in lack {
+            let Ok(net) = (self.world.net)() else { return };
+            let (line, folder) = (self.line.clone(), self.pictures());
+            self.shop.paints.insert(game.clone());
+            std::thread::spawn(move || { let got = shop::art(&*net, &game, &all, &folder); line.tell(Msg::Shop(News::Art { game, got })) });
+        }
+    }
+    /// The page's name for it, and what of it stays in sight.
+    pub(super) fn art(&self, game: &str) -> Option<(String, String)> {
+        let file = self.shop.art.get(game)?;
+        let name = format!("art-{file}");
+        self.shelve(&name, self.pictures().join(file));
+        Some((name, file.rsplit_once('-').and_then(|n| self.listed(game, n.1)).map(|a| a.eye.clone()).unwrap_or_default()))
     }
 
     // ---- the list
@@ -59,10 +91,14 @@ impl Program {
     }
     /// By itself, unless the player does not want that.
     pub(super) fn look_now_and_then(&mut self) {
-        let old = |k: &Kept| !k.quiet && now_ms().saturating_sub(k.looked) > OLD_MS;
-        if self.shop.looked.is_none() && old(&self.kept) && let Err(e) = self.look() { self.shop.why = Some(e); }
+        if !self.kept.quiet && !std::mem::replace(&mut self.shop.painted, true) { self.fetch_art(); }
+        let old = self.shop.list.serial == 0 || now_ms().saturating_sub(self.kept.looked) > OLD_MS;
+        if self.shop.looked.is_none() && !self.kept.quiet && old && let Err(e) = self.look() { self.shop.why = Some(e); }
     }
-    pub(super) fn plaza_opened(&mut self) -> Result<(), String> { if self.shop.why.is_none() && self.shop.looked.is_some_and(|l| l.elapsed() < STALE) { Ok(()) } else { self.look() } }
+    pub(super) fn plaza_opened(&mut self) -> Result<(), String> {
+        self.fetch_art();
+        if self.shop.why.is_none() && self.shop.looked.is_some_and(|l| l.elapsed() < STALE) { Ok(()) } else { self.look() }
+    }
 
     // ---- what is there
 
@@ -223,6 +259,7 @@ impl Program {
         self.world.journal.say_if(|| match &n {
             News::List(Ok((i, _))) => Some(format!("the plaza has list {}", i.serial)), News::List(Err(e)) => Some(format!("! the plaza: {e}")),
             News::Data { what, new: Ok(n) } => Some(format!("data {what}: {} files are new", n.len())), News::Data { what, new: Err(e) } => Some(format!("! data {what}: {e}")),
+            News::Art { game, got: Ok(f) } => Some(format!("the picture {f} of {game} fetched")), News::Art { game, got: Err(e) } => Some(format!("! no picture of {game}: {e}")),
             News::Coming { .. } => None, News::Failed { what, why } => Some(format!("! {} could not be fetched: {why}", if what == SELF { "the program" } else { what })), News::Here { what, version, .. } => Some(format!("{} {version} fetched", if what == SELF { "the program" } else { what })),
         });
         match n {
@@ -234,9 +271,15 @@ impl Program {
                         self.kept.looked = now_ms();
                         if i.serial >= self.shop.list.serial { files::put(&self.file(), &text)?; self.shop.list = i; }
                         self.keep();
+                        self.fetch_art();
                     }
                     Err(e) => self.shop.why = Some(e),
                 }
+                Ok(())
+            }
+            News::Art { game, got } => {
+                self.shop.paints.remove(&game);
+                if let Ok(f) = got && let Some(old) = self.shop.art.insert(game, f.clone()) && old != f { let _ = std::fs::remove_file(self.pictures().join(old)); }
                 Ok(())
             }
             News::Data { what, new } => {
@@ -316,7 +359,8 @@ impl Program {
                 json!({ "id": id, "name": name, "trial": trial, "there": there, "new": there && !parts.is_empty(), "size": size, "done": done, "why": why, "early": parts.iter().any(|p| !self.fits(p)),
                     "listed": s.list.plugin(&id).is_some(), "versions": versions.join(" · ") })
             }).collect();
-            (!plugins.is_empty()).then(|| json!({ "id": game, "name": name, "color": self.shop.list.game(&game).and_then(|g| g.color.clone()), "there": self.bringer(&game).is_some(), "plugins": plugins }))
+            let (picture, eye) = self.art(&game).unzip();
+            (!plugins.is_empty()).then(|| json!({ "id": game, "name": name, "picture": picture, "eye": eye, "color": self.shop.list.game(&game).and_then(|g| g.color.clone()), "there": self.bringer(&game).is_some(), "plugins": plugins }))
         }).collect();
         let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
         let (size, done, why) = how("", "", &[SELF.to_string()]);

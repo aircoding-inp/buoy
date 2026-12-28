@@ -8,14 +8,14 @@ const sum = (l, f) => l.reduce((a, x) => a + f(x), 0), percent = d => `${Math.fl
 const mb = n => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`;
 const clear = name => name.replaceAll('·', '');
 
-/** On every page: whoever paid for the program has to see that somebody cheated them. */
-const FREE = '<div id="free">免费软件，花钱买的就是被骗了<span>QQ 群 1134761752</span></div>';
+/** Where the player finds others. */
+const GROUP = '1134761752';
 /** The page of a game on how it looks there; all its other pages are called after their plugin. */
 const SHOW = ':show';
 
 /** What the host knows, and what only the window does. */
 let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} } };
-const S = { view: 'pick', game: '', first: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, ask: null, sure: null, key: null, said: 0, note: '', drag: false };
+const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false };
 
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
@@ -33,10 +33,10 @@ function look(g) {
   const f = g.face, title = [...f.title.map(t => `'${t.replace(/["'\\;{}<>]/g, '')}'`), "'Microsoft YaHei UI'", 'sans-serif'].join(',');
   return `--title:${title};` + ['color', 'accent', 'shade', 'sky', 'ground'].filter(n => COLOR.test(f[n])).map(n => `--${n}:${f[n]}`).join(';');
 }
-/** The last picture of a game, or a colour in its place. */
-function pic(g, word = '') {
-  const listed = M.shop.games.find(s => s.id === g.id)?.color, tint = COLOR.test(listed) ? listed : g.face?.sky || `hsl(${[...g.id].reduce((a, c) => a * 31 + c.charCodeAt() >>> 0, 7) % 360} 30% 50%)`;
-  return `<div class="pic" style="--tint:${tint}">${g.picture ? `<img src="shelf/${esc(g.picture)}" decoding="sync" alt="">` : esc(word)}</div>`;
+/** A picture of a game, or a colour in its place. Of one by its makers the list says what has to stay in sight. */
+function pic(g, word = '', file = g.picture) {
+  const of = M.shop.games.find(s => s.id === g.id), at = file === of?.picture && /^\d+% \d+%$/.test(of?.eye) ? of.eye : '50% 22%', tint = COLOR.test(of?.color) ? of.color : g.face?.sky || `hsl(${[...g.id].reduce((a, c) => a * 31 + c.charCodeAt() >>> 0, 7) % 360} 30% 50%)`;
+  return `<div class="pic" style="--tint:${tint};--at:${at}">${file ? `<img src="shelf/${esc(file)}" decoding="sync" alt="">` : esc(word)}</div>`;
 }
 function when(at) {
   if (!at) return '';
@@ -55,39 +55,40 @@ const progress = (d, text = percent(d)) => `<div class="bar" role="progressbar" 
 const image = i => i ? `<img src="shelf/${esc(i)}" decoding="sync" alt="">` : '<i></i>';
 
 /* ---- choosing a game ---- */
-/** The one that is played comes first. It keeps its place as long as the page is seen. */
+/** With one game there is nothing to choose: its page is the first. */
+const only = () => M.games.length === 1 ? M.games[0].id : '';
+/** The one that is played comes first, and keeps its place as long as the page is seen. */
 const foremost = () => (M.games.find(g => g.id === M.open?.game && M.open.state !== 'off') || M.games.find(g => g.there) || M.games.find(g => g.id === M.last) || M.games[0])?.id || '';
 function pick() {
-  const first = M.games.find(g => g.id === S.first) || M.games[0], rest = M.games.filter(g => g !== first);
-  if (!first) return `<div class="pick none fill"><button class="go" data-plaza>插件广场</button></div>` + about();
-  const says = (g, numbers) => {
+  const all = [...M.games].sort((a, b) => (b.id === S.first) - (a.id === S.first) || (b.last || 0) - (a.last || 0));
+  return `<div class="pick fill scroll" data-of="pick">${all.map(g => {
     // What is written down of an open game is from the last time.
     const now = M.open?.game === g.id && M.open.plugins.find(p => p.added && p.home)?.home, home = now ? [now.note, now.number] : g.home && [g.home[2], g.home[1]];
     const run = M.open?.game === g.id && M.open.state !== 'off', stat = run ? '引导中' : g.there ? '游戏已打开' : when(g.last);
-    return `<p>${stat ? `<span class="${run || g.there ? 'live' : ''}">${stat}</span>` : ''}${numbers && home ? `<span>${esc(home[0])} ${home[1]}</span>` : ''}</p>`;
-  };
-  const card = (g, inside) => `<button class="card look" data-enter="${esc(g.id)}" style="${look(g)}">${pic(g)}<div>${inside}</div></button>`;
-  return `<div class="pick fill ${rest.length ? '' : 'one'}">${card(first, `<div><h1>${esc(first.name)}</h1>${says(first, true)}</div><span class="go">进入</span>`)}${rest.length ? `<div class="side scroll" data-of="side">${rest.map(g => card(g, `<div><h2>${esc(g.name)}</h2>${says(g)}</div>`)).join('')}</div>` : ''}</div>` + about();
+    return `<button class="card look" data-enter="${esc(g.id)}" style="${look(g)}">${pic(g)}<h2>${esc(g.name)}</h2><p>${stat ? `<span class="${run || g.there ? 'live' : ''}">${stat}</span>` : ''}${home ? `<span>${esc(home[0])} ${home[1]}</span>` : ''}</p></button>`;
+  }).join('')}</div>`;
 }
-/** The program itself. */
-function about() {
+/** The program itself: what is seldom needed, in one place. */
+function settings() {
   const s = M.shop, p = s.program;
   const how = p.done !== null && p.done !== undefined ? progress(p.done) : p.new ? `<button class="btn main" data-renew="program" title="${esc(p.why || mb(p.size))}">${p.why ? '更新失败，重试' : `更新到 ${esc(p.new)}`}</button>`
-    : s.looks ? '<span class="dim">正在检查</span>' : `<button class="lnk" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
-  return `<div class="about"><span>浮标 ${esc(p.version)}</span>${how}<label>自动检查${lever('data-quiet', '自动检查更新', !s.quiet)}</label>${M.crashed ? '<span class="to">上次意外退出</span><button class="lnk" data-do="calm">忽略</button>' : ''}<button class="${M.crashed ? 'btn' : 'lnk to'}" data-do="feedback" title="把运行日志打成一个压缩包">反馈问题</button></div>`;
+    : s.looks ? '<span class="dim">正在检查</span>' : `<button class="btn" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
+  return `<div class="sheet look" role="dialog" aria-modal="true" aria-label="设置" style="${look(S.view === 'game' ? game() : null)}"><header><h2>设置</h2><button class="icon" data-settings aria-label="关闭">${CROSS}</button></header><div class="scroll fill own" data-of="own">
+   <h3>更新</h3>${row(`浮标 ${p.version}`, how)}${row('自动检查', lever('data-quiet', '自动检查更新', !s.quiet))}
+   <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}${row('反馈问题', '<button class="btn" data-do="feedback">打包日志</button>')}</div>${S.note ? `<p class="say" role="status">${esc(S.note)}</p>` : ''}</div>`;
 }
 
 /* ---- one game ---- */
 function page() {
   const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示']];
   return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}</div></div>
-   <div class="body">${!open() ? '' : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
+   <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
 }
 function body(p) {
   const f = lacking(), wait = inside => `<div class="wait">${inside}</div>`;
   const s = p.stage === 'stopped' ? p : !p.choice && plugins().find(p => p.stage === 'stopped');
   if (s) return wait(`<h2 title="${esc(s.why)}">${esc(s.name)}出错了</h2><button class="btn" data-again="${esc(s.id)}">重试</button>`);
-  if (f) return wait(!f.on ? `<h2>${esc(f.name)}</h2><p class="dim">来自 ${esc(f.from)}</p>` : f.why ? `<h2>下载失败，稍后重试</h2><p class="dim">${esc(f.why)}</p>` : `<h2>正在下载${esc(f.whole)}</h2>${progress(f.all ? 1 - f.missing / f.all : 0, `${f.all - f.missing} / ${f.all}`)}`);
+  if (f) return wait(!f.on ? `<h2>${esc(f.name)}</h2><p class="dim">来自 ${esc(f.from)}</p>` : f.why ? `<h2 title="${esc(f.why)}">下载失败，过一会儿会自动重试</h2>` : `<h2>正在下载${esc(f.whole)}</h2>${progress(f.all ? 1 - f.missing / f.all : 0, `${f.all - f.missing} / ${f.all}`)}`);
   return p.choice ? choice(p.choice) : p.stage === 'starts' ? wait('<p class="dim">正在启动</p>') : '';
 }
 function foot() {
@@ -144,7 +145,7 @@ function setting(p, s, name) {
   return row(name, s.yes ? lever(at, name, s.value === 'true') : s.choices.length ? seg(at, s.choices, s.value) : `<input class="txt" aria-label="${esc(name)}" ${at} ${s.number ? 'type="number" step="any"' : ''} value="${esc(s.value)}">`);
 }
 function show() {
-  const o = open(), now = chosenPanel(), wide = now ? now.at.wide / now.at.high : 16 / 9, several = plugins().filter(p => p.settings.length).length > 1;
+  const o = open(), now = chosenPanel(), wide = now ? now.at.wide / now.at.high : 16 / 9, several = plugins().filter(p => p.settings.length).length > 1, art = M.shop.games.find(g => g.id === S.game)?.picture;
   const slider = (id, name, v, a, b) => row(name, `<input type="range" aria-label="${name}" min="${a}" max="${b}" value="${v}" data-slide="${id}"><span class="val num">${v}%</span>`);
   // A setting that is called as a panel belongs to it.
   const of = (p, s) => o.panels.find(q => q.plugin === p.id && q.id === s.id), all = plugins().flatMap(p => p.settings.map(s => [p, s]));
@@ -155,7 +156,7 @@ function show() {
   }).join('');
   const fetches = o.fetch.map(f => row(`下载${f.name}`, lever(`data-fetch="${esc(f.plugin)}"`, `下载${f.name}`, f.on), f.from)
     + (f.on && f.live ? row(`${f.name.split('、')[0]}数据`, `<span class="dim" title="${esc(f.live.why)}">${f.live.busy ? '更新中' : f.live.why ? '更新失败' : when(f.live.at)}</span><button class="lnk" data-data="${esc(f.plugin)}" ${f.live.busy ? 'disabled' : ''}>更新</button>` ) : '')).join('');
-  return `<div class="show"><div class="stage"><div><div id="screen" style="--wide:${wide}">${pic(game())}<div id="panels">${panels()}</div></div></div></div><div class="opts scroll" data-of="opts">${panel}<h3>快捷键</h3>${keys}<h3>其他</h3>${all.filter(([p, s]) => !of(p, s)).map(([p, s]) => setting(p, s, several ? `${p.name} · ${s.name}` : s.name)).join('')}${fetches}${row('窗口背景', seg('data-ground', [['last', '游戏画面'], ['own', '图片'], ['none', '无']], game().ground))}</div></div>`;
+  return `<div class="show"><div class="stage"><div><div id="screen" style="--wide:${wide}">${pic(game(), '', game().seen || game().picture)}<div id="panels">${panels()}</div></div></div></div><div class="opts scroll" data-of="opts">${panel}<h3>快捷键</h3>${keys}<h3>其他</h3>${all.filter(([p, s]) => !of(p, s)).map(([p, s]) => setting(p, s, several ? `${p.name} · ${s.name}` : s.name)).join('')}${fetches}${row('窗口背景', seg('data-ground', [...art ? [['art', '官方图']] : [], ['seen', '游戏画面'], ['own', '自选'], ['none', '无']], !art && game().ground === 'art' ? 'seen' : game().ground))}</div></div>`;
 }
 
 /* ---- the plaza: what there is for which game ---- */
@@ -170,33 +171,37 @@ function plaza() {
   const says = q => [q.name, q.trial && '测试版'].filter(Boolean).map(esc).join(' · ') + (q.why ? ' · <span class="bad">下载失败</span>' : ''), word = g => [...g.name.split(/[：:]/).pop()][0];
   const cards = s.games.map(g => {
     const own = M.games.find(m => m.id === g.id) || g, one = g.plugins.length === 1 && g.plugins[0];
-    return `<div class="pl">${pic(own, word(g))}${one ? `<div class="plug"><div title="${esc(one.versions)}"><h2>${esc(g.name)}</h2><p>${says(one)}</p></div><div class="do">${act(g, one)}</div></div>`
+    return `<div class="pl">${pic(own, word(g), g.picture || own.picture)}${one ? `<div class="plug"><div title="${esc(one.versions)}"><h2>${esc(g.name)}</h2><p>${says(one)}</p></div><div class="do">${act(g, one)}</div></div>`
       : `<div><h2>${esc(g.name)}</h2>${g.plugins.map(q => `<div class="plug"><p title="${esc(q.versions)}">${says(q)}</p><div class="do">${act(g, q)}</div></div>`).join('')}</div>`}</div>`;
   }).join('') + s.bad.map(b => `<div class="pl">${pic({ id: b.name }, '?')}<div title="${esc(b.why)}"><h2>${esc(b.name)}</h2><p class="bad">读不出来</p></div></div>`).join('');
-  const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2>连不上插件广场</h2><p class="dim">${esc(s.why)}</p><button class="btn" data-do="look">重试</button>` : '<p class="dim">正在加载</p>'}</div>`;
-  return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${list}</div>`;
+  const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2 title="${esc(s.why)}">连不上插件广场</h2><button class="btn" data-do="look">重试</button>` : '<p class="dim">正在加载</p>'}</div>`;
+  return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${M.games.length ? '' : `<span class="dim">免费使用 · QQ 群 ${GROUP}</span>`}${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${list}</div>`;
 }
 
 /* ---- the frame ---- */
+const MARK = '<span class="mark"><svg width="15" height="22" viewBox="0 0 17 24" stroke-width="1.700"><path d="M8.5 20V2"/><path d="M8.5 2h7v5h-7" fill="currentColor"/><ellipse cx="8.5" cy="20" rx="7.500" ry="3"/></svg>浮标</span>';
+const GEAR = '<svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="5.300" stroke-width="1.600"/><circle cx="9" cy="9" r="7.300" stroke-width="2.200" stroke-dasharray="2.600 3.133" stroke-dashoffset="1.300"/><circle cx="9" cy="9" r="1.900" stroke-width="1.400"/></svg>';
 function chromeOf() {
-  const mark = `<span id="mark"><svg width="15" height="22" viewBox="0 0 17 24" stroke-width="1.700"><path d="M8.5 20V2"/><path d="M8.5 2h7v5h-7" fill="currentColor"/><ellipse cx="8.5" cy="20" rx="7.500" ry="3"/></svg>浮标</span>`;
-  return (S.view === 'pick' ? mark : `<button id="back"><svg width="9" height="15" viewBox="0 0 9 16" stroke-width="2"><path d="M8 1 1 8l7 7"/></svg>全部游戏</button>`) + FREE
-    + `<div id="right">${S.view === 'pick' && M.games.length ? `<button id="shop" data-plaza>插件广场${M.shop.news ? `<b class="num">${M.shop.news}</b>` : ''}</button>` : ''}<button id="mi" aria-label="最小化">${svg(11, 11, 'M0 5.5h11')}</button><button id="x" aria-label="关闭">${svg(11, 11, 'M.5.5l10 10m0-10-10 10')}</button></div>`;
+  // Where one is on the left, where one can go from anywhere on the right.
+  const up = S.view === 'plaza' ? M.games.length && (M.games.find(g => g.id === (only() || S.from))?.name || '全部游戏') : S.view === 'game' && !only() && '全部游戏', p = M.shop.program;
+  return (up ? `<button id="back"><svg width="9" height="15" viewBox="0 0 9 16" stroke-width="2"><path d="M8 1 1 8l7 7"/></svg>${esc(up)}</button>` : MARK)
+    + `<div id="right">${S.view !== 'plaza' && M.games.length ? `<button class="at" data-plaza>插件广场${M.shop.news ? `<b class="num">${M.shop.news}</b>` : ''}</button>` : ''}<button class="at" data-settings aria-label="设置" title="设置">${GEAR}${p.new && p.done == null ? '<i></i>' : ''}</button><button id="mi" aria-label="最小化">${svg(11, 11, 'M0 5.5h11')}</button><button id="x" aria-label="关闭">${svg(11, 11, 'M.5.5l10 10m0-10-10 10')}</button></div>`;
 }
 /** What lies over the page, the most urgent alone: its kind and itself. */
 function above() {
   const box = (inside, role) => `<div class="box2 look" style="${look(S.view === 'game' ? game() : null)}" role="${role}">${inside}</div>`, c = S.view === 'game' && fn()?.choice;
   if (S.sure) return ['ask', box(`<h2>${esc(S.sure.text)}</h2><p>${esc(S.sure.small)}</p><div><button class="btn" data-sure="0">取消</button><button class="btn main" data-sure="1">${esc(S.sure.word)}</button></div>`, 'dialog')];
   if (S.ask) return ['ask', box(`<h2>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</h2><p>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</p><div><button class="btn" data-let="0">不用</button><button class="btn main" data-let="1">下载</button></div>`, 'dialog')];
+  if (S.set) return ['', settings()];
   if (S.note) return ['note', box(esc(S.note), 'status')];
   if (S.recent && c) return ['', sheet(c)];
+  if (M.crashed) return ['note', box(`上次意外退出<button class="btn" data-do="feedback">反馈问题</button><button class="lnk" data-do="calm">忽略</button>`, 'status')];
   return ['', ''];
 }
 /** The focused control stays focused when it is drawn anew. */
 const tag = e => !e || e === document.body ? null : e.id ? '#' + e.id : Object.entries(e.dataset).map(([k, v]) => `[data-${k}="${CSS.escape(v)}"]`).join('') || null;
 let drawn = [], was = '';
 function render(anew) {
-  if (S.view === 'game' && !game()) S.view = 'pick';
   const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
   const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
   if (!anew && all.every((t, i) => t === drawn[i])) return;
@@ -214,10 +219,13 @@ function size() { const k = Math.min(innerWidth / 1180, innerHeight / 760); win.
 function go(to, o = {}) {
   const seen = () => S.view === 'game' && !!open() && tab() === SHOW, before = seen();
   if (to === 'pick' && S.view !== 'pick') S.first = foremost();
-  Object.assign(S, { recent: false, key: null, menu: '' }, o, { view: to });
+  Object.assign(S, { recent: false, set: false, key: null, menu: '' }, o, { view: to });
   if (seen() !== before) tell({ do: 'panels', on: !before });
   render();
 }
+function enter(id) { S.stuck = ''; tell({ do: 'enter', game: id }); go('game', { game: id, tab: '', panel: '' }); }
+/** To the games. Without any, to where they are to be had. */
+function home() { if (!M.games.length) DO.plaza(); else if (only()) enter(only()); else { go('pick'); tell({ do: 'leave' }); } }
 
 /* ---- from the host ---- */
 let wait = 0, next = null, began = false;
@@ -226,19 +234,22 @@ function mine(change) { change?.(); wait = performance.now() + 400; render(); se
 function take(m) {
   if (began && (performance.now() < wait || S.drag)) { next = m; if (S.drag && m.open) { M = m; const e = $('#panels'); if (e) e.innerHTML = panels(); } return; }
   next = null; M = m;
-  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, 6000); if (S.view === 'game' && !open()) S.view = 'pick'; }
+  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
   if (!began) {
     began = true; S.first = foremost();
     // A game that is open is guided: the window was closed meanwhile.
     if (m.open) Object.assign(S, { view: 'game', game: m.open.game });
   }
   if (!M.games.some(g => g.id === S.first)) S.first = foremost();
-  render();
+  if (S.view === 'game' ? !game() : S.view === 'pick' && M.games.length < 2) home(); else render();
 }
 chrome.webview.addEventListener('message', e => take(e.data));
 
 /* ---- from the player ---- */
-function back() { if (S.view === 'pick') return; const left = S.view === 'game'; go('pick'); if (left) tell({ do: 'leave' }); }
+function back() {
+  if (S.view === 'pick' || S.view === 'game' && only() || !M.games.length) return;
+  if (S.view === 'plaza' && open() && S.from === S.game && game()) go('game'); else home();
+}
 function run() {
   if (running()) return tell({ do: 'start', on: false });
   const f = lacking();
@@ -259,14 +270,16 @@ function area(id, only) {
   mine(() => change('area', all, a => want.get(a.id)));
 }
 const DO = {
-  plaza: () => { tell({ do: 'plaza' }); go('plaza'); },
-  enter: d => { tell({ do: 'enter', game: d.enter }); go('game', { game: d.enter, tab: '', panel: '' }); },
+  plaza: () => { tell({ do: 'plaza' }); go('plaza', { from: S.view === 'game' ? S.game : only() }); },
+  enter: d => enter(d.enter),
   tab: d => go('game', { tab: d.tab }),
   again: d => tell({ do: 'again', plugin: d.again }),
   area: d => area(d.area, false), only: d => area(d.only, true),
   more: d => { S.more.has(d.more) ? S.more.delete(d.more) : S.more.add(d.more); render(); },
   group: d => { const l = fn().choice.groups[d.group].kinds, on = !l.every(k => k.on); mine(() => change('kind', l, () => on)); },
   kind: d => mine(() => { const g = fn().choice.groups.find(g => g.kinds.some(k => k.id === d.kind)); change('kind', g.kinds, k => k.id === d.kind ? !k.on : k.on); }),
+  settings: () => { S.set = !S.set; S.copied = false; render(); },
+  copy: d => { navigator.clipboard?.writeText(d.copy).catch(() => {}); S.copied = true; render(); },
   recent: () => { S.recent = !S.recent; render(); },
   back: d => mine(() => { const p = fn(); p.choice.recent = p.choice.recent.filter(r => r.id !== d.back); tell({ do: 'page', plugin: p.id, id: 'back', value: { id: d.back } }); }),
   panel: d => { S.panel = d.panel; render(); },
@@ -288,7 +301,7 @@ const DO = {
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
   if (S.menu && !d?.menu && d?.remove === undefined) { S.menu = ''; render(); if (!b) return; }
-  if (!b) { if (e.target === over && !S.ask && !S.sure && S.recent) DO.recent(); return; }
+  if (!b) { if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
   if (S.key && !d.key) { S.key = null; if (!Object.keys(d).length) render(); }
   if (b.id === 'x') return tell({ do: 'close' });
   if (b.id === 'mi') return tell({ do: 'minimize' });
@@ -324,7 +337,7 @@ addEventListener('keydown', e => {
     tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return render();
   }
   if (e.key !== 'Escape') return;
-  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['recent', false]]) if (S[k]) { S[k] = none; return render(); }
+  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false], ['recent', false]]) if (S[k]) { S[k] = none; return render(); }
   back();
 });
 // He may have put a plugin into the folder.

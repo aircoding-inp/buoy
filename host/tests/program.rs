@@ -258,7 +258,7 @@ fn grounds() {
     let ground = |file: &str| json!({ "do": "ground", "game": "silver", "how": "own", "file": home.0.join(file) });
     p.tell(ground("no picture.png"));
     let v = p.until("told", |v| v["says"][0] == 1);
-    assert_eq!((&v["games"][0]["picture"], &v["games"][0]["ground"]), (&Value::Null, &json!("last")));
+    assert_eq!((&v["games"][0]["picture"], &v["games"][0]["ground"]), (&Value::Null, &json!("art")));
     p.tell(ground("mine.png"));
     let v = p.until("mine", |v| !v["games"][0]["picture"].is_null());
     assert_eq!((p.image(&v["games"][0]["picture"]).w, &v["games"][0]["ground"]), (40, &json!("own")));
@@ -266,6 +266,57 @@ fn grounds() {
     p.until("none", |v| v["games"][0]["picture"].is_null());
     p.end();
     assert!(home.0.join("data/program.json").exists());
+}
+
+/// A picture by the game's makers comes from their server and stays; without it the game as it was seen last stands in.
+#[test]
+fn pictures_of_the_games() {
+    let (home, store) = (home(), Store::new());
+    // As it was kept before there were any.
+    home.put("data/program.json", br#"{"games":{"silver":{"ground":"last"}}}"#);
+    home.put("data/games/silver/last.png", &png(30, 20, &[90; 600]));
+    let list = |serial: u64, silver: &[&str]| {
+        let art = |all: &[&str]| all.iter().map(|a| json!({ "url": format!("https://shop.test/{a}"), "eye": "10% 20%" })).collect::<Vec<_>>();
+        store.list(json!({ "serial": serial, "games": [
+            { "id": "silver", "name": "银", "plugins": [{ "id": "every" }], "art": art(silver) },
+            { "id": "gold", "name": "金", "plugins": [{ "id": "every" }], "art": art(&["nowhere.png"]) }] }));
+    };
+    let shop = |v: &Value, i: usize, k: &str| v["shop"]["games"][i][k].clone();
+    let files = || std::fs::read_dir(home.0.join("data/pictures")).into_iter().flatten().flatten().count();
+    store.put("page.png", b"<html>");
+    store.put("one.png", &png(40, 20, &[120; 800]));
+    list(1, &["page.png", "one.png"]);
+    let mut p = open_with(&home, &store, &Again::default());
+    let v = p.until("the last picture", |v| v["games"][0]["picture"].is_string());
+    assert_eq!((p.image(&v["games"][0]["seen"]).w, &v["games"][0]["ground"]), (30, &json!("art")));
+    let v = p.until("the picture", |v| shop(v, 0, "picture").is_string());
+    assert_eq!((p.image(&v["games"][0]["picture"]).w, p.image(&v["games"][0]["seen"]).w, shop(&v, 0, "eye"), &v["games"][0]["picture"]), (40, 30, json!("10% 20%"), &shop(&v, 0, "picture")));
+    assert_eq!((shop(&v, 1, "picture"), files()), (Value::Null, 1), "nobody has one of the other game");
+    p.tell(json!({ "do": "ground", "game": "silver", "how": "seen" }));
+    let v = p.until("the game itself", |v| v["games"][0]["ground"] == "seen");
+    assert_eq!(p.image(&v["games"][0]["picture"]).w, 30);
+    p.tell(json!({ "do": "ground", "game": "silver", "how": "art" }));
+    p.until("as before", |v| v["games"][0]["ground"] == "art");
+
+    // The list names another one: the old stays until that is there, and then goes.
+    list(2, &["two.png"]);
+    p.tell(json!({ "do": "look" }));
+    let v = p.until("the second list", |v| v["shop"]["looks"] == false && shop(v, 0, "eye") == "");
+    assert_eq!(p.image(&shop(&v, 0, "picture")).w, 40);
+    store.put("two.png", &png(50, 20, &[120; 1000]));
+    let old = shop(&v, 0, "picture");
+    let begin = Instant::now();
+    // Asked for anew whenever the plaza is opened.
+    while shop(&p.last, 0, "picture") == old { assert!(begin.elapsed() < Duration::from_secs(10)); p.tell(json!({ "do": "plaza" })); std::thread::sleep(Duration::from_millis(100)); while let Ok(t) = p.news.try_recv() { p.last = serde_json::from_str(&t).unwrap(); } }
+    assert_eq!((p.image(&shop(&p.last, 0, "picture")).w, files()), (50, 1));
+    p.end();
+
+    // It is there the next time, also without a network.
+    store.files.lock().unwrap().clear();
+    let mut p = open_with(&home, &store, &Again::default());
+    let v = p.until("there", |v| v["games"][0]["picture"].is_string());
+    assert_eq!(p.image(&v["games"][0]["picture"]).w, 50);
+    p.end();
 }
 
 /// A file that cannot be read is set aside, and the program begins as if there was none.

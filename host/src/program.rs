@@ -98,11 +98,14 @@ struct Of {
     home: Vec<(String, f64, String)>,
     ground: Ground,
 }
-/// What the window shows behind everything: the game as it was seen last, a picture of the player's, or none.
+/// What the window shows behind everything: a picture by the game's makers, the game as it was seen last, a picture of the player's,
+/// or none. `last` was what everybody had before there were any by the makers, chosen or not.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Ground { #[default] Last, Own, None }
-impl Ground { fn file(self) -> Option<&'static str> { match self { Ground::Last => Some("last.png"), Ground::Own => Some("own"), Ground::None => None } } }
+enum Ground { #[default] #[serde(alias = "last")] Art, Seen, Own, None }
+/// The game as it was seen last, and the picture of the player's.
+const SEEN: &str = "last.png";
+const OWN: &str = "own";
 
 /// A plugin's folder; `Err`: why it cannot be used. `face`: how the window looks for its game.
 struct Found { folder: PathBuf, is: Result<Manifest, String>, face: Value }
@@ -353,7 +356,7 @@ impl Program {
                 if state == Game::Front { o.front.get_or_insert_with(Instant::now); } else if o.front.is_some() { self.left(h, o); }
             }
             let due = o.front.is_some_and(|f| f.elapsed() >= FIRST) && o.taken.is_none_or(|t| t.elapsed() >= AGAIN);
-            if due && walks && self.of(&o.game).ground == Ground::Last { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join("last.png")); }
+            if due && walks && matches!(self.of(&o.game).ground, Ground::Art | Ground::Seen) { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join(SEEN)); }
         }
         if !self.window { return; }
         self.look_now_and_then();
@@ -384,18 +387,23 @@ impl Program {
             Some((g.id.clone(), m.name.clone(), self.plugins.get(&m.id)?.face.clone()))
         }).collect();
         all.into_iter().map(|(id, name, face)| {
-            let ground = self.ground(&id);
+            let how = self.of(&id).ground;
+            let seen = matches!(how, Ground::Art | Ground::Seen).then(|| self.kept_picture(&id, SEEN)).flatten();
+            let picture = match how { Ground::Art => self.art(&id).map(|a| a.0).or(seen.clone()), Ground::Seen => seen.clone(), Ground::Own => self.kept_picture(&id, OWN), Ground::None => None };
             let of = self.of(&id);
-            json!({ "id": id, "name": name, "face": face, "picture": ground, "ground": of.ground, "last": of.last, "home": of.home.first(), "there": self.there.contains(&id) })
+            json!({ "id": id, "name": name, "face": face, "picture": picture, "seen": seen, "ground": of.ground, "last": of.last, "home": of.home.first(), "there": self.there.contains(&id) })
         }).collect()
     }
-    fn ground(&mut self, game: &str) -> Option<String> {
-        let file = self.state(game).join(self.of(game).ground.file()?);
+    fn kept_picture(&self, game: &str, which: &str) -> Option<String> {
+        let file = self.state(game).join(which);
         let at = file.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-        let name = format!("ground-{game}-{at}");
-        let mut shelf = self.world.shelf.lock().unwrap_or_else(|e| e.into_inner());
-        if !shelf.contains_key(&name) { shelf.insert(name.clone(), Where::Disk(file)); }
+        let name = format!("{which}-{game}-{at}");
+        self.shelve(&name, file);
         Some(name)
+    }
+    fn shelve(&self, name: &str, file: PathBuf) {
+        let mut shelf = self.world.shelf.lock().unwrap_or_else(|e| e.into_inner());
+        if !shelf.contains_key(name) { shelf.insert(name.into(), Where::Disk(file)); }
     }
     fn opened(&mut self, h: &Host, o: &Open) -> Value {
         let functions = self.functions(&o.game);
@@ -556,9 +564,9 @@ impl Program {
         if how == "own" {
             let b = std::fs::read(file).map_err(|e| e.to_string())?;
             Image::decode(&b).map_err(|_| "这张图打不开，请选 PNG、JPG 或 WebP")?;
-            files::put(&self.state(game).join("own"), &b)?;
+            files::put(&self.state(game).join(OWN), &b)?;
         }
-        self.of(game).ground = match how { "own" => Ground::Own, "none" => Ground::None, _ => Ground::Last };
+        self.of(game).ground = match how { "seen" => Ground::Seen, "own" => Ground::Own, "none" => Ground::None, _ => Ground::Art };
         self.keep();
         Ok(())
     }

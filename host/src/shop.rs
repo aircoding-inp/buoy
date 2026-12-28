@@ -9,6 +9,7 @@
 use crate::contract;
 use crate::files::{self, Far, Net};
 use crate::manifest;
+use crate::picture::Image;
 use crate::seal::{self, Public};
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,10 +52,20 @@ pub struct File { /// Where it goes, and where it is below `from`. One that ends
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Plugin { pub id: String, pub name: String, pub interface: String, #[serde(flatten)] pub package: Package }
-/// `by` is the plugin that brings the game, `color` stands for it as long as there is no picture.
+/// `by` is the plugin that brings the game, `color` stands for it as long as there is no picture. `art`: pictures by its makers, the
+/// first choice first.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Game { pub id: String, pub name: String, pub color: Option<String>, pub by: Option<String>, pub plugins: Vec<Offer> }
+pub struct Game { pub id: String, pub name: String, pub color: Option<String>, pub by: Option<String>, pub plugins: Vec<Offer>, pub art: Vec<Art> }
+/// A picture on its makers' server, or on that of a shop they gave it to. It belongs to them: every player's PC fetches it from there,
+/// and we pass none on. `eye`: what stays in sight when only a part is shown, as CSS says it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Art { pub url: String, pub eye: String }
+impl Art {
+    /// What its file is called, after the game's id and a dash: another address is another picture.
+    pub fn name(&self) -> String { seal::hex(&Sha256::digest(&self.url)[..4]) }
+}
 /// `trial`: not yet tried in the real game.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -103,6 +114,8 @@ pub enum News {
     Failed { what: String, why: String },
     /// Data of this plugin that changes in place, asked for again: what is new, in the folder, and where it goes. The rest is as it was.
     Data { what: String, new: Result<Vec<(PathBuf, PathBuf)>, String> },
+    /// The picture of a game: the name of its file.
+    Art { game: String, got: Result<String, String> },
 }
 pub enum Task {
     Look,
@@ -131,6 +144,16 @@ pub fn worker(at: Address, net: Box<dyn Net>, tell: impl Fn(News) + Send + 'stat
         }
     });
     send
+}
+
+/// The first of these pictures that can be had, into the folder.
+pub fn art(net: &dyn Net, game: &str, all: &[Art], folder: &Path) -> Result<String, String> {
+    let mut why = vec![];
+    for a in all {
+        let got = net.get(&a.url, &mut |_| ()).and_then(|b| { crate::host::safely(|| Image::decode(&b)).unwrap_or_else(|| Err("not a picture".into()))?; Ok(b) });
+        match got { Ok(b) => { let name = format!("{game}-{}", a.name()); return files::put(&folder.join(&name), &b).map(|()| name); } Err(e) => why.push(format!("{}: {e}", a.url)) }
+    }
+    Err(why.join("; "))
 }
 
 /// All or none: half of a new state would not fit the other half.
