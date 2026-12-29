@@ -1,7 +1,7 @@
 //! Which way the minimap is turned. The player chooses in the game's settings whether it stays north up or turns with him.
 //! All of it turns, but for the arrow and the signs: around the point that the arrow turns around, which is not quite the middle
 //! of its rim. The four letters on the rim turn along, and only that of the north has wings.
-use crate::arrow::outside;
+use crate::arrow::{Plain, outside};
 use buoy::{Cut, capture::{Format, Frame}};
 
 /// The square around the minimap in which the whole rim lies however it is turned, in pixels of a picture 1440 high; in it the
@@ -31,7 +31,7 @@ const WINGS: [(f32, f32); 13] = [
 const WINGED: f32 = 0.1;
 
 /// The cells of one letter while the north is up: which line of the unrolled rim, which step around, and how pale.
-struct Drawing { cells: Vec<(usize, usize, f32)>, sum: f32, spread: f32 }
+struct Drawing { cells: Vec<(usize, usize, f32)>, plain: Plain }
 /// What the rim tells. `turn`: the direction on the map that points up, in degrees clockwise from north. If the wings of the north
 /// are not `clear`, because a sign lies on them, it may be off by quarters. `sure`: how much the rim looks like itself, 1 is the same.
 pub struct Turned { pub turn: f32, pub clear: bool, pub sure: f32 }
@@ -58,16 +58,11 @@ impl Drawing {
             // Nothing shines through a letter, so all of it counts, and nothing beside it.
             (away >= LETTER && (away - RING).min(outside(&TIP, x, y)) < -0.5).then_some((line, step, (away - DISC + 0.5).clamp(0.0, 1.0)))
         }).collect();
-        let sum = cells.iter().map(|c| c.2).sum::<f32>();
-        let spread = cells.iter().map(|c| c.2 * c.2).sum::<f32>() - sum * sum / cells.len() as f32;
-        Drawing { cells, sum, spread }
+        Drawing { plain: Plain::new(cells.iter().map(|c| c.2)), cells }
     }
     /// How much it looks like this letter if all is turned by so many steps.
     fn like(&self, rim: &[f32], by: usize) -> f32 {
-        let (mut b, mut bb, mut ab) = (0.0, 0.0, 0.0);
-        for &(line, step, a) in &self.cells { let v = rim[line * STEPS + (step + by) % STEPS]; b += v; bb += v * v; ab += a * v; }
-        let n = self.cells.len() as f32;
-        (ab - self.sum * b / n) / (self.spread * (bb - b * b / n) + 1.0).sqrt()
+        self.plain.like(self.cells.iter().map(|&(line, step, a)| (a, rim[line * STEPS + (step + by) % STEPS])))
     }
 }
 
@@ -168,6 +163,6 @@ mod tests {
         let rim = Rim::new();
         let ground: Vec<u8> = (0..SIDE * SIDE).map(|i| (90.0 + 50.0 * ((i % SIDE) as f32 * 0.31).sin() * ((i / SIDE) as f32 * 0.23).cos()) as u8).collect();
         assert!(rim.find(&ground).sure < 0.6);
-        assert!(rim.find(&vec![17; (SIDE * SIDE) as usize]).sure < 0.1);
+        for pale in (0..=255).step_by(5) { assert_eq!(rim.find(&vec![pale; (SIDE * SIDE) as usize]).sure, 0.0, "{pale}"); }
     }
 }

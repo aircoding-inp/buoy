@@ -28,7 +28,7 @@ const SHOWN: &str = "shown";
 #[derive(Clone, Copy)]
 struct Minimap { x: f32, y: f32, size: f32 }
 const ON_PC: Minimap = Minimap { x: 125.0, y: 60.0, size: 1.0 };
-const ON_PHONE: Minimap = Minimap { x: 221.6, y: 74.5, size: 1.25 };
+const ON_PHONE: Minimap = Minimap { x: 221.1, y: 74.5, size: 1.25 };
 impl Minimap {
     fn square(&self, inside: f32, side: f32) -> Area {
         let [x, y, w] = [self.x + inside * self.size, self.y + inside * self.size, side * self.size].map(|v| v / 1440.0);
@@ -201,7 +201,7 @@ impl buoy::Plugin for Silver {
                 ("changed", "map-rests", _) => self.map.rests(&self.sheets),
                 ("found", "map", _) => self.map.found(&self.sheets),
                 ("timer", "again", _) => self.go(now),
-                ("timer", "blind", _) => self.unknown(),
+                ("timer", "blind", _) => { if self.told.is_some() { log(&format!("not seen: {}", self.read)); } self.unknown() }
                 ("found", "near", _) => self.near(now),
                 ("found", ..) => self.wide(now),
                 _ => {}
@@ -247,14 +247,15 @@ impl Silver {
         if !self.seeing || !self.stale || self.busy != Busy::No || now < self.wait || self.sheets.is_empty() { return }
         let Some(frame) = capture::look(self.minimap.around()) else { timer::after("again", 200); return };
         self.stale = false;
-        // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.37 at most if not; of the
-        // rim 0.85 and 0.42.
+        // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.47 at most if not; of the
+        // rim 0.77 and 0.42.
         let (facing, sure) = self.arrow.read(&frame);
-        let up = if sure < 0.7 { None } else { Some(self.rim.read(&frame)).filter(|r| r.sure >= 0.7) };
-        let Some(up) = up else {
-            if !std::mem::replace(&mut self.blind, true) { timer::after("blind", 600); }
+        let up = self.rim.read(&frame);
+        if sure < 0.7 || up.sure < 0.7 {
+            self.read = format!("arrow {sure:.2}, rim {:.2}", up.sure);
+            if !std::mem::replace(&mut self.blind, true) { timer::after("blind", UNSURE_MS as u32); }
             return;
-        };
+        }
         if std::mem::take(&mut self.blind) { timer::cancel("blind"); }
         self.facing = facing;
         capture::keep(&frame);

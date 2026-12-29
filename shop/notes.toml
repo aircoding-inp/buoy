@@ -5,6 +5,13 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+title = "朝向更准"
+date = "2026-12-30"
+text = [
+    "白银之城：手机上你的朝向最多偏了 5 度，已改正，也更不容易丢位置",
+]
+
+[[note]]
 title = "路线更稳"
 date = "2026-12-30"
 text = [

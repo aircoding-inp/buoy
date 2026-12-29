@@ -1,6 +1,6 @@
 id = "silver"
 name = "白银之城"
-version = "0.1.10"
+version = "0.1.11"
 interface = "0.3.8"
 
 gives = ["position@1", "places@1", "taken@1", "photos@1"]
