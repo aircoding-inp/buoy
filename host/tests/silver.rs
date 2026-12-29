@@ -30,7 +30,7 @@ fn map() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/silve
 /// With the map already fetched.
 fn host(source: impl Source + 'static, plugin: &Path, state: &Folder) -> Host {
     for f in std::fs::read_dir(map()).unwrap().flatten() { state.put(&format!("silver/data/map/map/{}", f.file_name().to_string_lossy()), &std::fs::read(f.path()).unwrap()); }
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), chosen: BTreeMap::new(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), ours: None, chosen: BTreeMap::new(), game: None, phone: false };
     let mut h = Host::new(options, Box::new(source), Box::new(Web::default()), Some(BEGIN)).unwrap();
     h.add(plugin).unwrap();
     h

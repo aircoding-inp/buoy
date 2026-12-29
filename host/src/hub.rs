@@ -9,6 +9,7 @@ use crate::journal::{Journal, Moment, Why};
 use crate::keys;
 use crate::manifest::{self, Manifest};
 use crate::moments::{Moments, Said};
+use crate::package;
 use crate::overlay::{Marks, Own, Panel, Pictures, Piece, Scene, View};
 use crate::picture::{self, Image, Rect, Shot};
 use crate::store::{Page, Store};
@@ -27,6 +28,8 @@ pub struct Options {
     pub every_ms: u32,
     /// Plugins whose data sources the player agreed to.
     pub agreed: BTreeSet<String>,
+    /// The plugins that we have made; to all others applies package.rs, `stranger`. None: all are ours.
+    pub ours: Option<BTreeSet<String>>,
     /// Which plugin is to give a fact that several offer.
     pub chosen: BTreeMap<String, String>,
     /// The game that is played. Screens of others are not looked for. None: all are.
@@ -38,6 +41,8 @@ pub struct Options {
 /// The game's window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Game { Front, Covered, Gone }
+
+impl Options { pub fn ours(&self, id: &str) -> bool { self.ours.as_ref().is_none_or(|o| o.contains(id)) } }
 
 impl Game { fn word(self) -> &'static str { match self { Game::Front => "front", Game::Covered => "covered", Game::Gone => "gone" } } }
 
@@ -230,6 +235,8 @@ pub struct Hub {
     places: Store,
     own: BTreeMap<(String, String), Own>,
     screens: Vec<ScreenDef>,
+    /// Those of strangers for screens that one of ours describes: they do not count as long as it is there.
+    beaten: Vec<ScreenDef>,
     screens_next: u64,
     /// How far the game's interface keeps away from the sides, how far it may, both as parts of the height, and when to look for it again.
     inset: f32,
@@ -297,7 +304,7 @@ impl Hub {
         let (kept, told) = Store::open(options.state.join("facts.bin"))?;
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let mut hub = Hub {
-            now, game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
+            now, game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], beaten: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
             jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
@@ -439,6 +446,7 @@ impl Hub {
     /// one has a mistake.
     pub fn load(&mut self, manifest: Manifest, folder: PathBuf, life: u64, orders: Option<Sender<Order>>) -> Result<Me, String> {
         let id = manifest.id.clone();
+        if !self.options.ours(&id) { package::stranger(&manifest, |name| std::fs::read(folder.join(name)).ok())?; }
         let state = self.options.state.join(&id);
         let mut settings: BTreeMap<String, String> = manifest.setting.iter().filter_map(|s| Some((s.id.clone(), s.text()?))).collect();
         if let Ok(b) = std::fs::read(state.join("settings.json")) {
@@ -471,6 +479,7 @@ impl Hub {
         // One of an earlier version may be gone.
         keys.retain(|k, _| manifest.key.iter().any(|m| m.id == *k));
         self.screens.extend(screens);
+        self.weigh_screens();
         let me = Me { id: id.as_str().into(), life };
         // Its files can be found from now on: whoever uses a fact it left behind has to look again.
         self.serial += 1;
@@ -503,7 +512,8 @@ impl Hub {
         self.write(id);
         self.end(id);
         self.slots.remove(id);
-        self.screens.retain(|s| s.by != id);
+        for all in [&mut self.screens, &mut self.beaten] { all.retain(|s| s.by != id); }
+        self.weigh_screens();
         // A screen that only this plugin described would stay open for ever.
         for s in own { if !self.judged(&s) && !self.fixed.contains(&s) { self.set_screen(&s, false); } }
         self.spread();
@@ -520,10 +530,12 @@ impl Hub {
     }
     /// The one plugin that may publish this fact.
     fn giver(&self, fact: &str) -> Option<&str> {
-        let offers: Vec<&Slot> = self.slots.values().filter(|s| !matches!(s.stage, Stage::Stopped(_)) && s.manifest.gives.iter().any(|g| g == fact)).collect();
-        let named = |id: Option<&String>| offers.iter().find(|s| id.is_some_and(|i| **i == *s.me.id));
-        // The player's choice, else who gives it now, else one that runs, else one that may run some day.
-        named(self.options.chosen.get(fact)).or(named(self.facts.get(fact).map(|f| &f.by))).or(offers.iter().find(|s| s.stage != Stage::Waits)).or(offers.first()).map(|s| &*s.me.id)
+        let mut offers: Vec<&Slot> = self.slots.values().filter(|s| !matches!(s.stage, Stage::Stopped(_)) && s.manifest.gives.iter().any(|g| g == fact)).collect();
+        // The player's choice, else one of ours, also while that still waits.
+        if let Some(c) = self.options.chosen.get(fact).and_then(|c| offers.iter().find(|s| **c == *s.me.id)) { return Some(&c.me.id); }
+        if offers.iter().any(|s| self.options.ours(&s.me.id)) { offers.retain(|s| self.options.ours(&s.me.id)); }
+        // Who gives it now, else one that runs, else one that may run some day.
+        offers.iter().find(|s| self.facts.get(fact).is_some_and(|f| f.by == *s.me.id)).or(offers.iter().find(|s| s.stage != Stage::Waits)).or(offers.first()).map(|s| &*s.me.id)
     }
 
     /// The plugin has finished an order; `spent` without what the host did for it.
@@ -591,6 +603,13 @@ impl Hub {
             Some(o) => { self.fixed.insert(name.into()); self.set_screen(name, o); }
             None => { self.fixed.remove(name); if !self.judged(name) { self.set_screen(name, false); } }
         }
+    }
+    /// One match is enough for a screen to be open: whoever describes one could open it whenever he likes.
+    fn weigh_screens(&mut self) {
+        let mut all = std::mem::take(&mut self.screens);
+        all.append(&mut self.beaten);
+        let ours: BTreeSet<String> = all.iter().filter(|d| self.options.ours(&d.by)).map(|d| d.name.clone()).collect();
+        (self.screens, self.beaten) = all.into_iter().partition(|d| self.options.ours(&d.by) || !ours.contains(&d.name));
     }
     /// Whether some plugin says how to recognise this screen.
     fn judged(&self, name: &str) -> bool { self.screens.iter().any(|d| d.name == name) }
@@ -767,9 +786,10 @@ impl Hub {
     }
     /// Whether there is a use for a key, a setting or a panel that goes `with` this fact.
     pub fn has(&self, with: &Option<String>) -> bool { with.as_ref().is_none_or(|f| self.facts.contains_key(f)) }
-    /// What the player presses for which key of which plugin, of those that are awake: the others leave it to the game.
+    /// What the player presses for which key of which plugin, of those that are awake: the others leave it to the game. Ours first.
     pub fn keys(&self) -> Vec<(keys::Press, String, String)> {
-        self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
+        let (ours, others): (Vec<&Slot>, Vec<&Slot>) = self.slots.values().filter(|s| s.awake).partition(|s| self.options.ours(&s.me.id));
+        ours.into_iter().chain(others).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
     }
     /// The same for the keys of the host itself, by id.
     pub fn host_keys(&self) -> Vec<(keys::Press, String)> { OWN.iter().filter(|k| k.0 != "note" || self.logs()).filter_map(|k| Some((keys::read(self.press("", k.0)?).ok()?, k.0.to_string()))).collect() }

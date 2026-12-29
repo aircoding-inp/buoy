@@ -70,6 +70,8 @@ fn seen() -> Vec<HWND> {
     all
 }
 fn names(h: HWND) -> (String, String) { (text(h, |h, b| unsafe { GetClassNameW(h, b) }), text(h, |h, b| unsafe { GetWindowTextW(h, b) })) }
+/// The windows with this title, for an author who does not know their class yet.
+pub fn titled(title: &str) -> Vec<Window> { seen().into_iter().map(names).filter(|n| plain(&n.1) == plain(title)).map(|(class, title)| Window { class, title: vec![title], apps: vec![] }).collect() }
 /// Which of these games have a window now.
 pub fn there(games: &[&Window]) -> Vec<bool> {
     let all: Vec<_> = seen().into_iter().map(names).collect();

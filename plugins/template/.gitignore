@@ -1,0 +1,6 @@
+/target/
+/plugin.wasm
+/buoy-plugin.zip
+/buoy-dev.exe
+# 录像、截图和回放时存下的东西：是游戏的画面，也可能有你的账号
+/dev/

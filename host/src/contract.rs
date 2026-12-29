@@ -27,6 +27,8 @@ pub fn version() -> Version {
     parts(v).expect("overlay.wit begins with its package and version")
 }
 
+pub fn version_text() -> String { let v = version(); format!("{}.{}.{}", v.0, v.1, v.2) }
+
 type Version = (u32, u32, u32);
 
 /// Every function of the interface, such as "capture.frame.read", and the version it came with, as `@since` says; without that 0.0.0.

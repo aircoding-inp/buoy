@@ -1,0 +1,36 @@
+# 每次推送都编译、检查一遍；推送 v 开头的标签时，把包放进 Release。
+name: 编译和发布
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: bash
+jobs:
+  plugin:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 准备 Rust 和 buoy-dev
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+          curl -sSfL --retry 3 -o buoy-dev.exe https://github.com/aircoding-inp/buoy/releases/download/vVERSION/buoy-dev.exe
+      - name: 编译、检查、打包
+        run: ./buoy-dev.exe zip . ${TAG:+--tag "$TAG"}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: buoy-plugin
+          path: buoy-plugin.zip
+          if-no-files-found: error
+      - name: 发布
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" buoy-plugin.zip --title "$TAG" --generate-notes --verify-tag

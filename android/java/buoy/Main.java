@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -76,6 +77,8 @@ public final class Main extends Activity {
                 return new WebResourceResponse(kind[0], kind.length > 1 ? kind[1] : null, 200, "OK", Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff", "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"), new ByteArrayInputStream(all, n + 1, all.length - n - 1));
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !r.getUrl().toString().startsWith(ORIGIN); }
+            // Android may end what draws the page when a game needs the memory. Unanswered, that would end the guide too.
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { if (front) recreate(); else finish(); return true; }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> to, FileChooserParams p) {
@@ -131,9 +134,10 @@ public final class Main extends Activity {
     /** It guides without notifications too. */
     @Override public void onRequestPermissionsResult(int what, String[] of, int[] answers) { if (what == RECORD && asked != null) record(); }
     private void record() {
-        // The whole screen: of one app alone the overlay's places could not be told.
+        // Android offers one app alone, if it can, or the whole screen; `Guide` finds out which it became. Only of the game alone can
+        // something be drawn on its maps, for in a picture of the whole screen that would lie over what is read there.
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
-        startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()) : m.createScreenCaptureIntent(), RECORD);
+        startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice()) : m.createScreenCaptureIntent(), RECORD);
     }
     static void say(Exception e) { try { heard(new JSONObject().put("do", "say").put("text", String.valueOf(e.getMessage())).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); } }
 

@@ -1,7 +1,11 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3.8"
+interface = "0.3.9"
+author = "buoy"
+home = "https://example.org"
+about = "全部用一遍"
+tags = ["tool"]
 
 needs = ["position@1"]
 gives = ["items@1"]

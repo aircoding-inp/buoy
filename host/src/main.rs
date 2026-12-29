@@ -19,5 +19,5 @@ fn run() -> Result<(), String> {
     if after { window::wait_for_the_old(&home); }
     // What cargo has built is not the program that players have.
     let program = (!cfg!(debug_assertions)).then_some(own);
-    window::start(home, program, || Ok(Box::new(Https::new()?)), |w, sight| Box::new(screen::Screen::new(vec![w.clone()], sight)), screen::there, true)
+    window::start(home, program, buoy::community::ours(), || Ok(Box::new(Https::new()?)), |w, sight| Box::new(screen::Screen::new(vec![w.clone()], sight)), screen::there, true)
 }

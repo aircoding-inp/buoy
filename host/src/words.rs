@@ -9,6 +9,10 @@ pub const ARROWS: &[&str] = &["arrow"];
 pub const OUTLINES: &[&str] = &["pick", "drop"];
 pub const MARKS: &[&str] = &["stop", "next", "way"];
 pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "items@1", "map@1", "walking@1", "photos@1"];
+/// Those that names.md leaves to the game's plugin.
+pub const OF_THE_GAME: &[&str] = &["position@1", "places@1", "taken@1", "map@1", "walking@1", "photos@1"];
+/// What a plugin is for: the player chooses by these in the plaza, where app.js has their Chinese names.
+pub const TAGS: &[&str] = &["collect", "fight", "puzzle", "build", "timer", "count", "tool"];
 pub const FORMS: &[&str] = &["choice@1", "home@1", "said@1"];
 
 /// Who the host is for. A plugin's author wants to be stopped at a mistake, a player does not.
@@ -26,6 +30,14 @@ pub fn look(who: For, word: &str, known: &'static [&'static str]) -> Result<&'st
 
 pub fn unknown(what: &str, word: &str, known: &[&str]) -> String {
     format!("unknown {what} \"{word}\". {}", if known.is_empty() { "There is none".into() } else { format!("Known: {}", known.join(", ")) })
+}
+
+/// Whose a fact of a plugin's own is, such as "weather" of `weather.sky@1`; those of names.md are nobody's.
+pub fn owner(fact: &str) -> Option<&str> {
+    let (id, rest) = fact.split_once('.')?;
+    let (name, number) = rest.split_once('@')?;
+    let good = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (good(name) && number.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == number)).then_some(id)
 }
 
 /// Checks a fact's payload. Facts that are not known pass.
@@ -97,6 +109,7 @@ mod tests {
         let text = include_str!("../../interface/names.md");
         for w in [TEXTS, BOXES, IMAGES, ARROWS, OUTLINES, MARKS].concat() { assert!(text.contains(&format!("`{w}`")), "{w}"); }
         for w in [FACTS, FORMS].concat() { assert!(text.contains(&format!("\n`{w}`")), "{w}"); }
+        for w in FACTS { assert_eq!(text.contains(&format!("\n`{w}`, by the game's plugin")), OF_THE_GAME.contains(w), "{w}"); }
         // and its examples pass the checks made here
         let example = |name: &str| {
             let t = &text[text.find(&format!("\n`{name}`")).unwrap()..];
@@ -108,6 +121,12 @@ mod tests {
         page("choice@1", choice).unwrap();
         page("home@1", r#"{"number":1037,"note":"未收集"}"#).unwrap();
         page("said@1", &example("said@1")).unwrap();
+    }
+
+    #[test]
+    fn whose_a_fact_is() {
+        assert_eq!((owner("weather.sky@1"), owner("my_tool.a-b@12")), (Some("weather"), Some("my_tool")));
+        for n in ["position@1", "a.b", "a.@1", "a.b@0", "a.b@01", "a.B@1", "a.b.c@1"] { assert_eq!(owner(n), None, "{n}"); }
     }
 
     #[test]

@@ -14,10 +14,16 @@ const GROUP = '1134761752';
 const SHOW = ':show';
 
 /** What the host knows, and what only the window does. */
-let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null } };
+let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null }, notes: { all: [], quiet: true }, guests: { all: [], now: null } };
 const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, out: new Set(), where: '', last: '', back: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false,
   /** What the player writes to us: whether he does now, his words, and the run whose log he looks at. */
-  fb: false, words: '', contact: '', log: null, text: '' };
+  fb: false, words: '', contact: '', log: null, text: '',
+  /** A plugin by somebody else is to come in, and the address that the player writes for it. */
+  add: false, repo: '',
+  /** Of what is in the plaza, only what is for this game and for this. */
+  ofgame: '', oftag: '',
+  /** What is new, seen when the program opens and from the settings. */
+  notes: false };
 
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
@@ -97,8 +103,16 @@ function settings() {
   const how = p.done !== null && p.done !== undefined ? progress(p.done) : p.new ? `<button class="btn main" data-renew="program" title="${esc(p.why || mb(p.size))}">${p.why ? '更新失败，重试' : `更新到 ${esc(p.new)}`}</button>`
     : s.looks ? '<span class="dim">正在检查</span>' : `<button class="btn" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
   return `<div class="sheet look" role="dialog" aria-modal="true" aria-label="设置" style="${look(S.view === 'game' ? game() : null)}"><header><h2>设置</h2><button class="icon" data-settings aria-label="关闭">${CROSS}</button></header><div class="scroll fill own" data-of="own">
-   <h3>更新</h3>${row(`浮标 ${p.version}`, how)}${row('自动检查', lever('data-quiet', '自动检查更新', !s.quiet))}
+   <h3>更新</h3>${row(`浮标 ${p.version}`, how)}${row('自动检查', lever('data-quiet', '自动检查更新', !s.quiet))}${M.notes.all.length ? row('更新与公告', '<button class="btn" data-notes>查看</button>') : ''}
    <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}</div>${noted()}</div>`;
+}
+
+/** What is new, and what we have to say to all. */
+function notes() {
+  const n = M.notes;
+  return `<div class="dlg box2 look" role="dialog" aria-modal="true" aria-label="更新与公告" style="${look(S.view === 'game' ? game() : null)}"><header><h2>更新与公告</h2><button class="icon" data-notes aria-label="关闭">${CROSS}</button></header>
+   <div class="fill scroll news" data-of="notes">${n.all.map(a => `<h3>${esc(a.title)}<span class="dim num">${esc(a.date.replaceAll('-', '.'))}</span></h3><ul>${a.text.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</div>
+   <footer><button class="tick ${n.quiet ? 'on' : ''}" data-read role="checkbox" aria-checked="${n.quiet}"><span class="box">${TICK}</span>下次更新前不再显示</button><button class="btn main big" data-notes>确定</button></footer></div>`;
 }
 
 /* ---- what the player tells us ---- */
@@ -126,11 +140,12 @@ const shownRun = () => M.feedback.runs.find(r => r.id === S.log) || M.feedback.r
 const began_at = id => { const n = id.match(/\d\d/g).map(Number); return new Date(n[0] * 100 + n[1], n[2] - 1, n[3], n[4], n[5], n[6]).getTime(); };
 function fill() {
   const w = $('#words'), t = $('#text'), r = S.log !== null && shownRun();
+  if ($('#repo')) $('#repo').value = S.repo;
   if (w) { w.value = S.words; $('#contact').value = S.contact; }
   sendable();
   if (t && r) { if (fill.of === r.id) t.textContent = S.text; else if (fill.asks !== r.id) { fill.asks = r.id; Promise.all(r.texts.map(u => fetch('shelf/' + u).then(a => a.text()))).then(all => { fill.asks = ''; S.text = all.join('\n'); fill.of = r.id; const t = $('#text'); if (t) t.textContent = S.text; }, () => { fill.asks = ''; }); } }
 }
-const sendable = () => { const b = $('#post'); if (b) b.disabled = !S.words.trim(); };
+const sendable = () => { const b = $('#post'), f = $('#fetch'); if (b) b.disabled = !S.words.trim(); if (f) f.disabled = !S.repo.trim(); };
 /** Kept by the host, so that nothing is lost; not at every letter. */
 function keep(now) {
   clearTimeout(keep.timer); keep.timer = 0;
@@ -246,6 +261,53 @@ function show() {
 }
 
 /* ---- the plaza: what there is for which game ---- */
+const guest = id => M.guests.all.find(q => q.id === id);
+/** What a plugin is for, see TAGS in words.rs. One that is not known here is passed over. */
+const TAGS = { collect: '收集', fight: '战斗', puzzle: '解谜', build: '养成', timer: '计时', count: '统计', tool: '工具' };
+/** What a game is called, also one that only somebody else's plugin brings. */
+const called = g => (M.games.find(m => m.id === g) || M.shop.games.find(m => m.id === g) || M.guests.all.find(q => q.brings && q.games.includes(g)))?.name || g;
+/** Every plugin looks the same: its picture, below it its name and the one thing to do with it. The rest is behind it. */
+const cover = (g, word, file, name, small, does, { tags = [], info = '', title = '', off = false } = {}) => `<div class="cv ${off ? 'off' : ''}" title="${esc(title)}">${pic(g, word, file)}${tags.length ? `<div class="tags">${tags.map(t => `<i>${t}</i>`).join('')}</div>` : ''}${info ? `<button class="all" data-info="${esc(info)}" aria-label="${esc(name)}"></button>` : ''}
+    <div class="ft"><div><h3>${esc(name)}</h3><p>${small}</p></div>${does}</div></div>`;
+/** One that somebody else has made. */
+function theirs(q) {
+  // Among those of one game it stands with that one's picture.
+  const [g, ...more] = q.games.toSorted((a, b) => (b === S.ofgame) - (a === S.ofgame)), own = g && (M.games.find(m => m.id === g) || M.shop.games.find(m => m.id === g)) || { id: q.id, name: q.name };
+  const does = !q.there ? `<button class="btn main" data-add="${esc(q.id)}" data-how="community" title="${mb(q.size)}">下载</button>` : q.new ? `<button class="btn main" data-add="${esc(q.id)}" data-how="id" title="${esc(q.new)}">更新</button>`
+    : q.brings ? `<button class="btn" data-enter="${esc(g)}">进入</button>` : g ? lever(`data-use="${esc(q.id)}"`, q.name, q.on.length) : '';
+  const small = [q.author, S.ofgame ? '' : !g ? '没有适用的游戏' : more.length ? `${called(g)}等 ${q.games.length} 个游戏` : called(g)].filter(Boolean).map(esc).join(' · ');
+  return cover(own, [...q.name][0], q.cover || own.picture || M.shop.games.find(m => m.id === g)?.picture, q.name, small, does, { tags: [q.community ? '社区' : '导入', ...q.tags.map(t => TAGS[t]).filter(Boolean)], info: q.id, off: q.there && !q.brings && !q.on.length });
+}
+/** A dialog about one plugin. */
+const about = (head, body, foot) => `<div class="dlg guest box2 look" role="dialog" aria-modal="true" aria-label="${esc(head)}" style="${look(null)}"><header><h2>${esc(head)}</h2><button class="icon" data-shut aria-label="关闭">${CROSS}</button></header><div class="fb">${body}</div><footer>${foot}</footer></div>`;
+/** What it does, as the program has read it in the package. `more`: only what is new. */
+function facts(q, d, games, more = '') {
+  const line = (name, all) => all?.length ? `<div class="row"><span class="dim">${name}</span><span>${all.join('')}</span></div>` : '', words = l => l.map(t => `<b>${esc(t)}</b>`);
+  return `<p class="dim">${[q.author, q.old && q.old !== q.version ? `${q.old} → ${q.version}` : q.version].filter(Boolean).map(esc).join(' · ')}</p>${q.about ? `<p>${esc(q.about)}</p>` : ''}
+    <div class="facts">${line('用于', d.window ? words(d.window) : games.length ? words(games) : ['没有适用的游戏'])}${line(`${more}按键`, d.keys.map(([name, key]) => `<b>${esc(name)} <kbd>${esc(key)}</kbd></b>`))}${line(`${more}下载来源`, words(d.from))}${line('仓库', q.repo ? words([q.repo]) : [])}</div>`;
+}
+function info(q) {
+  return about(q.name, facts(q, q.does, q.games.map(called)), q.there ? `<button class="btn big" data-delete="${esc(q.id)}">删除</button>` : `<button class="btn main big" data-add="${esc(q.id)}" data-how="community">下载</button>`);
+}
+function adding() {
+  const n = M.guests.now, c = n?.card;
+  if (c) {
+    const d = c.new && (c.new.keys.length || c.new.from.length || c.new.window) ? c.new : c.does;
+    return about(c.name, facts(c, d, c.games, d === c.new ? '新增' : ''), `${c.community ? '' : '<span class="bad">未经审核，只安装你信任的</span>'}<button class="btn big" data-shut>取消</button><button class="btn main big" data-accept>${c.old ? '更新' : '安装'}</button>`);
+  }
+  if (n && !n.fault) return about(n.what, `<div class="wait">${n.done === null ? '<p class="dim">正在下载</p>' : progress(n.done)}</div>`, '<button class="btn big" data-shut>取消</button>');
+  return about('导入插件', `<input id="repo" aria-label="GitHub 仓库地址" placeholder="GitHub 仓库地址" maxlength="200" spellcheck="false">${n ? `<p class="bad" role="alert" title="${esc(n.fault.why)}">${esc(n.fault.say)}${n.fault.far ? '，可以选择已经下载好的插件包' : ''}</p>` : ''}`,
+    '<button class="btn big" data-add="" data-how="file">选择文件</button><button class="btn main big" data-add="" data-how="repo" id="fetch">下载</button>');
+}
+/** All there is, ours first, and by which game and which tag the player finds it. */
+function stock(act) {
+  const s = M.shop, word = g => [...g.name.split(/[：:]/).pop()][0], small = l => l.filter(Boolean).map(esc).join(' · ');
+  const ours = s.games.flatMap(g => { const own = M.games.find(m => m.id === g.id) || g; return g.plugins.map(q => ({ games: [g.id], tags: q.tags, card: () => cover(own, word(g), g.picture || own.picture, S.ofgame ? q.name : g.name, small([S.ofgame ? '官方' : q.name, q.trial && '测试版']) + (q.why ? ' · <span class="bad">下载失败</span>' : ''), `<div class="do">${act(g, q)}</div>`, { title: q.versions }) })); });
+  const others = M.guests.all.toSorted((a, b) => b.there - a.there).map(q => ({ games: q.games, tags: q.tags, card: () => theirs(q) }));
+  // What cannot be used has no game and no tag.
+  const bad = known => s.bad.filter(b => !!b.known === known).map(b => ({ games: [], tags: [], card: () => cover({ id: b.id }, known ? [...b.name][0] : '?', '', b.name, `<span class="bad">${known ? esc(b.why) : '读不出来'}</span>`, known ? `<button class="btn" data-delete="${esc(b.id)}">删除</button>` : '', { title: b.why }) }));
+  return [[...ours, ...bad(false)], [...others, ...bad(true)]];
+}
 function plaza() {
   const s = M.shop, busy = s.games.some(g => g.plugins.some(q => q.done !== null));
   const act = (g, q) => {
@@ -254,14 +316,14 @@ function plaza() {
     const get = q.there && !q.new ? '' : q.early ? '<span class="dim">先更新浮标</span>' : `<button class="btn main" data-get ${at} title="${esc(q.why || mb(q.size))}">${q.why ? '重试' : q.there ? '更新' : '下载'}</button>`;
     return (get || `<button class="btn" data-enter="${esc(g.id)}">进入</button>`) + more;
   };
-  const says = q => [q.name, q.trial && '测试版'].filter(Boolean).map(esc).join(' · ') + (q.why ? ' · <span class="bad">下载失败</span>' : ''), word = g => [...g.name.split(/[：:]/).pop()][0];
-  const cards = s.games.map(g => {
-    const own = M.games.find(m => m.id === g.id) || g, one = g.plugins.length === 1 && g.plugins[0];
-    return `<div class="pl">${pic(own, word(g), g.picture || own.picture)}${one ? `<div class="plug"><div title="${esc(one.versions)}"><h2>${esc(g.name)}</h2><p>${says(one)}</p></div><div class="do">${act(g, one)}</div></div>`
-      : `<div><h2>${esc(g.name)}</h2>${g.plugins.map(q => `<div class="plug"><p title="${esc(q.versions)}">${says(q)}</p><div class="do">${act(g, q)}</div></div>`).join('')}</div>`}</div>`;
-  }).join('') + s.bad.map(b => `<div class="pl">${pic({ id: b.name }, '?')}<div title="${esc(b.why)}"><h2>${esc(b.name)}</h2><p class="bad">读不出来</p></div></div>`).join('');
+  const [ours, others] = stock(act), all = [...ours, ...others], games = [...new Set(all.flatMap(x => x.games))];
+  if (!games.includes(S.ofgame)) S.ofgame = '';
+  const of = l => l.filter(x => !S.ofgame || x.games.includes(S.ofgame)), tags = Object.keys(TAGS).filter(t => of(all).some(x => x.tags.includes(t)));
+  if (!tags.includes(S.oftag)) S.oftag = '';
+  const draw = l => of(l).filter(x => !S.oftag || x.tags.includes(S.oftag)).map(x => x.card()).join(''), pick = (what, l) => l.map(([v, name]) => `<button data-${what}="${esc(v)}" class="${S[what] === v ? 'on' : ''}" aria-pressed="${S[what] === v}">${esc(name)}</button>`).join('');
+  const first = draw(ours), theirs = draw(others), cards = all.length && (tags.length > 1 ? `<div class="chips">${pick('oftag', [['', '全部'], ...tags.map(t => [t, TAGS[t]])])}</div>` : '') + first + (first && theirs && !S.ofgame ? '<h2>大家写的插件</h2>' : '') + theirs;
   const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2 title="${esc(s.why)}">连不上插件广场</h2><button class="btn" data-do="look">重试</button>` : `<p class="dim">${s.looks || !s.known ? '正在加载' : '暂时没有能用的游戏'}</p>`}</div>`;
-  return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${M.games.length ? '' : `<span class="dim">免费使用 · QQ 群 ${GROUP}</span>`}${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${list}</div>`;
+  return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${M.games.length ? '' : `<span class="dim">免费使用 · QQ 群 ${GROUP}</span>`}${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button><button class="btn" data-adds>导入插件</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${games.length > 1 ? `<div class="tabs">${pick('ofgame', [['', '全部'], ...games.map(g => [g, called(g)])])}</div>` : ''}${list}</div>`;
 }
 
 /* ---- the frame ---- */
@@ -278,6 +340,9 @@ function above() {
   const box = (inside, role) => `<div class="box2 look" style="${look(S.view === 'game' ? game() : null)}" role="${role}">${inside}</div>`, c = S.view === 'game' && fn()?.choice;
   if (S.sure) return ['ask', box(`<h2>${esc(S.sure.text)}</h2><p>${esc(S.sure.small)}</p><div><button class="btn" data-sure="0">取消</button><button class="btn main" data-sure="1">${esc(S.sure.word)}</button></div>`, 'dialog')];
   if (S.ask) return ['ask', box(`<h2>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</h2><p>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</p><div><button class="btn" data-let="0">不用</button><button class="btn main" data-let="1">下载</button></div>`, 'dialog')];
+  if (S.add || M.guests.now) return ['mid', adding()];
+  if (guest(S.info)) return ['mid', info(guest(S.info))];
+  if (S.notes) return ['mid', notes()];
   if (S.fb) return ['mid', feedback()];
   if (S.set) return ['', settings()];
   if (S.recent && c) return ['', sheet(c)];
@@ -292,7 +357,7 @@ function render(anew) {
   const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
   const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
   if (!anew && all.every((t, i) => t === drawn[i])) return;
-  const on = document.activeElement, caret = on?.id === 'words' || on?.id === 'contact' ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
+  const on = document.activeElement, caret = ['words', 'contact', 'repo'].includes(on?.id) ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
   view.style.cssText = bar.style.cssText = all[3]; view.className = 'look' + (moves ? ' in' : ''); bar.className = 'look';
   if (all[0] !== drawn[0]) view.innerHTML = all[0];
   if (all[1] !== drawn[1]) bar.innerHTML = all[1];
@@ -324,12 +389,15 @@ function take(m) {
   next = null;
   // It has arrived: what comes next is another.
   if (m.feedback.code && !M.feedback.code) S.words = '';
+  if (M.guests.now && !m.guests.now) S.add = false;
   M = m;
   if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, S.back ? 12000 : 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
   if (!began) {
     began = true; S.first = foremost(); S.words = m.feedback.text; S.contact = m.feedback.contact;
     // A game that is open is guided: the window was closed meanwhile.
     if (m.open) Object.assign(S, { view: 'game', game: m.open.game });
+    // Only what is known by now: a list that comes later would step between the player and what he does.
+    S.notes = !running() && !m.notes.quiet;
   }
   if (!M.games.some(g => g.id === S.first)) S.first = foremost();
   if (S.view === 'game' ? !game() : S.view === 'pick' && M.games.length < 2) home(); else render();
@@ -344,6 +412,8 @@ function back() {
 }
 /** Shuts what lies on top, or goes back; false: there is nothing to leave. A phone's button for it asks too. */
 function leave() {
+  if (S.add || M.guests.now || S.info) { DO.shut(); return true; }
+  if (S.notes) { DO.notes(); return true; }
   if (S.fb && !S.ask && !S.sure) { S.log !== null ? DO.logs({ logs: '' }) : DO.feedback(); return true; }
   for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; render(); return true; }
   if (S.recent) { S.out.size ? DO.none() : DO.recent(); return true; }
@@ -387,6 +457,8 @@ const DO = {
     render();
     if (S.fb && !matchMedia('(pointer:coarse)').matches) $('#words')?.focus();
   },
+  notes: () => { S.notes = !S.notes; render(); },
+  read: () => mine(() => { M.notes.quiet = !M.notes.quiet; tell({ do: 'read', on: M.notes.quiet }); }),
   shot: () => file.click(),
   unshot: d => mine(() => { M.feedback.pictures = M.feedback.pictures.filter(p => p.id !== d.unshot); tell({ do: 'unshot', id: d.unshot }); }),
   log: () => mine(() => { M.feedback.log = !M.feedback.log; keep(true); }),
@@ -411,6 +483,17 @@ const DO = {
   ground: d => tell({ do: 'ground', game: S.game, how: d.value }),
   quiet: () => mine(() => { M.shop.quiet = !M.shop.quiet; tell({ do: 'quiet', on: M.shop.quiet }); }),
   renew: d => tell({ do: 'renew', what: d.renew }),
+  adds: () => { S.add = true; S.repo = ''; render(); $('#repo')?.focus(); },
+  /** A file is asked for by the window; until there is one nothing changes. */
+  add: d => { const go = { do: 'add', how: d.how, [d.how]: d.how === 'repo' ? S.repo : d.add }; S.add = true; S.info = ''; d.how === 'file' ? tell({ do: 'add', how: 'file' }) : mine(() => { M.guests.now = { what: d.how === 'repo' ? S.repo.trim() : guest(d.add).name, done: null, fault: null, card: null }; tell(go); }); },
+  shut: () => mine(() => { S.add = false; S.info = ''; if (M.guests.now) { M.guests.now = null; tell({ do: 'refuse' }); } }),
+  accept: () => mine(() => { S.add = false; M.guests.now = null; tell({ do: 'accept' }); }),
+  /** In all the games that it fits. */
+  use: d => mine(() => { const q = guest(d.use), on = !q.on.length; q.on = on ? [...q.games] : []; for (const game of q.games) tell({ do: 'use', game, id: q.id, on }); }),
+  info: d => { S.info = d.info; render(); },
+  ofgame: d => { S.ofgame = d.ofgame; S.oftag = ''; render(); $('.shelf').scrollTop = 0; },
+  oftag: d => { S.oftag = d.oftag; render(); $('.shelf').scrollTop = 0; },
+  delete: d => { S.info = ''; S.sure = { text: `删除「${(guest(d.delete) || M.shop.bad.find(b => b.id === d.delete)).name}」？`, small: '记录会留着，重新安装后还在', word: '删除', tell: { do: 'delete', id: d.delete } }; render(); },
   menu: d => { S.menu = S.menu === d.menu ? '' : d.menu; render(); },
   get: d => tell({ do: 'get', game: d.game, id: d.id }),
   remove: d => { const g = M.shop.games.find(g => g.id === d.game), q = g.plugins.find(q => q.id === d.id); S.menu = ''; S.sure = { text: `删除${g.name}的「${q.name}」插件？`, small: '记录会留着，重新下载后还在', word: '删除', tell: { do: 'remove', game: g.id, id: q.id } }; render(); },
@@ -424,7 +507,7 @@ document.addEventListener('pointerdown', e => { down = e.target; }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
   if (S.menu && !d?.menu && d?.remove === undefined) { S.menu = ''; render(); if (!b) return; }
-  if (!b) { if (S.fb) return e.target === over && down === over && DO.feedback(); if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
+  if (!b) { if (S.add || M.guests.now) return; if (S.info && !S.sure) return e.target === over && down === over && DO.shut(); if (S.notes) return e.target === over && down === over && DO.notes(); if (S.fb) return e.target === over && down === over && DO.feedback(); if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
   if (S.key && !d.key) { S.key = null; if (!Object.keys(d).length) render(); }
   if (b.id === 'x') kept();
   if (b.id === 'x') return tell({ do: 'close' });
@@ -441,6 +524,7 @@ document.addEventListener('change', e => { if (e.target.id === 'run') { S.log = 
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; send.timer ||= setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {
   const i = e.target;
+  if (i.id === 'repo') { S.repo = i.value; return sendable(); }
   if (i.id === 'words' || i.id === 'contact') { S[i.id] = i.value; sendable(); return keep(); }
   if (!i.dataset.slide) return;
   S.drag = true; i.nextElementSibling.textContent = i.value + '%';
@@ -463,6 +547,7 @@ addEventListener('keydown', e => {
     tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return render();
   }
   if (e.key === 'Escape') leave();
+  if (e.key === 'Enter' && e.target.id === 'repo' && !e.isComposing) $('#fetch')?.click();
 });
 // He may have put a plugin into the folder.
 addEventListener('focus', () => { if (S.view !== 'game') tell({ do: 'scan' }); });

@@ -1,7 +1,22 @@
-id = "hello"
-name = "你好"                        # what the player reads. All that can stand here: interface/plugin.toml
-version = "0.1.0"
-interface = "0.3"
+# 主程序在运行插件之前先读这个文件。能写什么，都在 buoy/plugin.toml 里。
+id = "hello"                         # 小写字母、数字、- 和 _；发布以后别再改
+name = "你好"                        # 玩家看到的名字，最多 20 个字
+version = "0.1.0"                    # 发布时的标签要和它一样：v0.1.0
+interface = "0.3.9"
+author = "你的名字"
+home = "https://github.com/你/你的仓库"
+about = "数一数画面中间变了多少次"   # 一句话，最多 60 个字
+tags = ["count"]                     # 一到两个，见教程「标签和封面」
 
 needs = []
 gives = []
+
+[[key]]
+id = "zero"
+name = "从头数"
+default = "Alt+H"
+
+[[setting]]
+id = "size"
+name = "显示画面大小"
+default = true

@@ -677,7 +677,7 @@ fn a_list_that_failed_once() {
     impl Net for Late { fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
     let (state, p, q) = (Folder::new("state-late"), Folder::new("p"), Folder::new("q"));
     let net = Late(Arc::new(Mutex::new((false, 0))));
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), chosen: Default::default(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), ours: None, chosen: Default::default(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", &format!("gives = [\"items@1\"]\n{SOURCE}")), &p.0).unwrap();
     host.puppet(&toml("q", &format!("needs = [\"items@1\"]\n{SOURCE}")), &q.0).unwrap();
@@ -750,7 +750,7 @@ fn a_panel_whose_image_failed_once() {
     let (state, dir) = (Folder::new("state-flaky"), Folder::new("flaky"));
     dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
     let net = Flaky(Arc::new(false.into()), Arc::default());
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), chosen: BTreeMap::new(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), ours: None, chosen: BTreeMap::new(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", SOURCE), &dir.0).unwrap();
     host.step(10);

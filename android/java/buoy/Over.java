@@ -44,6 +44,10 @@ final class Over {
     private final Map<String, Pane> panes = new HashMap<>();
     private final List<View> touch = new ArrayList<>();
     private ImageView button;
+    /** The button as it stands on the screen, for whoever wants to know whether a picture has us in it. */
+    volatile Mark mark;
+    /** Whether a plugin has ever shown anything. */
+    volatile boolean drew;
     private LinearLayout menu;
     private JSONArray keys = new JSONArray();
     private boolean moving, notes;
@@ -52,6 +56,24 @@ final class Over {
     private String spots = "[]";
 
     private static final class Pane { FrameLayout all; ImageView own; List<ImageView> needles = new ArrayList<>(); FrameLayout slides; ImageView rim; }
+
+    /** `look`: how bright each pixel is, row by row; `since`: when it came to this place. */
+    static final class Mark {
+        final int x, y, side; final float[] look; final long since = SystemClock.uptimeMillis();
+        Mark(int x, int y, int side, float[] look) { this.x = x; this.y = y; this.side = side; this.look = look; }
+        /** How much what lies there resembles the button, up to 1. It lets a quarter of the game through, which hardly matters for that. */
+        float in(ByteBuffer b, int row) {
+            double a = 0, c = 0, aa = 0, cc = 0, ac = 0;
+            int n = side * side;
+            for (int i = 0; i < n; i++) {
+                int at = (y + i / side) * row + (x + i % side) * 4;
+                float p = look[i], q = (b.get(at) & 255) + (b.get(at + 1) & 255) + (b.get(at + 2) & 255);
+                a += p; c += q; aa += p * p; cc += q * q; ac += p * q;
+            }
+            double both = (aa - a * a / n) * (cc - c * c / n);
+            return both <= 0 ? 0 : (float) ((ac - a * c / n) / Math.sqrt(both));
+        }
+    }
 
     Over(Context c) {
         this.c = c;
@@ -86,6 +108,8 @@ final class Over {
                 return true;
             });
             wm.addView(over, whole());
+            // Nothing of ours lies over the button: it is touched, and looked for in the picture.
+            if (button != null) { WindowManager.LayoutParams p = (WindowManager.LayoutParams) button.getLayoutParams(); go(wm, button); wm.addView(button, p); }
         }
         return over;
     }
@@ -98,7 +122,8 @@ final class Over {
     // ---- what plugins show
 
     void clear() { go(wm, over); over = null; panes.clear(); spots("[]"); }
-    void end() { clear(); shut(); go(wm, button); button = null; }
+    void end() { clear(); shut(); unbutton(); }
+    private void unbutton() { mark = null; go(wm, button); button = null; }
     void drop(String name) {
         Pane p = panes.remove(name);
         if (p != null && over != null) over.removeView(p.all);
@@ -115,6 +140,7 @@ final class Over {
         Pane p = panes.get(name);
         if (p == null) {
             p = new Pane();
+            drew = true;
             p.all = new FrameLayout(c);
             // Views lie below the panels; what belongs to them says its first letter.
             if (name.startsWith("0")) over().addView(p.all, 0); else over().addView(p.all);
@@ -213,7 +239,7 @@ final class Over {
         } catch (Exception e) { android.util.Log.w("buoy", e); }
         boolean was = menu != null;
         shut();
-        if (!front) { go(wm, button); button = null; return; }
+        if (!front) { unbutton(); return; }
         if (button == null) button();
         if (was || moving) open();
     }
@@ -222,7 +248,10 @@ final class Over {
         int side = px(40);
         button = new ImageView(c);
         Bitmap b = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
-        b.copyPixelsFromBuffer(ByteBuffer.wrap(Side.mark(side)));
+        byte[] px = Side.mark(side);
+        b.copyPixelsFromBuffer(ByteBuffer.wrap(px));
+        float[] look = new float[side * side];
+        for (int i = 0; i < look.length; i++) look[i] = (px[i * 4] & 255) + (px[i * 4 + 1] & 255) + (px[i * 4 + 2] & 255);
         button.setImageBitmap(b);
         WindowManager.LayoutParams p = window(side, side, true);
         int[] s = Guide.size();
@@ -236,7 +265,7 @@ final class Over {
                     case MotionEvent.ACTION_DOWN: fx = e.getRawX(); fy = e.getRawY(); dx = p.x - fx; dy = p.y - fy; moved = false; break;
                     case MotionEvent.ACTION_MOVE:
                         moved |= Math.hypot(e.getRawX() - fx, e.getRawY() - fy) > ViewConfiguration.get(c).getScaledTouchSlop();
-                        if (moved) { int[] s = Guide.size(); shut(); p.x = Math.max(0, Math.min(s[0] - side, Math.round(e.getRawX() + dx))); p.y = Math.max(0, Math.min(s[1] - side, Math.round(e.getRawY() + dy))); wm.updateViewLayout(v, p); }
+                        if (moved) { int[] s = Guide.size(); shut(); p.x = Math.max(0, Math.min(s[0] - side, Math.round(e.getRawX() + dx))); p.y = Math.max(0, Math.min(s[1] - side, Math.round(e.getRawY() + dy))); wm.updateViewLayout(v, p); mark = new Mark(p.x, p.y, side, look); }
                         break;
                     case MotionEvent.ACTION_UP:
                         if (moved) { int[] s = Guide.size(); kept.edit().putFloat("x", (float) p.x / s[0]).putFloat("y", (float) p.y / s[1]).apply(); }
@@ -247,6 +276,7 @@ final class Over {
             }
         });
         wm.addView(button, p);
+        mark = new Mark(p.x, p.y, side, look);
     }
     private void shut() { go(wm, menu); menu = null; }
     /** On the left what plugins offer, on the right what the program does: one column would be too high for a phone on its side. */

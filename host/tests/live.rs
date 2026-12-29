@@ -310,7 +310,7 @@ fn the_whole_program() {
     let Some(on) = on("Buoy stage whole program") else { return };
     let folder = std::env::temp_dir().join(format!("buoy-live-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), chosen: Default::default(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), ours: None, chosen: Default::default(), game: None, phone: false };
     let front = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut host = Host::new(options, Box::new(Switch { screen: on.screen(on.sight.clone()), front: front.clone() }), Box::new(None_), None).unwrap();
     let v = buoy::contract::version();

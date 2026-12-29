@@ -60,7 +60,7 @@ pub unsafe extern "system" fn Java_buoy_Side_begin(e: *mut JNIEnv, _: jclass, ho
     let own = shelf.clone();
     std::thread::Builder::new().name("the program".into()).spawn(move || {
         let world = World {
-            plugins, data, shelf: own, journal, overlay: true, phone: true, again: { let apk = program.join("buoy.apk").to_string_lossy().into_owned(); Box::new(move || side::<()>("install", &[Arg::S(&apk)])) }, program: Some(program), shop: buoy::shop::ours(), guides: Default::default(),
+            plugins, data, shelf: own, journal, overlay: true, phone: true, again: { let apk = program.join("buoy.apk").to_string_lossy().into_owned(); Box::new(move || side::<()>("install", &[Arg::S(&apk)])) }, program: Some(program), shop: buoy::shop::ours(), community: buoy::community::ours(), guides: Default::default(),
             source: Box::new(|w, sight| { let _ = side::<()>("game", &[Arg::Ss(&w.apps)]); Box::new(Screen::new(sight)) }), there: Box::new(live::there), net: Box::new(net),
             out: Box::new(|news| { *NEWS.lock().unwrap_or_else(|e| e.into_inner()) = news.clone(); let _ = side::<()>("news", &[Arg::S(&news)]); }),
             reveal: Box::new(buoy::machine::reveal),

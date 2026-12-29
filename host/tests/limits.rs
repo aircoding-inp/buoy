@@ -134,5 +134,8 @@ fn files_that_come_later() {
     b.host.step(10_000);
     let told = b.told("unruly");
     assert_eq!(told, ["file nowhere.bin failed", "file missing.bin failed", "file photos/001.jpg here"], "in the order it becomes known");
-    assert_eq!(*b.web.0.lock().unwrap(), ["https://example.org/d/files.txt", "https://example.org/d/p/missing.bin", "https://example.org/d/p/1.jpg"]);
+    // Those on the list are asked for at once, so either may be the first.
+    let mut asked = b.web.0.lock().unwrap().clone();
+    asked[1..].sort();
+    assert_eq!(asked, ["https://example.org/d/files.txt", "https://example.org/d/p/1.jpg", "https://example.org/d/p/missing.bin"]);
 }

@@ -4,7 +4,7 @@
 use crate::files;
 use crate::manifest::Manifest;
 use crate::seal;
-use crate::shop::Index;
+use crate::shop::{Index, Note, PC, PHONE};
 use crate::words::For;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -56,7 +56,27 @@ fn place(shop: &Path, id: &str, version: &str, folder: &Path, names: &[String], 
     }).collect()
 }
 
-/// `list`: shop/games.toml; `built`: a folder made with `pack`; `secret`: the file with the key.
+/// What stands in notes.toml. `new`: the kinds of program that this list brings, and for each which versions the last list had not.
+fn notes(text: &str, old: &[Note], version: &str, new: &[(&str, Vec<String>)]) -> Res<Vec<Note>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct All { note: Vec<Note> }
+    let all = toml::from_str::<All>(text).map_err(|e| format!("notes.toml: {e}"))?.note;
+    if let Some(n) = all.iter().find(|n| n.title.is_empty() || n.date.len() != 10 || n.text.is_empty() || n.text.iter().any(String::is_empty)) { return Err(format!("notes.toml: a title, a date such as 2026-12-29 and lines are needed: {n:?}")); }
+    if let Some(n) = all.iter().find(|n| !["", PC, PHONE].contains(&n.on.as_str())) { return Err(format!("notes.toml: on = {:?} is neither {PC:?} nor {PHONE:?}", n.on)); }
+    for kind in [PC, PHONE] {
+        let mut ids = std::collections::BTreeSet::new();
+        if let Some(n) = all.iter().find(|n| n.is_for(kind) && !ids.insert(n.id())) { return Err(format!("notes.toml: on a {kind} two have the same title and date: {}", n.id())); }
+    }
+    for (kind, new) in new {
+        if !all.iter().any(|n| n.is_for(kind) && n.program == version) { return Err(format!("notes.toml says nothing of the program {version} for a {kind}")); }
+        let seen = |n: &Note| old.iter().any(|o| o.is_for(kind) && o.id() == n.id());
+        if !new.is_empty() && all.iter().all(|n| !n.is_for(kind) || seen(n)) { return Err(format!("notes.toml has nothing new for a {kind}, but these are: {}", new.join(", "))); }
+    }
+    Ok(all)
+}
+
+/// `list`: shop/games.toml, with notes.toml beside it; `built`: a folder made with `pack`; `secret`: the file with the key.
 pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
     let games: Value = toml::from_str::<toml::Value>(&text(list)?).map_err(|e| format!("{}: {e}", list.display())).and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))?;
     let secret: seal::Secret = seal::unhex(text(secret)?.trim()).and_then(|k| k.try_into().ok()).ok_or("the secret is 192 hex digits")?;
@@ -79,6 +99,10 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
         for id in g["by"].as_str().into_iter().chain(g["plugins"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str())) {
             if !ids.contains(&id) { return Err(format!("{}: there is no plugin {id}", g["id"])); }
         }
+        for o in g["plugins"].as_array().into_iter().flatten() {
+            let tags = o["tags"].as_array().cloned().unwrap_or_default();
+            if tags.is_empty() || tags.iter().any(|t| t.as_str().is_none_or(|t| !crate::words::TAGS.contains(&t))) { return Err(format!("{}: `tags` of {}, some of {}", g["id"], o["id"], crate::words::TAGS.join(", "))); }
+        }
     }
     let version = env!("CARGO_PKG_VERSION");
     let names: Vec<String> = std::fs::read_dir(built).map_err(|e| e.to_string())?.flatten().filter(|f| f.path().is_file()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
@@ -86,9 +110,54 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
     // Phones have the same version, if the folder brings it for them.
     let apk = built.join("phone");
     let phone = if apk.join("buoy.apk").exists() { json!({ "version": version, "from": from(&PROGRAM), "files": place(shop, "phone", version, &apk, &["buoy.apk".into()], true)? }) } else { json!({}) };
-    let all = json!({ "serial": serial, "program": program, "phone": phone, "plugins": plugins, "games": games, "feedback": feedback });
+    let had = |v: &Value, old: Option<&str>| (v["version"].as_str() != old && !v["version"].is_null()).then(|| format!("{} {}", v["id"].as_str().unwrap_or("the program"), v["version"].as_str().unwrap_or_default()));
+    // Of a plugin only the one that knows its game on phones is known to concern them.
+    let new = |kind: &str, own: &Value, last: &str| plugins.iter().filter(|p| kind == PC || p["phone"] == true).filter_map(|p| had(p, old.plugin(p["id"].as_str()?).map(|o| o.package.version.as_str()))).chain(had(own, Some(last))).collect::<Vec<_>>();
+    let mut kinds = vec![(PC, new(PC, &program, &old.program.version))];
+    if phone["version"].is_string() { kinds.push((PHONE, new(PHONE, &phone, &old.phone.version))); }
+    let notes = notes(&text(&list.with_file_name("notes.toml"))?, &old.notes, version, &kinds)?;
+    let all = json!({ "serial": serial, "program": program, "phone": phone, "plugins": plugins, "games": games, "feedback": feedback, "notes": notes });
     let sealed = Index::sealed(&all, &secret)?;
     Index::read(&sealed, &secret[..64].try_into().map_err(|_| "")?)?;
     files::put(&shop.join("index.json"), &sealed)?;
     Ok(serial)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_new_goes_out_without_a_word() {
+        let note = |program: &str, title: &str| format!("[[note]]\nprogram = \"{program}\"\ntitle = \"{title}\"\ndate = \"2026-12-29\"\ntext = [\"a\"]\n");
+        let (one, two) = (note("1.0", "one"), note("", "two") + &note("1.0", "one"));
+        let (new, none) = ([(PC, vec!["collect 0.2".to_string()])], [(PC, vec![])]);
+        let old = notes(&one, &[], "1.0", &new).unwrap();
+        assert!(notes(&one, &old, "1.0", &none).is_ok(), "the same list again");
+        assert!(notes(&one, &old, "1.0", &new).unwrap_err().contains("collect 0.2"));
+        assert!(notes(&one.replace("\"a\"", "\"mended\""), &old, "1.0", &new).is_err());
+        assert_eq!(notes(&two, &old, "1.0", &new).unwrap().len(), 2);
+        assert!(notes(&two, &old, "1.1", &new).unwrap_err().contains("1.1"));
+        for bad in [one.clone() + &one, one.replace("title", "titel"), one.replace("[\"a\"]", "[]"), one.replace("one", "")] { assert!(notes(&bad, &[], "1.0", &none).is_err(), "{bad}"); }
+        let ours = notes(include_str!("../../shop/notes.toml"), &[], env!("CARGO_PKG_VERSION"), &[(PC, vec![]), (PHONE, vec![])]);
+        assert!(ours.is_ok(), "{ours:?}");
+    }
+
+    #[test]
+    fn each_kind_of_program_has_its_own_words() {
+        let note = |on: &str, title: &str| format!("[[note]]\nprogram = \"1.0\"\non = \"{on}\"\ntitle = \"{title}\"\ndate = \"2026-12-29\"\ntext = [\"a\"]\n");
+        let (pc, phone) = (note(PC, "one"), note(PHONE, "one"));
+        let of = |kind, new: &[&str]| (kind, new.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        let both = pc.clone() + &phone;
+        assert_eq!(notes(&both, &[], "1.0", &[of(PC, &[]), of(PHONE, &[])]).unwrap().len(), 2, "the same title, each on its own");
+        for bad in [both.clone() + &note("", "one"), both.clone() + &phone, note("fridge", "one") + &both] { assert!(notes(&bad, &[], "1.0", &[of(PC, &[])]).is_err(), "{bad}"); }
+        assert!(notes(&pc, &[], "1.0", &[of(PC, &[])]).is_ok(), "a list without the program for phones says nothing of it");
+        assert!(notes(&pc, &[], "1.0", &[of(PC, &[]), of(PHONE, &[])]).unwrap_err().contains("for a phone"));
+        let old = notes(&pc, &[], "1.0", &[of(PC, &[])]).unwrap();
+        assert!(notes(&both, &old, "1.0", &[of(PC, &[]), of(PHONE, &["the program 1.0"])]).is_ok());
+        assert!(notes(&both, &old, "1.0", &[of(PC, &["collect 0.2"]), of(PHONE, &[])]).unwrap_err().contains("collect 0.2"), "what is new on a phone is not seen on a PC");
+        let old = notes(&both, &[], "1.0", &[of(PC, &[])]).unwrap();
+        assert!(notes(&(both.clone() + &note(PC, "two")), &old, "1.0", &[of(PC, &["silver 0.2"]), of(PHONE, &["silver 0.2"])]).unwrap_err().contains("for a phone"));
+        assert!(notes(&(both + &note("", "two")), &old, "1.0", &[of(PC, &["silver 0.2"]), of(PHONE, &["silver 0.2"])]).is_ok());
+    }
 }

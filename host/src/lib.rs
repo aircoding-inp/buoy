@@ -2,6 +2,7 @@
 
 pub mod atlas;
 pub mod bell;
+pub mod community;
 pub mod contract;
 pub mod draw;
 pub mod files;
@@ -24,6 +25,9 @@ pub mod moments;
 mod motion;
 pub mod net;
 pub mod overlay;
+pub mod github;
+pub mod origins;
+pub mod package;
 pub mod page;
 pub mod picture;
 pub mod plugin;

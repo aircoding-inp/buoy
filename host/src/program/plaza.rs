@@ -85,7 +85,9 @@ impl Program {
 
     // ---- the list
 
+    pub(super) fn known(&self) -> &Index { &self.shop.list }
     pub(super) fn look(&mut self) -> Result<(), String> {
+        self.look_guests();
         if self.shop.looks { return Ok(()); }
         self.task(Task::Look)?;
         (self.shop.looks, self.shop.looked) = (true, Some(Instant::now()));
@@ -97,20 +99,39 @@ impl Program {
         let old = self.shop.list.serial == 0 || now_ms().saturating_sub(self.kept.looked) > OLD_MS;
         if self.shop.looked.is_none() && !self.kept.quiet && old && let Err(e) = self.look() { self.shop.why = Some(e); }
     }
+
+    // ---- what is new
+
+    /// What concerns this program.
+    fn own_notes(&self) -> Vec<&shop::Note> {
+        let kind = if self.world.phone { shop::PHONE } else { shop::PC };
+        self.shop.list.notes.iter().filter(|n| n.is_for(kind) && !shop::later(&n.program, version())).collect()
+    }
+    /// `quiet`: the player has seen all of it and does not want to see it again.
+    pub(super) fn notes(&self) -> Value {
+        let all = self.own_notes();
+        json!({ "all": all, "quiet": all.iter().all(|n| self.kept.read.contains(&n.id())) })
+    }
+    pub(super) fn quiet_notes(&mut self, on: bool) {
+        self.kept.read = if on { self.own_notes().iter().map(|n| n.id()).collect() } else { BTreeSet::new() };
+        self.keep();
+    }
     pub(super) fn plaza_opened(&mut self) -> Result<(), String> {
         self.fetch_art();
+        self.fetch_covers();
         if self.shop.why.is_none() && self.shop.looked.is_some_and(|l| l.elapsed() < STALE) { Ok(()) } else { self.look() }
     }
 
     // ---- what is there
 
+    fn ours(&self, id: &str) -> bool { self.plugins.get(id).is_some_and(|f| f.origin.from == Via::Ours) }
     fn has(&self, id: &str) -> bool { self.plugins.contains_key(id) }
     /// Whether the list has something later than what is there, or something for what cannot be used.
     fn newer(&self, id: &str) -> bool {
         let Some(p) = self.shop.list.plugin(id) else { return false };
         match self.plugins.get(id).map(|f| &f.is) { None | Some(Err(_)) => true, Some(Ok(m)) => shop::later(&p.package.version, &m.version) }
     }
-    fn is_on(&self, game: &str, id: &str) -> bool { !self.kept.games.get(game).is_some_and(|o| o.off.contains(id)) }
+    pub(super) fn is_on(&self, game: &str, id: &str) -> bool { !self.kept.games.get(game).is_some_and(|o| o.off.contains(id)) }
     /// The plugin that brings the game, there or not.
     fn by(&self, game: &str) -> Option<String> { self.bringer(game).map(|m| m.id.clone()).or_else(|| self.shop.list.game(game)?.by.clone()) }
     /// All games, first those that are there, then as the list has them.
@@ -130,7 +151,7 @@ impl Program {
     /// The functions for a game: the id, whether it is new to the game itself. Those on the list, and what the player has put there himself.
     fn offers(&self, game: &str) -> Vec<(String, bool)> {
         let mut all: Vec<(String, bool)> = self.shop.list.game(game).map(|g| g.plugins.iter().map(|o| (o.id.clone(), o.trial)).collect()).unwrap_or_default();
-        for f in self.functions(game) { if !all.iter().any(|a| a.0 == f) { all.push((f, false)); } }
+        for f in self.functions(game).into_iter().filter(|f| self.ours(f)) { if !all.iter().any(|a| a.0 == f) { all.push((f, false)); } }
         all
     }
     /// Which plugins have to be fetched for this function to be there as the list has it.
@@ -214,7 +235,7 @@ impl Program {
         done
     }
     /// What can be fetched or made again.
-    fn lighten(&self, game: &str, id: &str) {
+    pub(super) fn lighten(&self, game: &str, id: &str) {
         let at = self.state(game).join(id);
         let _ = std::fs::remove_dir_all(at.join("data"));
         let _ = std::fs::remove_file(at.join("compiled.bin"));
@@ -334,7 +355,10 @@ impl Program {
         // A game that is open begins anew with its plugin.
         let game = open.as_ref().map(|o| o.1.game.clone()).filter(|g| self.bringer(g).is_some_and(|b| b.id == id));
         let own = game.and_then(|g| self.pause(open, &g, true));
-        let r = shop::put_folder(new, &to);
+        let print = self.origins.print(new)?;
+        let origin = Origin { from: Via::Ours, print, since: self.origins.get(id).filter(|o| o.from == Via::Ours).map_or_else(now_ms, |o| o.since), deeds: Deeds::of(&m), ..Origin::default() };
+        // Without it the next look would take it for something that somebody has put there.
+        let r = shop::put_folder(new, &to).and_then(|()| self.settled(id, &origin));
         self.scan();
         if own.is_some() { self.go_on(open, own)?; } else if let Some((h, o)) = open && r.is_ok() && self.functions(&o.game).iter().any(|f| f == id) && self.is_on(&o.game, id) {
             self.add(h, o, id);
@@ -365,13 +389,14 @@ impl Program {
                 let name = match is { Some(Ok(m)) => m.name.clone(), _ => s.list.plugin(&id).map_or(id.clone(), |p| p.name.clone()) };
                 let there = self.stands(&game, &id);
                 let versions: Vec<String> = by.iter().chain([&id]).filter_map(|p| Some(format!("{p} {}", self.plugins.get(p)?.is.as_ref().ok()?.version))).collect();
-                json!({ "id": id, "name": name, "trial": trial, "there": there, "new": there && !parts.is_empty(), "size": size, "done": done, "why": why, "early": parts.iter().any(|p| !self.fits(p)),
+                let tags = s.list.game(&game).and_then(|g| g.plugins.iter().find(|o| o.id == id)).map(|o| o.tags.clone()).unwrap_or_default();
+                json!({ "id": id, "name": name, "trial": trial, "tags": tags, "there": there, "new": there && !parts.is_empty(), "size": size, "done": done, "why": why, "early": parts.iter().any(|p| !self.fits(p)),
                     "listed": s.list.plugin(&id).is_some(), "versions": versions.join(" · ") })
             }).collect();
             let (picture, eye) = self.art(&game).unzip();
             (!plugins.is_empty()).then(|| json!({ "id": game, "name": name, "picture": picture, "eye": eye, "color": self.shop.list.game(&game).and_then(|g| g.color.clone()), "there": self.bringer(&game).is_some(), "plugins": plugins }))
         }).collect();
-        let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
+        let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "id": n, "name": if f.name.is_empty() { n } else { &f.name }, "why": f.is.as_ref().err()?, "known": !f.name.is_empty() }))).collect();
         let (size, done, why) = how("", "", &[SELF.to_string()]);
         let new = self.program_newer();
         json!({ "looks": s.looks, "known": s.list.serial > 0, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len(),

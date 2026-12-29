@@ -1,4 +1,4 @@
-# The games in the plaza. `by`: the plugin that brings the game; `plugins`: what can be had in it, `trial` if it has not been tried
+# The games in the plaza. `by`: the plugin that brings the game; `plugins`: what can be had in it, `tags` what for (see words.rs), `trial` if it has not been tried
 # in the real game yet; `color`: stands for it until there is a picture. `art`: pictures by its makers, the first that can be had; each player's PC fetches it
 # from there, only the address is ours. Without text and logo, wide enough for a band of 1180 pixels; `eye`: what stays in sight. A game is added with its first plugin: what cannot be had is not shown.
 # `feedback = "https://…"` before the first game: where reports go from now on, instead of the address built into the program.
@@ -12,7 +12,7 @@ art = [
     { url = "https://silverpalace.elementagames.com/_nuxt/home_bg3.wAGjrSHo.jpg", eye = "50% 29%" },
     { url = "https://silverpalace.elementagames.com/_nuxt/home_bg.nynm9_TJ.jpg", eye = "50% 29%" },
 ]
-plugins = [{ id = "collect" }]
+plugins = [{ id = "collect", tags = ["collect"] }]
 
 [[game]]
 id = "genshin"
@@ -23,7 +23,7 @@ art = [
     { url = "https://ys.mihoyo.com/main/_nuxt/img/poster.47f71d4.jpg", eye = "30% 46%" },
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/genshin-impact-screen-01-ps4-en-02sep19?wid=1920", eye = "50% 45%" },
 ]
-plugins = [{ id = "collect", trial = true }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
 
 [[game]]
 id = "starrail"
@@ -34,7 +34,7 @@ art = [
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/honkai-star-rail-4.2-keyart-01-en-15apr26?wid=1920", eye = "54% 24%" },
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/HonkaiStarRail-4-2-hero-desktop-01-en-14apr26?wid=1920", eye = "60% 24%" },
 ]
-plugins = [{ id = "collect", trial = true }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
 
 [[game]]
 id = "wuwa"
@@ -42,7 +42,7 @@ name = "鸣潮"
 color = "#2b9bb0"
 by = "wuwa"
 art = [{ url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3513350/library_hero.jpg", eye = "50% 45%" }]
-plugins = [{ id = "collect", trial = true }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
 
 [[game]]
 id = "endfield"
@@ -53,7 +53,7 @@ art = [
     { url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/4732690/dcaf76f70d9ea3e3b6725807fb92ec876e4e296f/ss_dcaf76f70d9ea3e3b6725807fb92ec876e4e296f.1920x1080.jpg", eye = "50% 52%" },
     { url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/4732690/e6fd3ed94afdcad339b14af8cbcc4a6e8c9c4bad/ss_e6fd3ed94afdcad339b14af8cbcc4a6e8c9c4bad.1920x1080.jpg", eye = "50% 50%" },
 ]
-plugins = [{ id = "collect", trial = true }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
 
 [[game]]
 id = "nikki"
@@ -61,4 +61,4 @@ name = "无限暖暖"
 color = "#c9749c"
 by = "nikki"
 art = [{ url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3164330/library_hero.jpg", eye = "36% 30%" }]
-plugins = [{ id = "collect", trial = true }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]

@@ -11,7 +11,7 @@ use crate::files::{self, Far, Net};
 use crate::manifest;
 use crate::picture::Image;
 use crate::seal::{self, Public};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -43,6 +43,22 @@ pub struct Index {
     pub games: Vec<Game>,
     /// Where what players send goes, if not to where this program would send it.
     pub feedback: String,
+    /// What is new and what we have to say to all, the newest first.
+    pub notes: Vec<Note>,
+    /// Plugins by others that are to stop, wherever they came from.
+    pub stopped: Vec<crate::community::Stop>,
+}
+/// `program`: the version of the program that brought this. One that is older has nothing of it yet. `on`: the one kind of program it is
+/// for, `PC` or `PHONE`; nothing: both.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Note { pub program: String, #[serde(skip_serializing_if = "String::is_empty")] pub on: String, pub title: String, pub date: String, pub text: Vec<String> }
+pub const PC: &str = "pc";
+pub const PHONE: &str = "phone";
+impl Note {
+    pub fn is_for(&self, kind: &str) -> bool { self.on.is_empty() || self.on == kind }
+    /// The same for as long as only its lines are mended.
+    pub fn id(&self) -> String { format!("{} {}", self.date, self.title) }
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -71,18 +87,15 @@ impl Art {
     /// What its file is called, after the game's id and a dash: another address is another picture.
     pub fn name(&self) -> String { seal::hex(&Sha256::digest(&self.url)[..4]) }
 }
-/// `trial`: not yet tried in the real game.
+/// `trial`: not yet tried in the real game. `tags`: what it is for, of `words::TAGS`; here and not in its plugin.toml, which older programs read too.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Offer { pub id: String, pub trial: bool }
+pub struct Offer { pub id: String, pub trial: bool, pub tags: Vec<String> }
 
 impl Index {
     /// The seal in hex, a line break, the list.
     pub fn read(text: &[u8], key: &Public) -> Result<Index, String> {
-        let at = text.iter().position(|b| *b == b'\n').ok_or("not a list")?;
-        let sealed = std::str::from_utf8(&text[..at]).ok().and_then(|t| seal::unhex(t.trim())).ok_or("not a list")?;
-        if !seal::holds(key, &text[at + 1..], &sealed) { return Err("the seal is not the maker's".into()); }
-        let i: Index = serde_json::from_slice(&text[at + 1..]).map_err(|e| e.to_string())?;
+        let i: Index = serde_json::from_slice(seal::opened(text, key)?).map_err(|e| e.to_string())?;
         // It is ours; still nothing in it may lead out of the folders it is for.
         for p in [&i.program, &i.phone].into_iter().chain(i.plugins.iter().map(|p| &p.package)) {
             if let Some(f) = p.files.iter().find(|f| !files::plain(&f.name) || !files::plain(&f.at)) { return Err(format!("no name for a file: {}", f.name)); }
@@ -98,6 +111,9 @@ impl Index {
     pub fn plugin(&self, id: &str) -> Option<&Plugin> { self.plugins.iter().find(|p| p.id == id) }
     pub fn game(&self, id: &str) -> Option<&Game> { self.games.iter().find(|g| g.id == id) }
 }
+/// A sealed list on servers, of which each state has its number.
+pub trait List: Sized { fn read(text: &[u8], key: &Public) -> Result<Self, String>; fn serial(&self) -> u64; }
+impl List for Index { fn read(text: &[u8], key: &Public) -> Result<Index, String> { Index::read(text, key) } fn serial(&self) -> u64 { self.serial } }
 impl Package { pub fn size(&self) -> u64 { self.files.iter().map(|f| f.size).sum() } }
 impl Plugin {
     /// Whether this program can run it.
@@ -177,13 +193,13 @@ fn again(net: &dyn Net, all: &[Far], to: &Path) -> Result<Vec<(PathBuf, PathBuf)
 
 /// Servers keep the newest list they have seen for hours, and each its own. But every list also stands under its number for ever,
 /// and that there is none yet they forget within a minute: so whoever has a list is asked for the next one until there is none.
-fn look(at: &Address, net: &dyn Net) -> Result<(Index, Vec<u8>), String> {
+pub fn look<L: List>(at: &Address, net: &dyn Net) -> Result<(L, Vec<u8>), String> {
     let mut why = String::new();
     for url in &at.urls {
-        let list = |of: &str| net.get(&url.replace("{}", of), &mut |_| ()).and_then(|b| Ok((Index::read(&b, &at.key)?, b)));
+        let list = |of: &str| net.get(&url.replace("{}", of), &mut |_| ()).and_then(|b| Ok((L::read(&b, &at.key)?, b)));
         match list("main") {
             Ok(mut last) => {
-                while let Ok(next) = list(&format!("s{}", last.0.serial + 1)) && next.0.serial > last.0.serial { last = next; }
+                while let Ok(next) = list(&format!("s{}", last.0.serial() + 1)) && next.0.serial() > last.0.serial() { last = next; }
                 return Ok(last);
             }
             Err(e) => why = format!("{url}: {e}"),
@@ -303,8 +319,8 @@ mod tests {
         // Another server is asked, and a wrong list is none.
         let web = Web([("https://a/i".to_string(), b"<html>".to_vec()), ("https://b/i".to_string(), good)].into(), Mutex::default());
         let at = |urls: &[&str]| Address { urls: urls.iter().map(|u| u.to_string()).collect(), key: public };
-        assert_eq!(look(&at(&["https://none/i", "https://a/i", "https://b/i"]), &web).unwrap().0.serial, 3);
-        assert!(look(&at(&["https://a/i"]), &web).is_err());
+        assert_eq!(look::<Index>(&at(&["https://none/i", "https://a/i", "https://b/i"]), &web).unwrap().0.serial, 3);
+        assert!(look::<Index>(&at(&["https://a/i"]), &web).is_err());
         assert!(ours().key != [0; 64], "shop.key is there");
     }
 
@@ -315,7 +331,7 @@ mod tests {
         let at = Address { urls: vec!["https://none/{}/i".into(), "https://a/{}/i".into(), "https://b/{}/i".into()], key: key[..64].try_into().unwrap() };
         let found = |has: &[(&str, Vec<u8>)]| {
             let web = Web(has.iter().map(|(u, b)| (format!("https://a/{u}/i"), b.clone())).collect(), Mutex::default());
-            let serial = look(&at, &web).unwrap().0.serial;
+            let serial = look::<Index>(&at, &web).unwrap().0.serial;
             (serial, web.1.into_inner().unwrap().iter().skip(1).map(|u| u.trim_start_matches("https://").to_string()).collect::<Vec<_>>())
         };
         assert_eq!(found(&[("main", list(2)), ("s2", list(2)), ("s3", list(3)), ("s4", list(4))]), (4, vec!["a/main/i".into(), "a/s3/i".into(), "a/s4/i".into(), "a/s5/i".into()]));

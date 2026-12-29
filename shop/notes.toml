@@ -1,0 +1,132 @@
+# What a player reads under 更新与公告 when he opens the program, the newest first. It travels in the sealed list, so a word to all needs no
+# new program. `program`: what this version of the program brought; an older one does not show it yet. Without it: a word to all, or what is
+# new in plugins. `on`: "pc" or "phone", for what only the one has; without it both show it. The program for phones began with 0.3.1.
+# `title` and `date` together tell one from another: whoever does not want to see them again sees them when there is a new one, so mend a
+# line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
+
+[[note]]
+program = "0.3.1"
+on = "pc"
+title = "浮标 0.3.1"
+date = "2026-12-29"
+text = [
+    "可以装别人写的插件：在插件广场下载，或者用 GitHub 仓库地址导入",
+    "插件广场可以按游戏和标签筛选",
+    "「收集助手」改名为「全收集指引」，记录和设置不变",
+    "打开时显示更新与公告，也可以在设置里查看",
+]
+
+[[note]]
+program = "0.3.1"
+on = "phone"
+title = "浮标 0.3.1"
+date = "2026-12-29"
+text = [
+    "第一个安卓版（测试版）：白银之城的全收集指引",
+    "游戏里显示最近一处的方向和距离，可以看实景照片、标为已收集",
+    "开始时只共享游戏，小地图和大地图上会画出路线（安卓 15 起）",
+]
+
+[[note]]
+on = "pc"
+title = "收集助手 0.2.10"
+date = "2026-12-29"
+text = [
+    "身边有还没拿的、目标又远得多时，先指身边这个；自己按 Alt+T 锁定的不受影响",
+    "鸣潮：和任务有关的地方会提前注明，更多地方有说明",
+    "鸣潮：能认出繁体标题的游戏窗口",
+]
+
+[[note]]
+on = "pc"
+title = "收集助手 0.2.9"
+date = "2026-12-29"
+text = [
+    "目标不再自己换来换去，明显走远了才会换",
+    "新目标自动锁定，可以在「游戏内显示」里关掉",
+]
+
+[[note]]
+program = "0.3.0"
+on = "pc"
+title = "浮标 0.3.0"
+date = "2026-12-29"
+text = [
+    "右上角新增「反馈」：写下问题，可以附截图和运行日志",
+    "按 Alt+T 锁定现在的目标，再按一次解开",
+    "白银之城：换手柄玩时提示不再消失，追失控电胞时不再指回原来的地方",
+    "原神：在城镇和洞穴里，小地图放大以后更容易定位",
+    "鸣潮：大地图缩到最小、打开右侧面板时也显示标记和路线；小地图被盖住或全黑时更不容易丢位置",
+    "测试版的五款游戏：找不到位置时显示「正在定位」，不再整个消失",
+    "游戏启动时换了窗口，也能跟过去",
+]
+
+[[note]]
+program = "0.2.5"
+on = "pc"
+title = "浮标 0.2.5"
+date = "2026-12-29"
+text = [
+    "收集记录可以导出、导入，白银之城的和网页地图 Gucia Library 通用",
+    "收集记录可以多选移除，移除后可以马上恢复",
+    "收集记录可以只看一个区域，最多列出 1000 处",
+]
+
+[[note]]
+program = "0.2.4"
+on = "pc"
+title = "浮标 0.2.4"
+date = "2026-12-28"
+text = [
+    "只有一个游戏时，打开就进入它的页面",
+    "每个游戏都有官方图，可以在「窗口背景」里换掉",
+    "更新和 QQ 群移到右上角的设置里",
+]
+
+[[note]]
+program = "0.2.3"
+on = "pc"
+title = "浮标 0.2.3"
+date = "2026-12-25"
+text = [
+    "白银之城从点「进入」到能选区域，从四五秒缩短到约 0.1 秒",
+    "发布新版后，几分钟内就能在程序里看到",
+]
+
+[[note]]
+program = "0.2.2"
+on = "pc"
+title = "浮标 0.2.2"
+date = "2026-12-25"
+text = [
+    "界面重做：左边选区域，右边选种类，各自还剩多少一眼看到",
+    "信息条和照片按真实位置摆在游戏画面上，点中就能调大小和底色",
+]
+
+[[note]]
+program = "0.2.1"
+on = "pc"
+title = "浮标 0.2.1"
+date = "2026-12-25"
+text = [
+    "位置不对时按 Alt+Shift+J，当时的画面会留在运行日志里",
+    "上次意外退出时，打开会提示",
+]
+
+[[note]]
+program = "0.2.0"
+on = "pc"
+title = "浮标 0.2.0"
+date = "2026-12-25"
+text = [
+    "新增插件广场，在里面选游戏下载、更新、删除",
+    "新增原神、崩坏：星穹铁道、鸣潮、明日方舟：终末地、无限暖暖的收集助手（测试版）",
+    "地图数据在程序里一键下载",
+]
+
+[[note]]
+program = "0.1.0"
+on = "pc"
+title = "浮标 0.1.0"
+date = "2026-12-24"
+text = ["第一个公开版本：白银之城的收集助手"]

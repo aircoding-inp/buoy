@@ -7,11 +7,11 @@
 
 盖在游戏上面的一层指引。只看屏幕、只画自己的窗口；不注入，不读游戏内存，不发按键。功能都是插件，主程序不认识任何游戏。
 
-第一个功能是收集助手：上方显示下一个目标的方向和距离，小地图上画路径，打开的大地图上标出没收集的。收集记录可以存成文件，白银之城的能和网页地图 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 互相导入。
+第一个功能是全收集指引：上方显示下一个目标的方向和距离，小地图上画路径，打开的大地图上标出没收集的。收集记录可以存成文件，白银之城的能和网页地图 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 互相导入。
 
 ## 下载
 
-到[下载页](https://buoy-shop.pages.dev/)下载，也可以从 [GitHub](https://github.com/aircoding-inp/buoy/releases/latest) 下载。解压到一个文件夹，运行 `buoy.exe`，在插件广场里下载要用的游戏。安卓版还在测试，没有发布。
+到[下载页](https://buoy-shop.pages.dev/)下载，也可以从 [GitHub](https://github.com/aircoding-inp/buoy/releases/latest) 下载。Windows 版解压到一个文件夹，运行 `buoy.exe`，在插件广场里下载要用的游戏。安卓版是测试版，要安卓 10 以上、64 位，现在只有《白银之城》；开始时只共享游戏，地图上才会画路线（安卓 15 起）。
 
 程序、插件、地图数据各自更新：程序在右上角的设置里更新，插件在插件广场里更新，地图数据每天自动查一次，也可以在游戏的「游戏内显示」里点「更新」。进度在 `data` 文件夹里，更新和删除插件都不会丢。
 
@@ -23,6 +23,7 @@
 
 - 这是第三方工具，和游戏官方无关。国服公告禁止使用第三方辅助工具，国际服禁止自动化工具，两边都没有提到叠加层。它会不会被处罚，不知道。
 - 我们自己只在一台电脑上用过：Windows 11，2560×1440，无边框窗口。
+- 安卓版只在模拟器里用过，没有在真手机上试过。
 - 在真游戏里用过的只有《白银之城》。标着「测试版」的，只拿网上公开的截图对过位置。
 
 ## 反馈问题
@@ -50,10 +51,16 @@
 
 游戏的图片也一样：程序从官网或官方商店页下载，只存在自己电脑上，版权归各游戏公司。地址在 [shop/games.toml](shop/games.toml) 里。不想用，可以在「游戏内显示」里换成自己的图。
 
+## 写插件
+
+谁都能写，一个插件一个 GitHub 仓库：从[插件样板](https://github.com/aircoding-inp/buoy-plugin-template)开始，教程在里面。写好后在「插件广场」点「导入插件」，填仓库地址；想让更多人用，到[社区插件](https://github.com/aircoding-inp/buoy-plugins)申请收录。这部分还在测试期，接口到 1.0 会再变一次。
+
+导入的插件没有人审核过，只安装你信任的。插件看得到游戏画面，不能按键、不能读写你的文件；只能从安装前列出的地址下载。
+
 ## 从哪里看起
 
 - [interface/](interface/)：插件接口、名字表、插件清单、外观
-- [plugins/](plugins/)：各个游戏、收集助手、写插件用的库、新插件的样板、例子
+- [plugins/](plugins/)：各个游戏、全收集指引、写插件用的库、新插件的样板、例子
 - [shop/games.toml](shop/games.toml)：插件广场里列出的游戏
 - [host/](host/)：主程序 `buoy`，和给写插件的人用的 `buoy-dev`
 - [docs/plan.md](docs/plan.md)：方案、性能实测、步骤；[docs/interface-notes.md](docs/interface-notes.md)：写主程序时要顾到的
@@ -74,4 +81,4 @@ target\release\buoy-dev pack <文件夹> ../plugins/silver ../plugins/collect
 
 ## 许可
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md)：可以学习、研究、修改、分发，不能商用。引用的他人成果见 [NOTICE.md](NOTICE.md)。
+[PolyForm Noncommercial 1.0.0](LICENSE.md)：可以学习、研究、修改、分发，不能商用。写插件要用的 `interface/`、`plugins/library`、`plugins/template`、`plugins/examples` 是 MIT，你的插件用什么许可由你定。引用的他人成果见 [NOTICE.md](NOTICE.md)。

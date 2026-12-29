@@ -5,6 +5,7 @@
 //! `{"do": …}`. `Program::order` lists what it may send.
 
 mod feedback;
+mod guests;
 mod plaza;
 /// Unix time in milliseconds.
 pub fn now_ms() -> u64 { plaza::now_ms() }
@@ -16,12 +17,16 @@ use crate::hub::{Game, Hub, Options, Stage};
 use crate::journal::Journal;
 use crate::live::{Sight, show};
 use crate::manifest::{Manifest, Window};
+use crate::origins::{Origin, Origins, Via};
 use crate::overlay::{Own, Panel, Pictures, Scene};
+use crate::package::{Deeds, Taken};
 use crate::picture::{Image, Rect};
+use crate::seal;
 use crate::shop::{Address, News};
 use crate::words::{self, For};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -36,6 +41,8 @@ pub enum Msg {
     Window(bool),
     /// From the thread that fetches plugins and the program.
     Shop(News),
+    /// From the threads that fetch plugins by others.
+    Guest(guests::Got),
     /// From the thread that sends what the player wants to tell.
     Sent(feedback::Sent),
     Quit,
@@ -66,6 +73,8 @@ pub struct World {
     pub there: Box<dyn Fn(&[&Window]) -> Vec<bool> + Send>,
     pub net: Box<dyn Fn() -> Result<Box<dyn Net>, String> + Send>,
     pub shop: Address,
+    /// The list of plugins by others, if there is one.
+    pub community: Option<Address>,
     /// The folder with the program's own files, if it may renew them, and how it begins anew.
     pub program: Option<PathBuf>,
     /// On a phone only games are offered that their plugins know there, and nothing has keys.
@@ -89,7 +98,9 @@ pub struct World {
 struct Kept { /// The one chosen last.
     game: String, games: BTreeMap<String, Of>,
     /// The player does not want it to look for new versions by itself; when it did last, in Unix milliseconds.
-    quiet: bool, looked: u64 }
+    quiet: bool, looked: u64,
+    /// What is new that he does not want to see again.
+    read: BTreeSet<String> }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Of {
@@ -113,7 +124,8 @@ const SEEN: &str = "last.png";
 const OWN: &str = "own";
 
 /// A plugin's folder; `Err`: why it cannot be used. `face`: how the window looks for its game.
-struct Found { folder: PathBuf, is: Result<Manifest, String>, face: Value }
+struct Found { folder: PathBuf, is: Result<Manifest, String>, face: Value, origin: Origin, /// Of one that is all right but may not be used; else nothing.
+    name: String }
 
 struct Open {
     game: String,
@@ -159,10 +171,12 @@ pub struct Program {
     world: World,
     line: Line,
     shop: plaza::Shop,
+    guests: guests::Guests,
     feedback: feedback::Feedback,
     inbox: Option<Receiver<Msg>>,
     kept: Kept,
     plugins: BTreeMap<String, Found>,
+    origins: Origins,
     window: bool,
     /// The page shows the panels.
     panels: bool,
@@ -200,9 +214,12 @@ impl Program {
         let line = Line { send, wake };
         let crashed = world.journal.crashed();
         if says.0 > 0 { world.journal.say(|| format!("! {}", says.1)); }
-        let mut p = Program { world, line: line.clone(), shop: Default::default(), feedback: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
-        p.scan();
+        let origins = Origins::read(&world.data);
+        let mut p = Program { origins, world, line: line.clone(), shop: Default::default(), guests: Default::default(), feedback: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
+        // The list says which names are ours.
         p.remember();
+        p.remember_guests();
+        p.scan();
         p.remember_draft();
         (p, line)
     }
@@ -235,7 +252,19 @@ impl Program {
                     self.told.1.clear();
                     if !on { self.show_panels(false); self.told.0 = None; }
                 }
-                Some(Msg::Shop(n)) => { if let Err(e) = self.news(&mut open, n) { self.say(e); } }
+                Some(Msg::Shop(n)) => {
+                    let list = matches!(n, News::List(_));
+                    if let Err(e) = self.news(&mut open, n) { self.say(e); }
+                    // It may have a name now that somebody else goes by, stop one, or tell that one is ours: a game that is open knows them as they were.
+                    if list {
+                        let game = open.as_ref().map(|o| o.1.game.clone()).filter(|g| self.bringer(g).map(|b| b.id.clone()).into_iter().chain(self.functions(g)).any(|p| self.plugins[&p].origin.from != Via::Ours && self.known().plugin(&p).is_some()));
+                        let own = game.and_then(|g| self.pause(&mut open, &g, true));
+                        self.scan();
+                        self.stop_guests(&mut open);
+                        if own.as_ref().is_some_and(|o| self.bringer(&o.0).is_some()) && let Err(e) = self.go_on(&mut open, own) { self.say(e); }
+                    }
+                }
+                Some(Msg::Guest(g)) => { self.told.0 = None; if let Err(e) = self.guest(&mut open, g) { self.say(e); } }
                 Some(Msg::Sent(s)) => { self.told.0 = None; self.sent(s); }
                 Some(Msg::Do(v)) => {
                     self.told.0 = None;
@@ -266,12 +295,71 @@ impl Program {
         let mut all: Vec<PathBuf> = std::fs::read_dir(&self.world.plugins).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| f.join("plugin.toml").is_file() && f.join("plugin.wasm").is_file()).collect();
         all.sort();
         self.plugins.clear();
+        // Why, and by which name the player knows it, if the reason is one for him.
+        let (mut good, mut bad) = (vec![], vec![]);
         for folder in all {
-            let is = std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| e.to_string()).and_then(|t| Manifest::read(&t, For::Player));
-            let id = is.as_ref().map_or(name(&folder), |m| m.id.clone());
-            let is = if self.plugins.contains_key(&id) { Err(format!("已有同名插件 {id}")) } else { is };
-            self.plugins.insert(if is.is_ok() { id } else { name(&folder) }, Found { face: face(&folder, is.as_ref().ok()), folder, is });
+            let text = std::fs::read_to_string(folder.join("plugin.toml")).unwrap_or_default();
+            match Manifest::read(&text, For::Player) {
+                Ok(m) => good.push((folder, m)),
+                Err(_) if crate::package::newer(&text).is_some() => { let n = name(&folder); bad.push((folder, crate::package::EARLY.into(), n)); }
+                Err(e) => bad.push((folder, e, String::new())),
+            }
         }
+        let now = now_ms();
+        let list = self.known().clone();
+        if self.origins.first && let Err(e) = self.origins.begin(&good, &list, now) { self.say(format!("没能保存：{e}")); }
+        let mut sorted = vec![];
+        for (folder, m) in good { match self.origins.of(&folder, &m, &list, now) { Ok(o) => sorted.push((folder, m, o)), Err(e) => bad.push((folder, e, String::new())) } }
+        // Ours first, then who has been here longer.
+        sorted.sort_by_key(|(_, _, o)| (o.from != Via::Ours, o.since));
+        let taken = Taken::listed(self.known());
+        for (folder, m, origin) in sorted {
+            let why = if self.plugins.contains_key(&m.id) { Some(format!("已有同名插件 {}", m.id)) } else { self.stopped(&m.id, &origin).map(|w| format!("已下架：{w}")).or_else(|| self.not_beside(&m, &origin, &taken)) };
+            match why.map_or(Ok(()), Err).and_then(|()| self.settled(&m.id, &origin)) {
+                Ok(()) => { self.plugins.insert(m.id.clone(), Found { face: face(&folder, Some(&m)), folder, is: Ok(m), origin, name: String::new() }); }
+                // The player reads this one, by the name that he knows.
+                Err(e) => { self.plugins.insert(self.free(&name(&folder)), Found { folder, is: Err(e), face: Value::Null, origin, name: m.name }); }
+            }
+        }
+        for (folder, e, called) in bad {
+            self.plugins.insert(self.free(&name(&folder)), Found { folder, is: Err(e), face: Value::Null, origin: Origin::default(), name: called });
+        }
+    }
+    /// A folder may be called as the plugin in another one is.
+    fn free(&self, name: &str) -> String { let mut n = name.to_string(); while self.plugins.contains_key(&n) { n.push('\''); } n }
+    /// Why it cannot be used together with those that are there already.
+    fn not_beside(&self, m: &Manifest, origin: &Origin, taken: &Taken) -> Option<String> {
+        if origin.from != Via::Ours && let Err(b) = taken.allows(m) { return Some(format!("{}，没有启用", b.say)); }
+        let g = m.game.as_ref()?;
+        let plain = |t: &String| t.split_whitespace().collect::<String>().to_lowercase();
+        self.manifests().filter(|o| o.id != m.id).filter_map(|o| Some((o, o.game.as_ref()?))).find_map(|(o, of)| {
+            if of.id == g.id { return Some(format!("「{}」已经带来了这个游戏", o.name)); }
+            // Two that find the same window: the program would open one game for the other.
+            (origin.from != Via::Ours && of.window.class == g.window.class && of.window.title.iter().any(|t| g.window.title.iter().any(|u| plain(t) == plain(u)))).then(|| format!("「{}」认的是同一个游戏窗口", o.name))
+        })
+    }
+    /// Writes down where it came from. What another of that name has kept is put aside, and what this one had is there again; what it may
+    /// fetch is asked anew if it is another's, or fetches from elsewhere.
+    fn settled(&mut self, id: &str, origin: &Origin) -> Result<(), String> {
+        let old = self.origins.get(id).cloned();
+        if old.as_ref() == Some(origin) { return Ok(()); }
+        // The same to the byte is the same plugin, whoever it is known to be by now.
+        if let Some(old) = &old && old.line() != origin.line() && old.print != origin.print { self.change_hands(id, &old.line(), &origin.line())?; }
+        if old.as_ref().is_none_or(|o| o.line() != origin.line() || !origin.deeds.new_to(&o.deeds).from.is_empty()) && self.kept.games.values_mut().fold(false, |any, g| g.fetch.remove(id).is_some() || any) { self.keep(); }
+        self.origins.put(id, origin.clone())
+    }
+    fn change_hands(&self, id: &str, old: &str, new: &str) -> Result<(), String> {
+        let (games, aside) = (self.world.data.join("games"), |line: &str| self.world.data.join("aside").join(id).join(seal::hex(&Sha256::digest(line)[..8])));
+        let within = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|g| g.file_name()).collect::<Vec<_>>();
+        let go = |from: PathBuf, to: PathBuf| -> Result<(), String> {
+            if !from.is_dir() || to.exists() { return Ok(()); }
+            let say = |e: std::io::Error| format!("{}: {e}", to.display());
+            if let Some(p) = to.parent() { std::fs::create_dir_all(p).map_err(say)?; }
+            std::fs::rename(&from, &to).map_err(say)
+        };
+        for g in within(&games) { go(games.join(&g).join(id), aside(old).join(&g))?; }
+        for g in within(&aside(new)) { go(aside(new).join(&g), games.join(&g).join(id))?; }
+        Ok(())
     }
     fn manifests(&self) -> impl Iterator<Item = &Manifest> { self.plugins.values().filter_map(|f| f.is.as_ref().ok()) }
     /// The plugin that brings this game.
@@ -305,7 +393,7 @@ impl Program {
         let (on, sight) = (Arc::new(AtomicBool::new(false)), Arc::new(Sight::default()));
         let gate = Gate { on: on.clone(), sight: sight.clone(), of: (self.world.source)(&window, sight.clone()) };
         let agreed = self.of(game).fetch.iter().filter(|f| *f.1).map(|f| f.0.clone()).collect();
-        let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()), phone: self.world.phone };
+        let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()), phone: self.world.phone, ours: Some(self.plugins.iter().filter(|p| p.1.is.is_ok() && p.1.origin.from == Via::Ours).map(|p| p.0.clone()).collect()) };
         let mut host = Host::new(options, Box::new(gate), (self.world.net)()?, None)?;
         host.log(self.world.journal.clone());
         if self.world.overlay { host.show(sight.clone(), show::Options { keys: true, moves: true }); }
@@ -385,7 +473,7 @@ impl Program {
     }
     fn tell(&mut self, open: Option<(&Host, &Open)>) {
         if !self.window { return; }
-        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1], "crashed": self.crashed, "feedback": self.feedback_state() }).to_string();
+        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "guests": self.guests(), "says": [self.says.0, self.says.1], "crashed": self.crashed, "feedback": self.feedback_state(), "notes": self.notes() }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -438,7 +526,9 @@ impl Program {
             // Agreed to for all sources of a plugin at once.
             if added && !m.data.is_empty() {
                 let names = |whole: bool| { let mut all: Vec<&str> = m.data.iter().filter(|d| d.whole || !whole).map(|d| if d.name.is_empty() { m.name.as_str() } else { &d.name }).collect(); all.dedup(); all.join("、") };
-                let mut from: Vec<&str> = m.data.iter().flat_map(|d| d.from.all()).filter_map(|f| f.trim_start_matches("https://").split('/').next()).map(site).collect();
+                let mut from: Vec<String> = m.data.iter().flat_map(|d| d.from.all()).filter_map(|f| f.trim_start_matches("https://").split('/').next()).map(site).map(String::from).collect();
+                // On a server that many share its name says nothing of whose it is.
+                if self.origins.from(&id) != Via::Ours { from = m.data.iter().flat_map(|d| d.from.all()).map(|a| crate::package::whose(a)).collect(); }
                 from.sort();
                 from.dedup();
                 let (all, missing, why) = h.hub().whole(&id);
@@ -521,11 +611,13 @@ impl Program {
             "leave" => { if open.as_ref().is_some_and(|o| !o.1.on.load(Relaxed)) { self.close(open); } return Ok(()) }
             "say" => return Err(t("text").into()),
             "scan" => { self.scan(); return Ok(()) }
-            "plaza" => { self.scan(); return self.plaza_opened() }
+            "add" | "accept" | "refuse" | "use" | "delete" => return self.guest_order(open, v),
+            "plaza" => { self.scan(); self.ask_later(); return self.plaza_opened() }
             "look" => return self.look(),
             "draft" | "shot" | "unshot" | "send" | "seen" | "pack" | "logs" => return self.feedback_order(v),
             "calm" => { self.crashed = false; return Ok(()) }
             "quiet" => { self.kept.quiet = on; self.keep(); return Ok(()) }
+            "read" => { self.quiet_notes(on); return Ok(()) }
             "get" => return self.get(open, t("game"), t("id")),
             "remove" => return self.remove(open, t("game"), t("id")),
             "renew" => return self.renew(open, v["what"] == "program"),

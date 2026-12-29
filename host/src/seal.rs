@@ -23,6 +23,13 @@ pub fn unhex(t: &str) -> Option<Vec<u8>> {
     (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()
 }
 
+/// What stands below a seal of this key: the seal in hex, a line break, the rest.
+pub fn opened<'a>(text: &'a [u8], key: &Public) -> Result<&'a [u8], String> {
+    let at = text.iter().position(|b| *b == b'\n').ok_or("not a list")?;
+    let sealed = std::str::from_utf8(&text[..at]).ok().and_then(|t| unhex(t.trim())).ok_or("not a list")?;
+    if holds(key, &text[at + 1..], &sealed) { Ok(&text[at + 1..]) } else { Err("the seal is not the maker's".into()) }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

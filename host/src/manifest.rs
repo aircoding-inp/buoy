@@ -1,7 +1,7 @@
 //! plugin.toml: what the host knows of a plugin before it runs. The example in interface/plugin.toml explains it.
 
 use crate::contract::{self, Area, Corner};
-use crate::{keys, picture};
+use crate::{files, keys, picture};
 use crate::words::{self, For};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -13,6 +13,12 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub interface: String,
+    /// Who has made it, where there is more about it, and what it does in one sentence.
+    pub author: Option<String>,
+    pub home: Option<String>,
+    pub about: Option<String>,
+    /// What it is for, of `words::TAGS`. One that is not known here is passed over.
+    #[serde(default)] pub tags: Vec<String>,
     #[serde(default)] pub needs: Vec<String>,
     /// Facts it reads if somebody gives them, and does not wait for.
     #[serde(default)] pub uses: Vec<String>,
@@ -81,6 +87,8 @@ pub fn offered(v: (u32, u32, u32)) -> bool {
 
 /// Names that Windows keeps for devices.
 const RESERVED: &[&str] = &["nul", "con", "aux", "prn"];
+/// Files and folders of the program that lie where those of plugins do.
+const OWN: &[&str] = &["own", "lock", "program", "buoy", "phone"];
 
 impl Manifest {
     pub fn read(text: &str, who: For) -> Result<Manifest, String> {
@@ -102,10 +110,12 @@ impl Manifest {
                 if ids[..i].contains(id) { return Err(format!("two {what} ids \"{id}\"")); }
             }
         }
+        if OWN.contains(&m.id.as_str()) { return Err(format!("plugin id \"{}\": the program needs that name itself", m.id)); }
         for s in &m.screen { if let Some(e) = wrong("screen", &s.id) { return Err(e); } }
         for f in m.needs.iter().chain(&m.uses).chain(&m.gives) {
-            if who == For::Developer && !words::FACTS.contains(&f.as_str()) { return Err(words::unknown("fact", f, words::FACTS)); }
+            if who == For::Developer && !words::FACTS.contains(&f.as_str()) && words::owner(f).is_none() { return Err(format!("{}; one of a plugin's own begins with its id: \"{}.name@1\"", words::unknown("fact", f, words::FACTS), m.id)); }
         }
+        if let Some(f) = m.gives.iter().find(|f| words::owner(f).is_some_and(|o| o != m.id)) { return Err(format!("fact \"{f}\": only that plugin gives it; one of this plugin's own begins with \"{}.\"", m.id)); }
         let with = m.key.iter().map(|k| (&k.id, &k.with)).chain(m.setting.iter().map(|s| (&s.id, &s.with))).chain(m.panel.iter().map(|p| (&p.id, &p.with)));
         for (id, f) in with { if let Some(f) = f && !m.reads().any(|r| r == f) { return Err(format!("\"{id}\": `with = \"{f}\"` is one of `needs` or `uses`")); } }
         let presses = m.key.iter().map(|k| keys::read(&k.default).map_err(|e| format!("key \"{}\": {e}", k.id))).collect::<Result<Vec<_>, _>>()?;
@@ -125,11 +135,17 @@ impl Manifest {
         }
         if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
         if m.game.as_ref().is_some_and(|g| !(0.0..=0.5).contains(&g.inset)) { return Err("`inset` is from 0 to 0.5".into()); }
-        if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| !f.starts_with("https://"))) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
+        if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| f.strip_prefix("https://").is_none_or(|r| !server(r.split('/').next().unwrap_or_default())))) { return Err(format!("data source \"{}\": `from` has to begin with https:// and the name of a server", d.id)); }
+        if let Some(d) = m.data.iter().find(|d| !files::plain(&d.list)) { return Err(format!("data source \"{}\": `list` is the name of a file in the plugin's folder or below `from`", d.id)); }
         for d in &m.data { if let Some((setting, value)) = &d.when {
             let s = m.setting.iter().find(|s| s.id == *setting).ok_or_else(|| format!("data source \"{}\": `when`: {}", d.id, words::unknown("setting", setting, &m.setting.iter().map(|s| s.id.as_str()).collect::<Vec<_>>())))?;
             s.takes(value).map_err(|e| format!("data source \"{}\": `when`: {e}", d.id))?;
         } }
+        if m.home.as_ref().is_some_and(|h| !h.starts_with("https://")) { return Err("`home` has to begin with https://".into()); }
+        // Programs before that stop at a word they do not know, and would not say that they are too old.
+        if who == For::Developer && v < (0, 3, 9) && (m.author.is_some() || m.home.is_some() || m.about.is_some() || !m.tags.is_empty()) { return Err("`author`, `home`, `about` and `tags` came with interface 0.3.9: write that under `interface`".into()); }
+        if who == For::Developer && let Some(t) = m.tags.iter().find(|t| !words::TAGS.contains(&t.as_str())) { return Err(words::unknown("tag", t, words::TAGS)); }
+        if m.tags.len() > 2 || m.tags.len() == 2 && m.tags[0] == m.tags[1] { return Err("`tags`: one or two different ones".into()); }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
         Ok(m)
     }
@@ -149,11 +165,15 @@ impl Manifest {
     }
 }
 
+fn server(name: &str) -> bool { !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') }
+
+/// Whether Windows keeps this name for a device.
+pub fn device(name: &str) -> bool { RESERVED.contains(&name) || ["com", "lpt"].iter().any(|d| name.strip_prefix(d).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok())) }
+
 /// They become names of folders and files.
 pub fn wrong(what: &str, id: &str) -> Option<String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') { return Some(format!("{what} id \"{id}\": letters a to z, digits, - and _ only")); }
-    let device = RESERVED.contains(&id) || ["com", "lpt"].iter().any(|d| id.strip_prefix(d).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok()));
-    (id.len() > 40 || device).then(|| format!("{what} id \"{id}\": Windows takes no such folder, or it is longer than 40"))
+    (id.len() > 40 || device(id)).then(|| format!("{what} id \"{id}\": Windows takes no such folder, or it is longer than 40"))
 }
 
 impl Setting {
@@ -208,7 +228,7 @@ mod tests {
     fn the_example_is_read_also_with_its_switched_off_parts() {
         let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
         assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
-        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if r.starts_with('[') || r.contains(" = ") => r, _ => l }).fold(String::new(), |a, l| a + l + "\n");
+        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if r.starts_with('[') || r.contains(" = ") => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.9\"", 1).replace("https://…", "https://example.org");
         let m = Manifest::read(&all.replace("default = true", "default = \"long\"").replace("gives = []", "gives = [\"position@1\"]"), For::Developer).unwrap();
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
         let all = all.replace("gives = []", "gives = [\"position@1\"]");
@@ -233,6 +253,9 @@ mod tests {
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));
+        let tags = |t: &str, who: For| Manifest::read(&EXAMPLE.replacen("interface = \"0.3\"", &format!("interface = \"0.3.9\"\ntags = {t}"), 1), who);
+        assert!(tags("[\"collect\", \"timer\"]", For::Developer).is_ok() && tags("[\"later\"]", For::Player).is_ok());
+        assert!(tags("[\"later\"]", For::Developer).unwrap_err().contains("puzzle") && tags("[\"tool\", \"tool\"]", For::Player).is_err() && tags("[\"tool\", \"timer\", \"count\"]", For::Player).is_err());
         assert!(bad("[[setting]]", "[[key]]\nid = \"b\"\nname = \"b\"\ndefault = \"Alt+C\"\n[[setting]]").contains("two keys"));
         assert!(Manifest::read(&EXAMPLE.replacen("position@1", "weather@1", 1), For::Player).is_ok());
     }

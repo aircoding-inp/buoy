@@ -1,12 +1,17 @@
 # What the host has to know before it starts the plugin.
 id = "collect"                       # a to z, 0 to 9, - and _, at most 40
-name = "收集助手"
+name = "全收集指引"
 version = "0.1.0"
 interface = "0.3"                    # the lowest version with all it uses, such as "0.3.1"
+# author = "名字"                    # 0.3.9, as are the next three: what the player reads before it comes in
+# home = "https://…"
+# about = "一句话说清它做什么"       # at most 60 characters
+# tags = ["collect"]                 # 0.3.9: one or two, by which the player finds it: collect, fight, puzzle, build, timer, count, tool
+#                                    # A picture cover.jpg, .png or .webp beside this file stands for it in the plaza: 21 to 9, such as 1050 x 450
 
 needs = ["position@1", "places@1"]   # these can be read; started once each has a publisher (its fact may come later) or was kept
 uses = ["taken@1"]                   # these too can be read, but the plugin does not wait for them
-gives = []                           # only these can be published
+gives = []                           # only these can be published. One of the plugin's own needs no word in names.md: `<id>.<name>@1`, such as "collect.route@1"
 awake-on = ["*:walking", "*:map"]    # `game:screen`; without this line: whenever the game is in front
                                      # `needs` and `awake-on` also decide in which games there is a use for the plugin
 
@@ -45,7 +50,8 @@ default = true                       # or a number or a text; the plugin gets it
 # from = ["https://…", "https://…"]  # one address or several that have the same: if one fails, the next is tried
 # list = "files.txt"                 # a line for each file: its name, a tab, its address below `from`, and after another tab `post` if the server
 #                                    # wants that, and after one more the JSON that is sent along (0.3.1). The plugin can have these and no others.
-#                                    # The list lies in the plugin's folder, or the plugin makes it with `store.set`, or it is itself fetched from `from`
+#                                    # The list lies in the plugin's folder. Only the plugins of the program's own shop may also make it with `store.set` or have
+#                                    # it fetched from `from`: a plugin sees the screen, and with such a list it could send what it saw as an address
 # whole = true                       # nothing works without it: the player is asked at once, and the plugin starts when all of it is there, as do
 #                                    # those that need its facts. If the plugin makes the list, it starts without them, and all on it are fetched at once
 # live = true                        # 0.3.1: its author changes it in place. Asked for again once a day and when the player wants it; if it differs,

@@ -1,8 +1,8 @@
-/* What a phone has otherwise than a PC: no window to shut, no folder to look into, a screen that is low or narrow. */
-#mi,#x,[data-do=folder]{display:none}
+/* What a phone has otherwise than a PC: no window to shut, no folder to look into, no file of a plugin to choose, no keys to press, a screen that is low or narrow. */
+#mi,#x,[data-do=folder],[data-adds],.facts kbd{display:none}
 #right{padding-right:18px}
 #bar{padding-left:20px}
-.hero,.foot,.head,.shelf{padding-left:20px;padding-right:20px}
+.hero,.foot,.head,.shelf,.plaza .tabs{padding-left:20px;padding-right:20px}
 .kinds{padding-right:20px}
 .game .btn.big{font-size:15px;padding:0 16px}
 
@@ -18,7 +18,7 @@
   .sheet header{padding-top:12px;padding-bottom:6px}.sheet footer{padding-top:10px;padding-bottom:10px}
 }
 @media(orientation:portrait) and (max-width:700px){
-  .shelf{grid-template-columns:1fr}
+  .shelf{grid-template-columns:1fr}.plaza .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.plaza .tabs button{flex:none}
   .pick{padding:12px 16px 20px}.card{padding:0 20px;flex:none;height:132px}.small .card h2{font-size:24px}.card p{gap:14px;font-size:13px}
   .small .choice:not(.whole){grid-template-columns:1fr;grid-template-rows:minmax(0,2fr) minmax(0,3fr)}
   .areas{border-right:0;border-bottom:1px solid var(--line)}.kinds{padding-left:20px}

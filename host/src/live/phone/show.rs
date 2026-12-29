@@ -27,8 +27,10 @@ static RING: Mutex<Option<Ring>> = Mutex::new(None);
 /// From Java, on any thread.
 pub fn touched(t: Touch) {
     TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).push(t);
-    if let Some(r) = &*RING.lock().unwrap_or_else(|e| e.into_inner()) { r(); }
+    again();
 }
+/// Something that is no part of the scene has changed: it is looked at anew.
+pub fn again() { if let Some(r) = &*RING.lock().unwrap_or_else(|e| e.into_inner()) { r(); } }
 
 /// After something in Android has failed.
 const AGAIN: Duration = Duration::from_secs(2);

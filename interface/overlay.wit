@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.8;
+package overlay:plugin@0.3.9;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///

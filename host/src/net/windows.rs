@@ -64,6 +64,15 @@ impl Https {
 impl Net for Https {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.ask(w!("GET"), url, "", so_far) }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.ask(w!("POST"), url, body, &mut |_| ()) }
+    fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> {
+        let (r, _to) = self.open(w!("GET"), url)?;
+        // SAFETY: nothing is handed over.
+        unsafe {
+            WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(why)?;
+            WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(why)?;
+        }
+        Ok((header(&r, WINHTTP_QUERY_STATUS_CODE).and_then(|s| s.parse().ok()).ok_or("no answer")?, header(&r, WINHTTP_QUERY_LOCATION)))
+    }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
         let begun = Instant::now();
         let (r, _to) = self.open(w!("POST"), url)?;
@@ -150,7 +159,8 @@ impl Https {
 
 /// None if it is not there, or longer than any that is of use here.
 fn header(r: &Handle, which: u32) -> Option<String> {
-    let mut b = [0u16; 256];
+    // An address with a signature in it is a thousand letters long.
+    let mut b = [0u16; 4096];
     let mut bytes = size_of_val(&b) as u32;
     // SAFETY: the length is that of the buffer.
     unsafe { WinHttpQueryHeaders(r.0, which, PCWSTR::null(), Some(b.as_mut_ptr().cast()), &mut bytes, std::ptr::null_mut()) }.ok()?;
@@ -258,6 +268,15 @@ mod tests {
         bad(answer("200 OK\r\nTransfer-Encoding: chunked", b"9\r\nabc"));
         assert!(bad(answer("200 OK\r\nContent-Length: 2000000", b"")).contains("larger"), "before it is read");
         assert!(bad(answer("200 OK", &vec![1; 1_100_000])).contains("larger"), "also if the server does not say so");
+    }
+
+    #[test]
+    fn where_to_it_sends_us() {
+        let far = format!("https://example.org/{}", "x".repeat(2000));
+        let lead = |parts| net(1 << 20, BEGIN).lead(&(serve(parts, Duration::ZERO).0 + "/x"));
+        assert_eq!(lead(answer(&format!("302 Found\r\nLocation: {far}\r\nContent-Length: 0"), b"")).unwrap(), (302, Some(far)));
+        assert_eq!(lead(answer("404 Not Found\r\nContent-Length: 0", b"")).unwrap(), (404, None));
+        assert!(net(1 << 20, BEGIN).lead("http://127.0.0.1:1/x").is_err());
     }
 
     #[test]

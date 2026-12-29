@@ -2,6 +2,8 @@ Required Notice: Copyright 2026 Sims
 
 The licence in LICENSE.md covers this repository. It does not cover what is not in it: the games, their pictures and names belong to their owners; maps, points and photos of the players' project [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) and the icons of [silver-palace-map-companion](https://github.com/XinLinYu/silver-palace-map-companion) are fetched by the program from those repositories and stay under their owners' terms. So do the maps, points and icons of the official maps of 原神, 鸣潮, 明日方舟：终末地, 崩坏：星穹铁道 and 无限暖暖, which the program fetches from the servers of those maps, the pictures of the games in the program's window, which it fetches from their makers' sites and shop pages, and the copy of map data in [StarRailMap](https://github.com/CodeNomad42-0/StarRailMap) (Apache-2.0).
 
+`interface/`, `plugins/library`, `plugins/template` and `plugins/examples` are under the MIT License in the file LICENSE of each of these folders, so that everybody may write plugins and choose their licence. The program in `host/` and `android/`, and our other plugins, stay under LICENSE.md.
+
 ## Work of others
 
 Where the minimap of 无限暖暖 stands and how many metres it shows are two measurements taken from [Whimbox](https://github.com/nikkigallery/Whimbox).

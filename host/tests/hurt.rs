@@ -24,7 +24,7 @@ fn kit(id: &str, act: &str, more: &str) -> Folder {
 }
 const SOURCE: &str = "[[data]]\nid = \"d\"\nfrom = \"https://example.org/d\"\nlist = \"files.txt\"\n";
 
-fn options(state: &Folder) -> Options { Options { who: For::Player, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["bad".to_string()]), chosen: BTreeMap::new(), game: None, phone: false } }
+fn options(state: &Folder) -> Options { Options { who: For::Player, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["bad".to_string()]), ours: None, chosen: BTreeMap::new(), game: None, phone: false } }
 fn grey() -> Screen { Screen::new((1920, 1080), Box::new(|_, _| [90; 3])) }
 
 /// It does one thing in a replay: the bench, and why it was stopped.

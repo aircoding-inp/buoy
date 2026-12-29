@@ -4,6 +4,8 @@ use bench::*;
 use buoy::journal::Journal;
 use buoy::files::Where;
 use buoy::hub::Game;
+use buoy::origins::{Origin, Origins, Via};
+use buoy::package;
 use buoy::picture::Image;
 use buoy::program::{Line, Msg, Program, Shelf, World as Around};
 use buoy::{seal, shop};
@@ -19,13 +21,23 @@ type Again = Arc<Mutex<u32>>;
 #[derive(Clone)]
 struct Store { files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>, key: seal::Secret, /// What is in the address of files that do not come yet.
     held: Arc<Mutex<&'static str>>, /// What was sent, where to and with which ticket, and what is answered next; without an answer the line is dead.
+    /// Where some addresses send whoever asks.
+    leads: Arc<Mutex<BTreeMap<String, (u16, String)>>>, community: seal::Secret,
     sent: Arc<Mutex<Vec<(String, String, Vec<u8>)>>>, answers: Arc<Mutex<Vec<(u16, &'static str)>>> }
 impl Store {
-    fn new() -> Store { Store { files: Default::default(), key: seal::new().unwrap(), held: Default::default(), sent: Default::default(), answers: Default::default() } }
+    fn new() -> Store { Store { files: Default::default(), key: seal::new().unwrap(), held: Default::default(), leads: Default::default(), community: seal::new().unwrap(), sent: Default::default(), answers: Default::default() } }
     fn address(&self) -> shop::Address { shop::Address { urls: vec!["https://shop.test/index".into()], key: self.key[..64].try_into().unwrap() } }
     fn put(&self, name: &str, b: &[u8]) -> Value {
         self.files.lock().unwrap().insert(format!("https://shop.test/{name}"), b.to_vec());
         json!({ "name": name.rsplit_once('@').map_or(name, |n| n.1), "at": name, "size": b.len(), "sha256": sha(b) })
+    }
+    /// The community's list, and a package on it.
+    fn others(&self, list: Value) { let b = shop::Index::sealed(&list, &self.community).unwrap(); self.files.lock().unwrap().insert("https://shop.test/others/index.json".into(), b); }
+    /// A repository on GitHub with this package as its newest release.
+    fn release(&self, repo: &str, tag: &str, zip: &[u8]) {
+        let (new, at, file) = (format!("https://github.com/{repo}/releases/latest/download/buoy-plugin.zip"), format!("https://github.com/{repo}/releases/download/{tag}/buoy-plugin.zip"), format!("https://release-assets.githubusercontent.com/{repo}/{tag}"));
+        self.leads.lock().unwrap().extend([(new, (302, at.clone())), (at, (302, file.clone())), (format!("https://github.com/{repo}"), (200, String::new()))]);
+        self.files.lock().unwrap().insert(file, zip.to_vec());
     }
     fn list(&self, list: Value) { let b = shop::Index::sealed(&list, &self.key).unwrap(); self.files.lock().unwrap().insert("https://shop.test/index".into(), b); }
     /// A plugin of these files, as the list has it.
@@ -35,10 +47,11 @@ impl Store {
 }
 impl buoy::files::Net for Store {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
-        if !url.starts_with("https://shop.test") { return Web::default().get(url, so_far); }
+        if !url.starts_with("https://shop.test") && !url.starts_with("https://release-assets.") { return Web::default().get(url, so_far); }
         while { let held = *self.held.lock().unwrap(); !held.is_empty() && url.contains(held) } { std::thread::sleep(Duration::from_millis(20)); }
         self.files.lock().unwrap().get(url).cloned().ok_or("404".into())
     }
+    fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> { self.leads.lock().unwrap().get(url).map(|(s, t)| (*s, Some(t.clone()).filter(|t| !t.is_empty()))).ok_or("no connection to the server".into()) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
         so_far(zip.len() as u64 / 2);
         while *self.held.lock().unwrap() == "feedback" { std::thread::sleep(Duration::from_millis(130)); so_far(zip.len() as u64 / 2); }
@@ -65,7 +78,7 @@ fn open_all(home: &Folder, store: &Store, again: &Again, phone: bool, journal: J
             plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
             source: Box::new(move |_, _| Box::new(s.clone())),
             there: Box::new(move |all| all.iter().map(|w| there_too.lock().unwrap().iter().any(|t| w.title.contains(t))).collect()),
-            shop: store.address(), program, phone, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
+            shop: store.address(), community: Some(shop::Address { urls: vec!["https://shop.test/others/index.json".into()], key: store.community[..64].try_into().unwrap() }), program, phone, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
             net: Box::new(move || Ok(Box::new(store.clone()))),
             out: Box::new(move |t| { let _ = out.send(t); }),
         });
@@ -98,6 +111,14 @@ fn press<'a>(v: &'a Value, plugin: &str, id: &str) -> &'a Value { plug(v, plugin
 
 /// A game that brings where the player is, a function that needs it, one that needs nothing, one of another game, one that needs
 /// what nobody gives, and one that cannot be read.
+/// As if the program itself had installed them, as they are now.
+fn ours(home: &Folder) {
+    let mut origins = Origins::read(&home.0.join("data"));
+    for id in ["place", "every", "elsewhere", "hungry", "unruly"] {
+        let print = origins.print(&home.0.join("plugins").join(id)).unwrap();
+        origins.put(id, Origin { from: Via::Ours, print, ..Origin::default() }).unwrap();
+    }
+}
 fn home() -> Folder {
     let home = Folder::new("home");
     let put = |from: &str, id: &str, change: &dyn Fn(String) -> String| {
@@ -116,6 +137,8 @@ fn home() -> Folder {
     put("every", "elsewhere", &every("elsewhere", "awake-on = [\"city:sign\"]", "position@1"));
     put("every", "hungry", &every("hungry", "", "places@1"));
     put("unruly", "unruly", &|t| t);
+    // As if the plaza had fetched them.
+    ours(&home);
     home.put("plugins/broken/plugin.toml", b"id = \"broken\"");
     home.put("plugins/broken/plugin.wasm", b"");
     home
@@ -244,6 +267,7 @@ fn a_map_comes_first() {
 
     // Nobody has it.
     home.put(file, source("\"https://example.org/missing\"").as_bytes());
+    ours(&home);
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("asked", |v| v["open"]["fetch"][0]["missing"] == 2 && !v["open"]["plugins"].as_array().unwrap().is_empty());
@@ -255,6 +279,7 @@ fn a_map_comes_first() {
 
     // The second address has it; the player has agreed before.
     home.put(file, source("\"https://example.org/missing\", \"https://example.org/m\"").as_bytes());
+    ours(&home);
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("begun", |v| plug(v, "every")["stage"] == "runs" && plug(v, "place")["stage"] == "runs");
@@ -346,6 +371,7 @@ fn what_a_game_has_no_use_for_is_not_listed() {
     // One gives a fact as it starts, and nobody gives the other.
     change("unruly", &[("gives = [\"items@1\"]", "gives = [\"places@1\"]"), ("default = \"nothing\"", "default = \"publish at start\"")]);
     change("every", &[("gives = ", "uses = [\"places@1\", \"map@1\"]\ngives = "), ("default = \"F8\"", "default = \"F8\"\nwith = \"places@1\""), ("default = \"a\"", "default = \"a\"\nwith = \"map@1\"")]);
+    ours(&home);
     let mut p = open(&home);
     p.there.lock().unwrap().push("Made-up game".into());
     p.tell(json!({ "do": "hello" }));
@@ -547,6 +573,54 @@ fn the_plaza() {
     p.end();
 }
 
+/// What is new is known from the list, until the player does not want to see it again; and then until there is something newer.
+#[test]
+fn what_is_new() {
+    let (home, store, again) = (Folder::new("notes"), Store::new(), Again::default());
+    let note = |program: &str, title: &str| json!({ "program": program, "title": title, "date": "2026-12-29", "text": ["a line"] });
+    let list = |serial: u32, notes: Value| store.list(json!({ "serial": serial, "notes": notes }));
+    list(1, json!([note("99.0", "later"), note("0.1.0", "first")]));
+    let mut p = open_with(&home, &store, &again);
+    let v = p.until("listed", |v| v["notes"]["all"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!((v["notes"]["all"].as_array().unwrap().len(), &v["notes"]["all"][0]["title"], &v["notes"]["quiet"]), (1, &json!("first"), &json!(false)), "that of a later program waits for it");
+    p.tell(json!({ "do": "read", "on": true }));
+    p.until("quiet", |v| v["notes"]["quiet"] == true);
+    p.end();
+    let mut p = open_with(&home, &store, &again);
+    p.until("still quiet", |v| v["notes"]["quiet"] == true && v["notes"]["all"].as_array().unwrap().len() == 1);
+    // A line that was mended is nothing new, a word to all is.
+    let mut mended = note("0.1.0", "first");
+    mended["text"] = json!(["another line"]);
+    list(2, json!([mended]));
+    p.tell(json!({ "do": "look" }));
+    p.until("mended", |v| v["notes"]["all"][0]["text"][0] == "another line" && v["notes"]["quiet"] == true);
+    list(3, json!([note("", "to all"), mended]));
+    p.tell(json!({ "do": "look" }));
+    p.until("something new", |v| v["notes"]["quiet"] == false && v["notes"]["all"].as_array().unwrap().len() == 2);
+    p.tell(json!({ "do": "read", "on": true }));
+    p.until("quiet again", |v| v["notes"]["quiet"] == true);
+    p.tell(json!({ "do": "read", "on": false }));
+    p.until("wanted again", |v| v["notes"]["quiet"] == false);
+    p.end();
+}
+
+/// A phone and a PC have one list, and each says only what concerns it.
+#[test]
+fn what_is_new_on_a_phone() {
+    let store = Store::new();
+    let note = |on: &str, title: &str| json!({ "program": "0.1.0", "on": on, "title": title, "date": "2026-12-29", "text": ["a line"] });
+    store.list(json!({ "serial": 1, "notes": [note("", "to all"), note("phone", "of phones"), note("pc", "of a PC"), note("fridge", "of what is not known here")] }));
+    for (phone, own) in [(false, "of a PC"), (true, "of phones")] {
+        let (home, again) = (Folder::new(if phone { "notes-phone" } else { "notes-pc" }), Again::default());
+        let mut p = open_all(&home, &store, &again, phone, Journal::default(), channel().0);
+        let v = p.until("listed", |v| v["notes"]["all"].as_array().is_some_and(|a| !a.is_empty()));
+        assert_eq!(v["notes"]["all"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap()).collect::<Vec<_>>(), ["to all", own]);
+        p.tell(json!({ "do": "read", "on": true }));
+        p.until("quiet", |v| v["notes"]["quiet"] == true);
+        p.end();
+    }
+}
+
 /// The player chooses where the data comes from, and what its author changes comes without a new plugin.
 #[test]
 fn sources_of_data() {
@@ -741,4 +815,211 @@ fn what_happened_can_be_sent() {
     assert!(!t.contains("somebody") && !t.contains(&*home.0.file_name().unwrap().to_string_lossy()), "{t}");
     j.end();
     assert!(!begin().crashed());
+}
+
+// ---- plugins by others
+
+/// The example that uses everything, as somebody's package.
+fn parcel(id: &str, version: &str, more: &str) -> Vec<u8> {
+    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"0.3.9\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
+    package::pack(&[("plugin.toml".to_string(), toml.into_bytes()), ("plugin.wasm".into(), std::fs::read(plugin("every").0.join("plugin.wasm")).unwrap())].into()).unwrap()
+}
+const KEY: &str = "[[key]]\nid = \"go\"\nname = \"Go\"\ndefault = \"Alt+G\"\n";
+fn theirs<'a>(v: &'a Value, id: &str) -> &'a Value { v["guests"]["all"].as_array().and_then(|a| a.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null) }
+fn fault(v: &Value) -> &str { v["guests"]["now"]["fault"]["say"].as_str().unwrap_or_default() }
+
+#[test]
+fn one_from_a_file() {
+    let home = home();
+    home.put("mine.zip", &parcel("mine", "1.0", KEY));
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| plug(v, "every")["stage"] == "runs");
+    let file = home.0.join("mine.zip");
+    p.tell(json!({ "do": "add", "how": "file", "file": file }));
+    let v = p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
+    let c = &v["guests"]["now"]["card"];
+    assert_eq!((&c["name"], &c["author"], &c["does"]["keys"], &c["community"], &c["old"]), (&json!("mine"), &json!("somebody"), &json!([["Go", "Alt+G"]]), &json!(false), &Value::Null));
+    assert!(!home.0.join("plugins/mine").exists(), "not before the player says so");
+    p.tell(json!({ "do": "refuse" }));
+    p.until("gone", |v| v["guests"]["now"].is_null());
+    p.tell(json!({ "do": "accept" }));
+    p.tell(json!({ "do": "add", "how": "file", "file": file }));
+    p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
+    p.tell(json!({ "do": "accept" }));
+    let v = p.until("there and at work", |v| plug(v, "mine")["stage"] == "runs");
+    assert_eq!((&theirs(&v, "mine")["games"], &theirs(&v, "mine")["on"], &theirs(&v, "mine")["community"]), (&json!(["silver"]), &json!(["silver"]), &json!(false)));
+    assert_eq!(Origins::read(&home.0.join("data")).from("mine"), Via::Import);
+    p.tell(json!({ "do": "use", "game": "silver", "id": "mine", "on": false }));
+    p.until("off", |v| plug(v, "mine")["added"] == false && theirs(v, "mine")["on"] == json!([]));
+    p.tell(json!({ "do": "use", "game": "silver", "id": "mine", "on": true }));
+    p.until("on again", |v| plug(v, "mine")["stage"] == "runs");
+    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.until("deleted", |v| theirs(v, "mine").is_null() && plug(v, "mine").is_null());
+    assert!(!home.0.join("plugins/mine").exists());
+    p.tell(json!({ "do": "delete", "id": "every" }));
+    p.tell(json!({ "do": "hello" }));
+    assert!(home.0.join("plugins/every").exists(), "ours go another way");
+    p.end();
+}
+
+#[test]
+fn one_from_a_repository_and_its_later_versions() {
+    let (home, store) = (home(), Store::new());
+    let mut p = open_with(&home, &store, &Again::default());
+    let add = |p: &Page, repo: &str| p.tell(json!({ "do": "add", "how": "repo", "repo": repo }));
+    add(&p, "not one");
+    p.until("no address", |v| fault(v) == "这不是 GitHub 仓库的地址");
+    add(&p, "https://github.com/some/one");
+    p.until("cut off", |v| fault(v) == "连不上 GitHub" && v["guests"]["now"]["fault"]["far"] == true);
+    store.release("some/one", "v1.0", &parcel("mine", "1.0", ""));
+    add(&p, "https://github.com/some/one");
+    p.until("looked through", |v| v["guests"]["now"]["card"]["repo"] == "some/one");
+    p.tell(json!({ "do": "accept" }));
+    p.until("there", |v| theirs(v, "mine")["version"] == "1.0");
+    let kept = home.0.join("data/games/silver/mine");
+    home.put("data/games/silver/mine/store/x", b"of the first");
+
+    // Nothing in it that the player does not know.
+    store.release("some/one", "v1.1", &parcel("mine", "1.1", ""));
+    p.tell(json!({ "do": "plaza" }));
+    p.until("a later one", |v| theirs(v, "mine")["new"] == "1.1");
+    p.tell(json!({ "do": "add", "how": "id", "id": "mine" }));
+    p.until("renewed", |v| theirs(v, "mine")["version"] == "1.1" && v["guests"]["now"].is_null());
+    // A new key: he is asked.
+    store.release("some/one", "v1.2", &parcel("mine", "1.2", KEY));
+    p.tell(json!({ "do": "add", "how": "id", "id": "mine" }));
+    let v = p.until("asked", |v| v["guests"]["now"]["card"].is_object());
+    assert_eq!((&v["guests"]["now"]["card"]["new"]["keys"], &v["guests"]["now"]["card"]["old"], &theirs(&v, "mine")["version"]), (&json!([["Go", "Alt+G"]]), &json!("1.1"), &json!("1.1")));
+    p.tell(json!({ "do": "accept" }));
+    p.until("renewed", |v| theirs(v, "mine")["version"] == "1.2");
+    assert!(kept.join("store/x").exists());
+
+    // Called otherwise than what is in it.
+    store.release("some/one", "v1.4", &parcel("mine", "1.3", ""));
+    p.tell(json!({ "do": "add", "how": "id", "id": "mine" }));
+    p.until("refused", |v| fault(v).contains("对不上"));
+    store.release("some/one", "v1.2", &parcel("mine", "1.2", KEY));
+
+    // Another's of the same name has to wait until this one is gone, and then finds nothing of it.
+    store.release("an/other", "v9.0", &parcel("mine", "9.0", ""));
+    add(&p, "an/other");
+    p.until("refused", |v| fault(v).contains("先删除它"));
+    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.until("deleted", |v| theirs(v, "mine").is_null());
+    add(&p, "an/other");
+    p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
+    p.tell(json!({ "do": "accept" }));
+    p.until("there", |v| theirs(v, "mine")["version"] == "9.0");
+    assert!(!kept.join("store/x").exists());
+    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.until("deleted", |v| theirs(v, "mine").is_null());
+    // GitHub does not care about the case.
+    store.release("Some/One", "v1.2", &parcel("mine", "1.2", KEY));
+    add(&p, "Some/One");
+    p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
+    p.tell(json!({ "do": "accept" }));
+    p.until("there", |v| theirs(v, "mine")["version"] == "1.2");
+    assert_eq!(std::fs::read(kept.join("store/x")).unwrap(), b"of the first", "the first one has its own again");
+    p.end();
+}
+
+/// Without anything written down, and before there is a list, nobody knows that they are ours. Once there is one they are, with all they kept.
+#[test]
+fn ours_are_known_by_the_list() {
+    let (home, store) = (home(), Store::new());
+    std::fs::remove_file(home.0.join("data/origins.json")).unwrap();
+    home.put("data/games/silver/every/store/x", b"kept");
+    let read = |id: &str, f: &str| std::fs::read(home.0.join("plugins").join(id).join(f)).unwrap();
+    let all: Vec<Value> = ["place", "every"].map(|id| store.plugin(id, "0.1.0", &String::from_utf8(read(id, "plugin.toml")).unwrap(), &read(id, "plugin.wasm"))).to_vec();
+    store.list(json!({ "serial": 1, "plugins": all }));
+    *store.held.lock().unwrap() = "test/index";
+    let mut p = open_with(&home, &store, &Again::default());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("a stranger so far", |v| theirs(v, "every")["there"] == true && !plug(v, "every").is_null());
+    *store.held.lock().unwrap() = "";
+    p.until("ours", |v| v["shop"]["known"] == true && theirs(v, "every").is_null() && plug(v, "every")["stage"] == "runs");
+    p.end();
+    let origins = Origins::read(&home.0.join("data"));
+    assert_eq!((origins.from("place"), origins.from("every"), origins.from("unruly")), (Via::Ours, Via::Ours, Via::Import));
+    assert_eq!(std::fs::read(home.0.join("data/games/silver/every/store/x")).unwrap(), b"kept");
+}
+
+/// Neither by a package nor by hand does anybody stand in for one of ours.
+#[test]
+fn nobody_goes_by_our_names() {
+    let (home, store) = (home(), Store::new());
+    store.list(json!({ "serial": 1, "plugins": [store.plugin("official", "1.0", "", b"")], "games": [{ "id": "city", "name": "City", "by": "official", "plugins": [{ "id": "official" }] }] }));
+    let mut p = open_with(&home, &store, &Again::default());
+    p.until("listed", |v| v["shop"]["known"] == true);
+    let game = |id: &str, title: &str| format!("[game]\nid = \"{id}\"\nwindow = {{ class = \"UnrealWindow\", title = [\"{title}\"] }}\n");
+    let own = std::fs::read_to_string(home.0.join("plugins/place/plugin.toml")).unwrap();
+    let window = own.lines().find(|l| l.starts_with("window")).unwrap().to_string();
+    let same = format!("[game]\nid = \"copy\"\n{window}\n");
+    for (zip, why) in [(parcel("official", "1.0", ""), "官方插件的名字"), (parcel("mine", "1.0", &game("city", "City")), "官方已有的游戏"), (parcel("mine", "1.0", &same), "同一个游戏窗口"), (parcel("mine", "1.0", &game("web", "微信")), "不合规定"), (b"PK".to_vec(), "不是浮标的插件包")] {
+        home.put("a.zip", &zip);
+        p.tell(json!({ "do": "add", "how": "file", "file": home.0.join("a.zip") }));
+        p.until(why, |v| fault(v).contains(why));
+        p.tell(json!({ "do": "refuse" }));
+        p.until("over", |v| v["guests"]["now"].is_null());
+    }
+    for (n, b) in package::open(&parcel("official", "1.0", "")).unwrap() { home.put(&format!("plugins/by-hand/{n}"), &b); }
+    p.tell(json!({ "do": "scan" }));
+    let v = p.until("not used", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "official" && b["known"] == true)));
+    assert!(theirs(&v, "official").is_null());
+    // One for a later program: its plugin.toml may hold what nobody knows here.
+    for (n, b) in package::open(&parcel("late", "1.0", "")).unwrap() { home.put(&format!("plugins/late/{n}"), &b); }
+    home.put("plugins/late/plugin.toml", b"id = \"late\"\nname = \"late\"\nversion = \"1.0\"\ninterface = \"0.99\"\nunheard = 1\n");
+    p.tell(json!({ "do": "scan" }));
+    p.until("to be updated for", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "late" && b["known"] == true && b["why"] == "先更新浮标")));
+    p.end();
+}
+
+#[test]
+fn those_that_the_community_has() {
+    let (home, store) = (home(), Store::new());
+    let zip = parcel("mine", "1.0", KEY);
+    store.files.lock().unwrap().insert("https://shop.test/others/packages/mine.zip".into(), zip.clone());
+    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": "0.3.9", "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
+    store.list(json!({ "serial": 1 }));
+    store.others(json!({ "serial": 1, "plugins": [entry] }));
+    // Nobody hears that the list cannot be had, and everything else goes on: the shop has nothing to complain of.
+    let there = store.files.lock().unwrap().remove("https://shop.test/others/index.json").unwrap();
+    let mut p = open_with(&home, &store, &Again::default());
+    let v = p.until("without the list", |v| v["guests"]["why"].is_string() && v["shop"]["known"] == true);
+    assert!(v["shop"]["why"].is_null() && v["says"][1] == "" && v["guests"]["now"].is_null() && v["guests"]["all"] == json!([]), "{v:#}");
+    p.tell(json!({ "do": "plaza" }));
+    store.files.lock().unwrap().insert("https://shop.test/others/index.json".into(), there);
+    p.tell(json!({ "do": "look" }));
+    store.files.lock().unwrap().insert("https://shop.test/others/packages/cover.png".into(), b"\x89PNG".to_vec());
+    let v = p.until("offered", |v| theirs(v, "mine")["there"] == false);
+    assert_eq!((&theirs(&v, "mine")["tags"], &theirs(&v, "mine")["cover"]), (&json!(["timer"]), &Value::Null));
+    // Its picture is fetched once the player looks.
+    p.tell(json!({ "do": "plaza" }));
+    let v = p.until("a picture", |v| theirs(v, "mine")["cover"].is_string());
+    assert_eq!(p.shelf.lock().unwrap()[theirs(&v, "mine")["cover"].as_str().unwrap()].read().unwrap(), b"\x89PNG");
+    assert_eq!((&theirs(&v, "mine")["games"], &theirs(&v, "mine")["community"]), (&json!(["silver"]), &json!(true)));
+    p.tell(json!({ "do": "add", "how": "community", "community": "mine" }));
+    p.until("shown", |v| v["guests"]["now"]["card"]["community"] == true);
+    p.tell(json!({ "do": "accept" }));
+    p.until("there", |v| theirs(v, "mine")["there"] == true);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("at work", |v| plug(v, "mine")["stage"] == "runs");
+    // It is taken off the list: it stops at once, and the player reads why.
+    store.others(json!({ "serial": 2, "stopped": [{ "id": "mine", "why": "读错了位置" }] }));
+    p.tell(json!({ "do": "look" }));
+    let v = p.until("stopped", |v| plug(v, "mine").is_null() && v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "mine")));
+    assert!(v["shop"]["bad"].as_array().unwrap().iter().any(|b| b["why"] == "已下架：读错了位置"), "{v:#}");
+    assert_eq!(plug(&v, "every")["stage"], "runs", "the others go on");
+    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.until("deleted", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().all(|b| b["name"] != "mine")));
+    assert!(!home.0.join("plugins/mine").exists() && std::fs::read_dir(home.0.join("data/covers")).unwrap().count() == 0);
+    // Another file than the list says is none.
+    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": "0.3.9", "at": "packages/mine.zip", "size": 1, "sha256": "0" });
+    store.others(json!({ "serial": 3, "plugins": [wrong] }));
+    p.tell(json!({ "do": "look" }));
+    p.until("offered", |v| theirs(v, "other")["there"] == false);
+    p.tell(json!({ "do": "add", "how": "community", "community": "other" }));
+    p.until("not taken", |v| fault(v) == "下载失败");
+    p.end();
 }

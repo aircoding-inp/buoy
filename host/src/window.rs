@@ -104,8 +104,8 @@ pub fn wait_for_the_old(home: &Path) {
 }
 
 /// Runs the program with its window on this folder. `source`: where pictures of a game come from; `there`: which games have a
-/// window now; `program`: the folder with its own files, if it may renew them.
-pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
+/// window now; `program`: the folder with its own files, if it may renew them; `community`: where the list of plugins by others is.
+pub fn start(home: PathBuf, program: Option<PathBuf>, community: Option<shop::Address>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
     let home = std::path::absolute(home).map_err(|e| e.to_string())?;
     let (plugins, data) = (home.join("plugins"), home.join("data"));
     live::real_pixels();
@@ -128,7 +128,7 @@ pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::res
     let log = journal.clone();
     let program = std::thread::spawn(move || {
         let (shelf, guides) = (d.shelf.clone(), d.guides.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), community, journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
         let _ = send.send(line);
         p.run();
     });
@@ -383,6 +383,7 @@ impl App {
                 // A dialog waits for messages itself, and the browser allows that only outside of its own.
                 "import" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 "export" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
+                "add" if v["how"] == "file" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 "ground" if v["how"] == "own" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 _ => self.line.tell(Msg::Do(v)),
             }
@@ -392,7 +393,7 @@ impl App {
         let Some(mut v) = self.asked.borrow_mut().take() else { return };
         let import = v["do"] == "import";
         let as_name = (v["do"] == "export").then(|| v["name"].as_str().unwrap_or_default().replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], ""));
-        let kinds = if import || as_name.is_some() { (w!("进度"), w!("*.json")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
+        let kinds = if import || as_name.is_some() { (w!("进度"), w!("*.json")) } else if v["do"] == "add" { (w!("插件包"), w!("*.zip")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
         let Some(file) = self.pick(kinds, as_name.as_deref()) else { return };
         if import {
             // The page would only pass it on.

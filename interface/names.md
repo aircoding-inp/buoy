@@ -55,6 +55,8 @@ How high each is in units of `area`, in the look a game has at first; a Chinese 
 
 ## Facts
 
+A plugin may give facts of its own, which need no word here: `<its id>.<name>@<number>`, such as `weather.sky@1`, with a to z, 0 to 9 and - in the name. Any plugin can read them. What stands here as "by the game's plugin" is given only by the plugin that brings the game, and if there is an official one for it, by that.
+
 `position@1`, by the game's plugin, which takes it back while it is not sure. Published only when something changes. Lengths in metres, `turn` in degrees clockwise from north: where the player looks. `sure` is from 0 to 1; what is not sure enough is not published, so there is no need to look at it.
 While the player walks it comes up to ten times a second, a little unsteady (in 白银之城 0.1 to 0.3 m), and after a moment of not being sure it can be up to 10 m further on. Found again elsewhere, it is `gone` before it is `new`. It is there only while the picture shows it, mostly on `walking`: after every menu it is `gone` and `new` within half a second, so call the player lost only after a second or more on `walking`, and go on with the last place while the map is open.
 A `chart` is one level of the world, named by the game's plugin; `view` and `marks` use the same names and lengths. Charts that lie above each other share x and y. `floor` is the level's name for the player, empty outdoors; several charts can have the same one. `or`: other charts on which the player may be instead, at the same x and y, because they look alike there; mostly empty. So whoever is on another chart, and does not have this one in `or`, is not near a place, however close x and y are.

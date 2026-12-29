@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
@@ -16,11 +17,14 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.Display;
+import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 
@@ -29,6 +33,7 @@ public final class Guide extends Service {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Guide now;
     static volatile int row;
+    private static final int HINTS = 3;
 
     private Over over;
     private MediaProjection from;
@@ -37,9 +42,21 @@ public final class Guide extends Service {
     private volatile ImageReader reader;
     private Image last;
     private volatile int w, h;
+    /** Whether the game alone is recorded. As long as that is not certain it counts as the whole screen. */
+    private volatile boolean alone;
+    /** Told by Android, of the game alone only: whether anything of it is to be seen. */
+    private volatile boolean seen = true;
+    /** Since when our button has not been in the pictures though it was on the screen, and how many pictures. */
+    private long without;
+    private int pictures;
+    /** Whether the button has been in a picture: then it is the whole screen until this recording ends. */
+    private boolean ours;
+    /** Since when what is in front has not been what is shared; whether that was said. */
+    private long other;
+    private boolean said;
 
     static boolean on() { return now != null && now.from != null; }
-    static String told() { Guide g = now; return g == null ? "" : g.w + " x " + g.h; }
+    static String told() { Guide g = now; return g == null ? "" : g.w + " x " + g.h + (g.alone ? ", the game alone" : ""); }
     /** For the overlay, on the main thread; without one nothing happens. */
     static void show(Consumer<Over> what) { MAIN.post(() -> { Guide g = now; if (g != null && g.over != null) what.accept(g.over); }); }
 
@@ -53,7 +70,46 @@ public final class Guide extends Service {
         // Android does not say which program is in front. Games lie on their side. Whether the screen is on is asked for: told by itself,
         // Android at times leaves out that it is on again, when that comes soon after it went off.
         boolean front = g.w > g.h && !Main.front && g.getSystemService(PowerManager.class).isInteractive();
-        return new int[] { front ? 2 : 1, 1, g.w, g.h };
+        g.wrong(front);
+        // Of the game alone it is told whether it is in front. Where it does not fill the screen, its places on it are not known.
+        if (g.alone) { int[] s = size(); front &= g.seen && s[0] == g.w && s[1] == g.h; }
+        return new int[] { front ? 2 : 1, g.alone ? 0 : 1, g.w, g.h };
+    }
+    /** The player may have shared another app. Once something was drawn it was the right one, and he has only left the game. */
+    private void wrong(boolean front) {
+        long t = SystemClock.uptimeMillis();
+        Over o = over;
+        if (said || !front || seen || o == null || o.drew) { other = 0; return; }
+        if (other == 0) other = t;
+        // A game that is only just starting is not seen at once either.
+        if (t - other < 6000) return;
+        said = true;
+        MAIN.post(() -> Toast.makeText(this, "共享的不是游戏，请结束后重新开始", Toast.LENGTH_LONG).show());
+    }
+    /** Android does not tell what the player chose. Our button is always there while the game is in front: a picture without it is of the game alone. */
+    private void look(ByteBuffer b, int row, int w, int h) {
+        if (ours) return;
+        Over o = over;
+        Over.Mark m = o == null ? null : o.mark;
+        long t = SystemClock.uptimeMillis();
+        // What was just put up may not be in the picture yet.
+        if (m == null || t - m.since < 800 || m.x + m.side > w || m.y + m.side > h) { without = 0; return; }
+        float like = m.in(b, row);
+        if (like > 0.7f) { ours = true; alone = false; MAIN.post(this::hint); return; }
+        if (alone) return;
+        if (like > 0.5f || without == 0) { without = t; pictures = 0; return; }
+        // Something of Android's may lie over the button for a moment.
+        if (++pictures < 5 || t - without < 1500) return;
+        alone = true;
+        getSharedPreferences("over", 0).edit().putInt("hints", HINTS).apply();
+    }
+    /** Android hides it under its own question, so it comes after that; not to those who know, and not for ever. */
+    private void hint() {
+        SharedPreferences kept = getSharedPreferences("over", 0);
+        int n = kept.getInt("hints", 0);
+        if (Build.VERSION.SDK_INT < 35 || n >= HINTS) return;
+        kept.edit().putInt("hints", n + 1).apply();
+        Toast.makeText(this, "只共享游戏，地图上才会画路线", Toast.LENGTH_LONG).show();
     }
     /** Only while Rust holds back `close`. The newest picture; if nothing has changed on the screen, the one before. */
     static Object frame(int w, int h) {
@@ -61,7 +117,7 @@ public final class Guide extends Service {
         ImageReader r = g == null ? null : g.reader;
         if (r == null || r.getWidth() != w || r.getHeight() != h) return null;
         Image i = r.acquireLatestImage();
-        if (i != null) { if (g.last != null) g.last.close(); g.last = i; }
+        if (i != null) { if (g.last != null) g.last.close(); g.last = i; if (Build.VERSION.SDK_INT >= 34) g.look(i.getPlanes()[0].getBuffer(), i.getPlanes()[0].getRowStride(), w, h); }
         if (g.last == null) return null;
         Image.Plane p = g.last.getPlanes()[0];
         row = p.getRowStride();
@@ -96,10 +152,11 @@ public final class Guide extends Service {
             // The player or Android has ended it, as when the screen is locked.
             @Override public void onStop() { Main.heard("{\"do\":\"start\",\"on\":false}"); stopSelf(); }
             @Override public void onCapturedContentResize(int width, int height) { fit(width, height); }
+            @Override public void onCapturedContentVisibilityChanged(boolean is) { seen = is; }
         }, MAIN);
         Point p = real(this);
         fit(p.x, p.y);
-        if (android.os.Build.VERSION.SDK_INT < 34) {
+        if (Build.VERSION.SDK_INT < 34) {
             turned = new DisplayManager.DisplayListener() {
                 @Override public void onDisplayAdded(int d) {}
                 @Override public void onDisplayRemoved(int d) {}

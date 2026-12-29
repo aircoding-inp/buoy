@@ -4,11 +4,12 @@ use buoy::draw::{paint::Painter, sample, skin::Skin};
 use buoy::net::Https;
 use buoy::host::{Host, Source};
 use buoy::hub::{Game, Options, Stage};
+use buoy::origins::{Origin, Origins, Via};
 use buoy::live::{self, Sight, screen::Screen, show, stage};
 use buoy::picture::Picture;
 use buoy::recording::Recording;
 use buoy::words::For;
-use buoy::{contract, make, manifest, picture, seal, stock, words};
+use buoy::{community, contract, make, manifest, package, picture, seal, stock, words};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,14 +17,28 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 buoy-dev new <folder>
-    Begins a plugin there. The folder's name becomes its id.
+    Begins a plugin there, with all it needs and what makes a release of it on GitHub. The folder's name becomes its id.
 buoy-dev build <folder>
     Makes plugin.wasm. Needs Rust with the target wasm32-unknown-unknown.
+buoy-dev renew <plugin folder>
+    Puts the library and the interface of this buoy-dev into the plugin's folder `buoy`, and lets GitHub use this buoy-dev too.
+buoy-dev zip <plugin folder> [--tag <tag>]
+    Builds the plugin, checks it and makes buoy-plugin.zip beside its plugin.toml, for players: all that is in the folder but src,
+    target, buoy, dev, Cargo.*, texts such as README.md and what begins with a dot. --tag: it has to be v and the plugin's version.
+buoy-dev check <buoy-plugin.zip> [--json [<old.json>]]
+    The same checks for a finished package, as the program makes them, and what it does: its keys, from where it fetches, which facts
+    it reads and gives. --json: for a script; with what it said of an earlier version also what is `new`, or null.
+buoy-dev community <folder> <secret>
+    For the maintainer: makes and seals index.json of the repository buoy-plugins.
+buoy-dev record <title of the game's window> <folder> [--for <seconds>] [--every <ms>]
+    Pictures of the window, twice a second for half a minute, for `run`. They stay in the folder.
 buoy-dev pack <folder> [<plugin>...]
     Builds these plugins and puts them there with the program, ready to be started. What is kept in the folder stays.
-buoy-dev window <recording> <folder> [--shop <shop>] [--feedback <address>]
+buoy-dev window <recording> <folder> [--shop <shop>] [--community <list> --key <public half>] [--github <folder>] [--feedback <address>]
     Opens the program's window on a folder made with `pack`, with a recording in place of the game. Nothing is drawn over it.
     --shop            the shop as `stock` has made it in a folder, not the one on the network
+    --community       plugins by others as `community` has made it in a folder, and the half of its key that `key` has printed
+    --github          a folder in place of GitHub: the package of a release lies in <owner>/<name>/<tag>/buoy-plugin.zip, the newest is the last
     --feedback        http://127.0.0.1:<port>/…, where what is sent with 反馈 goes, and not to us
 buoy-dev key <file>
     Makes the key that seals the shop's list, and prints the half that belongs into src/shop.key. Whoever has the file can give every
@@ -89,7 +104,12 @@ fn pack(to: &Path, plugins: &[&str]) -> Result<(), String> {
         make::build(p)?;
         let text = std::fs::read_to_string(p.join("plugin.toml")).map_err(|e| format!("{}: {e}", p.display()))?;
         let id = buoy::manifest::Manifest::read(&text, buoy::words::For::Developer)?.id;
-        all(p, &to.join("plugins").join(id), &copy)?;
+        let folder = to.join("plugins").join(&id);
+        all(p, &folder, &copy)?;
+        // The program takes for ours only what it knows to be so.
+        let mut o = Origins::read(&to.join("data"));
+        let print = o.print(&folder)?;
+        o.put(&id, Origin { from: Via::Ours, print, ..Origin::default() })?;
     }
     let program = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("buoy.exe");
     copy(&program, &to.join("buoy.exe"))?;
@@ -105,29 +125,52 @@ fn key(file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The shop as it is in a folder here and a place on this PC for what is sent, if they are given; everything else from the network.
-struct Near(Https, Option<PathBuf>, Option<(Https, String)>);
+/// What is in folders here and a place on this PC for what is sent, if they are given; everything else from the network.
+#[derive(Clone, Default)]
+struct Instead { shop: Option<PathBuf>, community: Option<PathBuf>, github: Option<PathBuf> }
+struct Near(Https, Instead, Option<(Https, String)>);
+impl Near {
+    /// A package on the GitHub in a folder: where it is, if `url` is there. Everything else on GitHub is not there.
+    fn on_github(&self, url: &str) -> Option<Result<(u16, Option<String>), String>> {
+        let all = self.1.github.as_ref()?;
+        let p: Vec<&str> = url.strip_prefix("https://github.com/")?.split('/').collect();
+        let [owner, name, ref rest @ ..] = p[..] else { return Some(Ok((404, None))) };
+        let tags = std::fs::read_dir(all.join(owner).join(name)).ok().map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).max());
+        Some(Ok(match (rest, tags) {
+            (_, None) => (404, None),
+            ([], _) => (200, None),
+            (["releases", "latest", "download", file], Some(Some(tag))) => (302, Some(format!("https://github.com/{owner}/{name}/releases/download/{tag}/{file}"))),
+            (["releases", "download", tag, file], _) if all.join(owner).join(name).join(tag).join(file).is_file() => (302, Some(format!("https://release-assets.githubusercontent.com/{owner}/{name}/{tag}/{file}"))),
+            _ => (404, None),
+        }))
+    }
+}
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
-        let Some(shop) = &self.1 else { return self.0.get(url, so_far) };
-        let ours = url.split_once("aircoding-inp/buoy-shop").map(|t| t.1.trim_start_matches(['@', '/'])).and_then(|t| t.split_once('/'));
-        let Some((_, name)) = ours else { return self.0.get(url, so_far) };
-        let b = std::fs::read(shop.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let below = |repo: &str| url.split_once(repo).and_then(|t| t.1.trim_start_matches(['@', '/']).split_once('/')).map(|t| t.1);
+        let all = [(&self.1.shop, below("aircoding-inp/buoy-shop")), (&self.1.community, below("aircoding-inp/buoy-plugins")), (&self.1.github, url.strip_prefix("https://release-assets.githubusercontent.com/"))];
+        let Some((folder, name)) = all.iter().find_map(|(f, n)| f.as_ref().zip(*n)) else { return self.0.get(url, so_far) };
+        let b = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
         // Slow enough to be seen.
         for i in 1..=10 { std::thread::sleep(Duration::from_millis(40)); so_far(b.len() as u64 * i / 10); }
         Ok(b)
     }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.0.post(url, body) }
+    fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> { self.on_github(url).unwrap_or_else(|| self.0.lead(url)) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> { match &self.2 { Some((here, to)) => here.send(to, zip, ticket, so_far), None => self.0.send(url, zip, ticket, so_far) } }
 }
 
 fn window(recording: PathBuf, home: PathBuf, more: &[&str]) -> Result<(), String> {
     let open = move || Played::new(&recording, 0, None, Changes { game: vec![], put: vec![], size: None, still: None });
     open()?;
-    let (mut shop, mut feedback) = (None, None);
-    for m in more.chunks(2) { match m { ["--shop", s] => shop = Some(PathBuf::from(s)), ["--feedback", a] => feedback = Some(a.to_string()), _ => return Err(format!("what is {}?", m.join(" "))) } }
-    let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let to = feedback.clone().map(|a| Https::here().map(|h| (h, a))).transpose()?; Ok(Box::new(Near(Https::new()?, shop.clone(), to))) };
-    buoy::window::start(home, None, net, move |_, _| Box::new(open().expect("it was there a moment ago")), |all| vec![true; all.len()], false)
+    let (mut instead, mut feedback, mut half) = (Instead::default(), None, None);
+    for m in more.chunks(2) { match m {
+        ["--shop", s] => instead.shop = Some(s.into()), ["--community", s] => instead.community = Some(s.into()), ["--github", s] => instead.github = Some(s.into()),
+        ["--key", k] => half = Some(*k), ["--feedback", a] => feedback = Some(a.to_string()), _ => return Err(format!("what is {}?", m.join(" "))),
+    } }
+    let community = match half { Some(k) => Some(community::at(k).ok_or("--key: 128 hexadecimal digits, as `key` prints them")?), None => community::ours() };
+    let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let to = feedback.clone().map(|a| Https::here().map(|h| (h, a))).transpose()?; Ok(Box::new(Near(Https::new()?, instead.clone(), to))) };
+    buoy::window::start(home, None, community, net, move |_, _| Box::new(open().expect("it was there a moment ago")), |all| vec![true; all.len()], false)
 }
 
 fn main() -> std::process::ExitCode {
@@ -135,6 +178,14 @@ fn main() -> std::process::ExitCode {
     let r = match all.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["new", folder] => new(Path::new(folder)),
         ["build", folder] => make::build(Path::new(folder)).map(|p| println!("{}", p.display())),
+        ["renew", folder] => make::renew(Path::new(folder)).map(|()| println!("made for interface {}", contract::version_text())),
+        ["zip", folder] => zip(Path::new(folder), None),
+        ["zip", folder, "--tag", tag] => zip(Path::new(folder), Some(tag)),
+        ["check", file] => check(Path::new(file), false, None),
+        ["check", file, "--json"] => check(Path::new(file), true, None),
+        ["check", file, "--json", old] => check(Path::new(file), true, Some(Path::new(old))),
+        ["community", folder, secret] => community::fill(Path::new(folder), &ours(), Path::new(secret)).map(|n| println!("list {n}")),
+        ["record", title, folder, ref rest @ ..] => record(title, Path::new(folder), rest),
         ["pack", folder, ref plugins @ ..] => pack(Path::new(folder), plugins),
         ["window", recording, home, ref more @ ..] => window(PathBuf::from(recording), home.into(), more),
         ["key", file] => key(Path::new(file)),
@@ -150,20 +201,75 @@ fn main() -> std::process::ExitCode {
 }
 
 fn new(folder: &Path) -> Res<()> {
-    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no folder above the program's source")?.join("plugins");
     let id = folder.file_name().and_then(|n| n.to_str()).ok_or("the folder needs a name")?;
     if folder.exists() { return Err(format!("{} is already there", folder.display())); }
-    let library = plugins.join("library").display().to_string().replace('\\', "/");
-    std::fs::create_dir_all(folder.join("src")).map_err(|e| e.to_string())?;
-    for f in ["plugin.toml", "Cargo.toml", "src/lib.rs", "Cargo.lock"] {
-        // The same versions of everything as here, so that nothing has to be downloaded.
-        let from = if f == "Cargo.lock" { plugins.join(f) } else { plugins.join("template").join(f) };
-        let text = std::fs::read_to_string(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-        let text = if f == "src/lib.rs" { text } else { text.replace("\"hello\"", &format!("\"{id}\"")).replace("../library", &library) };
-        std::fs::write(folder.join(f), text).map_err(|e| e.to_string())?;
+    make::begin(folder, id)?;
+    println!("{}: write src/lib.rs and plugin.toml\nrules: {}", folder.display(), folder.join("buoy").display());
+    Ok(())
+}
+
+fn zip(folder: &Path, tag: Option<&str>) -> Res<()> {
+    let m = manifest_of(folder)?;
+    if let Some(t) = tag && t.strip_prefix('v') != Some(&m.version) { return Err(format!("the tag is {t}, and plugin.toml says version {}: that would be v{}", m.version, m.version)); }
+    ready(folder)?;
+    let zip = package::pack(&package::gather(folder)?)?;
+    let to = folder.join(package::FILE);
+    let (_, about) = package::examine(&zip, &ours())?;
+    buoy::files::put(&to, &zip)?;
+    println!("{}\n{}", to.display(), said(&about));
+    Ok(())
+}
+/// `old`: what this said of an earlier version.
+fn check(file: &Path, json: bool, old: Option<&Path>) -> Res<()> {
+    let read = |f: &Path| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()));
+    let (m, mut about) = package::examine(&read(file)?, &ours())?;
+    if let Some(o) = old {
+        let o: serde_json::Value = serde_json::from_slice(&read(o)?).map_err(|e| format!("{}: {e}", o.display()))?;
+        let old = serde_json::from_value(o["deeds"].clone()).map_err(|e| format!("deeds: {e}"))?;
+        let new = package::Deeds::of(&m).new_to(&old);
+        about["new"] = if new.is_empty() { serde_json::Value::Null } else { serde_json::json!(new) };
     }
-    manifest::Manifest::read(&std::fs::read_to_string(folder.join("plugin.toml")).map_err(|e| e.to_string())?, For::Developer)?;
-    println!("{}: write src/lib.rs and plugin.toml\nrules: {}", folder.display(), plugins.with_file_name("interface").display());
+    println!("{}", if json { about.to_string() } else { said(&about) });
+    Ok(())
+}
+fn said(a: &serde_json::Value) -> String {
+    let t = |v: &serde_json::Value| v.as_str().unwrap_or("-").to_string();
+    let list = |v: &serde_json::Value| { let all: Vec<String> = v.as_array().into_iter().flatten().map(|v| match v { serde_json::Value::Array(p) => p.iter().map(t).collect::<Vec<_>>().join(" "), v => t(v) }).collect(); if all.is_empty() { "-".into() } else { all.join(", ") } };
+    let d = &a["deeds"];
+    let game = if d["game"].is_null() { "-".into() } else { format!("{}, window {}", t(&d["game"][0]), list(&d["game"][1])) };
+    format!("{} {} \"{}\", interface {}, by {}\n{} bytes, sha256 {}\nkeys: {}\nfetches from: {}\nreads: {}\ngives: {}\nbrings the game: {game}\nawake on: {}\nfiles: {}",
+        t(&a["id"]), t(&a["version"]), t(&a["name"]), t(&a["interface"]), t(&a["author"]), a["size"], t(&a["sha256"]), list(&d["keys"]), list(&d["from"]), list(&d["reads"]), list(&d["gives"]), list(&d["awake"]),
+        a["files"].as_object().into_iter().flatten().map(|(n, s)| format!("{n} {s}")).collect::<Vec<_>>().join(", "))
+}
+
+/// Whole pictures of the window with this title, while it is in front, in the form of tools/framecheck.
+fn record(title: &str, folder: &Path, rest: &[&str]) -> Res<()> {
+    let (mut length, mut every) = (30.0, 500.0);
+    for r in rest.chunks(2) { match r { ["--for", s] => length = number(s)?, ["--every", ms] => every = number(ms)?, _ => return Err(format!("what is {}?", r.join(" "))) } }
+    if folder.join("index.csv").exists() { return Err(format!("{} has a recording already", folder.display())); }
+    live::real_pixels();
+    let sight = Arc::new(Sight::default());
+    let begun = Instant::now();
+    let late = || begun.elapsed() > Duration::from_secs(60);
+    println!("bring the game to the front");
+    let windows = loop { let w = live::screen::titled(title); if !w.is_empty() { break w; } if late() { return Err(format!("no window has the title \"{title}\"; it has to be the whole one")); } std::thread::sleep(Duration::from_millis(500)); };
+    println!("window class: {}", windows.iter().map(|w| w.class.as_str()).collect::<Vec<_>>().join(", "));
+    let mut screen = Screen::new(windows, sight);
+    let (mut index, mut n, mut first) = (String::from("ms,file,x,y,w,h,width,height\n"), 0, None);
+    while first.is_none_or(|f: Instant| f.elapsed().as_secs_f64() < length) {
+        let next = Instant::now() + Duration::from_secs_f64(every / 1000.0);
+        if let (Game::Front, size) = screen.game(0) && let Some(p) = screen.take(0, &[picture::Rect { x: 0, y: 0, w: size.0, h: size.1 }]).and_then(|mut p| p.pop()) {
+            let at = first.get_or_insert_with(Instant::now).elapsed().as_millis();
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            let file = format!("{n:05}.png");
+            png(&folder.join(&file).to_string_lossy(), &p)?;
+            index += &format!("{at},{file},0,0,{},{},{},{}\n", size.0, size.1, size.0, size.1);
+            n += 1;
+        } else if first.is_none() && late() { return Err(format!("\"{title}\" did not come to the front")); }
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    buoy::files::put(&folder.join("index.csv"), index.as_bytes())?;
+    println!("{}: {n} pictures", folder.display());
     Ok(())
 }
 
@@ -249,6 +355,11 @@ impl Source for Played {
 /// A replay does not depend on what the network says today.
 /// The plugins whose data may be fetched: with `--fetch` whoever runs this has agreed for all of them.
 fn agreed(folders: &[PathBuf], fetch: bool) -> Res<BTreeSet<String>> { folders.iter().filter(|_| fetch).map(|f| Ok(manifest_of(f)?.id)).collect() }
+/// The names that are ours. For all other plugins the rules for strangers hold here as they do in the program.
+fn ours() -> package::Taken {
+    let list: toml::Value = toml::from_str(include_str!("../../../shop/games.toml")).expect("a test reads it");
+    package::Taken::of(&serde_json::json!(list["game"]))
+}
 fn manifest_of(folder: &Path) -> Res<manifest::Manifest> {
     let f = folder.join("plugin.toml");
     std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| manifest::Manifest::read(&t, For::Developer)).map_err(|e| format!("{}: {e}", f.display()))
@@ -345,7 +456,7 @@ fn run(recording: &Path, rest: &[&str]) -> Res<()> {
     let own = state.clone().unwrap_or(temp.clone());
     // What a script tells is told by a plugin that is not there.
     let facts: BTreeSet<&str> = lines.iter().filter(|l| l.what[0] == "fact").map(|l| l.what[1].as_str()).collect();
-    let options = Options { who: For::Developer, state: own, every_ms: 100, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: None, phone };
+    let options = Options { who: For::Developer, state: own, every_ms: 100, agreed: agreed(&folders, fetch)?, ours: Some(ours().plugins.into_iter().chain(["play".into()]).collect()), chosen: BTreeMap::new(), game: None, phone };
     let mut host = Host::new(options, Box::new(r), Box::new(Https::new()?), (!watch && !window).then_some(BEGIN + skip))?;
     if trace { host.hub().trace = Some(Box::new(|l| println!("{l}"))); }
     if !facts.is_empty() {
@@ -456,7 +567,7 @@ fn real(rest: &[&str]) -> Res<()> {
     live::real_pixels();
     let temp = std::env::temp_dir().join(format!("buoy-dev-{}", std::process::id()));
     let sight = Arc::new(Sight::default());
-    let options = Options { who: For::Developer, state: state.clone().unwrap_or(temp.clone()), every_ms: every as u32, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: Some(game.id.clone()), phone: false };
+    let options = Options { who: For::Developer, state: state.clone().unwrap_or(temp.clone()), every_ms: every as u32, agreed: agreed(&folders, fetch)?, ours: Some(ours().plugins), chosen: BTreeMap::new(), game: Some(game.id.clone()), phone: false };
     let mut host = Host::new(options, Box::new(Screen::new(vec![game.window.clone()], sight.clone())), Box::new(Https::new()?), None)?;
     if trace { host.hub().trace = Some(Box::new(|l| println!("{l}"))); }
     for f in &folders { ready(f)?; host.add(f)?; }

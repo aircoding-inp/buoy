@@ -43,7 +43,7 @@ impl Source for Screen {
         // 0: nothing is recorded; 1: something else is in front; 2: the game is. Then whether the whole screen is recorded, and the size.
         let s: Vec<i32> = side("screen", &[]).unwrap_or_default();
         let [how, whole, w, h] = s[..] else { return (Game::Gone, self.size) };
-        self.sight.whole.store(whole != 0, Relaxed);
+        if self.sight.whole.swap(whole != 0, Relaxed) != (whole != 0) { show::again(); }
         if how == 0 { self.sight.set_game(None); return (Game::Gone, self.size); }
         self.size = (w as u32, h as u32);
         let front = how == 2;
