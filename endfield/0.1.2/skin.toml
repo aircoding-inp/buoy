@@ -1,0 +1,33 @@
+# Flat and technical: near black, white, one yellow.
+[plate]
+fill = "#141516e0"
+corner = 0
+[text]
+color = "#f2f2ee"
+[title]
+color = "#ffffff"
+weight = 700
+[note]
+color = "#bfc0bb"
+[number]
+color = "#fff23a"
+weight = 700
+[arrow]
+color = "#fff23a"
+[pick]
+color = "#fff23a"
+[path]
+color = "#fff23a"
+[next]
+fill = "#141516e6"
+color = "#fff23a"
+[way]
+fill = "#141516e6"
+color = "#7fd6e8"
+
+[window]
+color = "#f4f4f0"
+accent = "#fff23a"
+shade = "#0e0f10"
+sky = "#4a4d50"
+ground = "#26282a"

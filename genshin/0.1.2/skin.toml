@@ -1,0 +1,35 @@
+# After the game's own windows: dark blue grey, round, warm white and a pale gold.
+[plate]
+fill = "#2b3240e0"
+corner = 10
+[text]
+color = "#ece5d8"
+[title]
+font = ["Noto Serif SC", "STZhongsong", "SimSun"]
+weight = 700
+color = "#f4ecdc"
+[note]
+color = "#c3bfb6"
+[number]
+color = "#d9bd84"
+weight = 700
+[arrow]
+color = "#d9bd84"
+[pick]
+color = "#ffe3a3"
+[path]
+color = "#ffe3a3"
+[next]
+fill = "#2b3240e6"
+color = "#ffe3a3"
+[way]
+fill = "#2b3240e6"
+color = "#8fd8e8"
+
+[window]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
+color = "#f4ecdc"
+accent = "#d9bd84"
+shade = "#171c26"
+sky = "#5b7391"
+ground = "#3a4152"

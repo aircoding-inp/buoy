@@ -1,0 +1,35 @@
+# A dark plate with a thin line, white and gold.
+[plate]
+fill = "#12151ae0"
+corner = 2
+[text]
+color = "#ece5d8"
+[title]
+font = ["Noto Sans SC", "Microsoft YaHei UI"]
+weight = 700
+color = "#f4ecdc"
+[note]
+color = "#c3bfb6"
+[number]
+color = "#e6c36a"
+weight = 700
+[arrow]
+color = "#e6c36a"
+[pick]
+color = "#ffe3a3"
+[path]
+color = "#ffe3a3"
+[next]
+fill = "#12151ae6"
+color = "#ffe3a3"
+[way]
+fill = "#12151ae6"
+color = "#8fd8e8"
+
+[window]
+title = ["Noto Sans SC", "Microsoft YaHei UI"]
+color = "#f4ecdc"
+accent = "#e6c36a"
+shade = "#0c0e12"
+sky = "#4a4f5c"
+ground = "#24272f"
