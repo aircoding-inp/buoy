@@ -6,6 +6,19 @@
 .kinds{padding-right:20px}
 .game .btn.big{font-size:15px;padding:0 16px}
 
+/* Browsers before 85 leave no space between things that stand in a row, see phone.js. */
+.close .tabs>*+*{margin-left:28px}.close .tabs>.sum{margin-left:auto}
+.close .chips{margin:0 -8px -8px 0}.close .chips>*{margin:0 8px 8px 0}
+.close .card p>*+*{margin-left:22px}.close .live::before{margin-right:8px}
+.close .pick>*+*{margin-top:12px}
+.close #back>svg,.close .mark>svg,.close .add>svg{margin-right:9px}.close .at>b{margin-left:8px}
+.close .go>svg,.close .btn.big>svg{margin-right:12px}
+.close .foot>*+*{margin-left:12px}.close .sum>*+*{margin-left:14px}
+.close .sheet footer>*+*,.close .dlg footer>*+*,.close .ask .box2>div>*+*,.close .pics>*+*,.close .note .box2>*+*{margin-left:10px}
+.close .picks .tick>.box,.close .dlg footer .tick>.box{margin-right:12px}
+.close .row>*+*,.close .head>*+*,.close .news h3>span{margin-left:12px}.close .key>*+*,.close .tags>*+*{margin-left:5px}
+.close .ft>*+*{margin-left:12px}.close .foot>.to,.close .row>.dim{margin-left:auto}.close .facts .row>.dim{margin-left:0}
+
 @media(max-height:520px) and (orientation:landscape){
   .small .game{grid-template-rows:88px 1fr 58px}.hero h1{display:none}
   .small .go{height:42px;min-width:170px;font-size:17px}.game .btn.big{height:40px}
@@ -18,7 +31,7 @@
   .sheet header{padding-top:12px;padding-bottom:6px}.sheet footer{padding-top:10px;padding-bottom:10px}
 }
 @media(orientation:portrait) and (max-width:700px){
-  .shelf{grid-template-columns:1fr}.plaza .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.plaza .tabs button{flex:none}
+  .shelf{grid-template-columns:minmax(0,1fr)}.plaza .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.plaza .tabs button{flex:none}
   .pick{padding:12px 16px 20px}.card{padding:0 20px;flex:none;height:132px}.small .card h2{font-size:24px}.card p{gap:14px;font-size:13px}
   .small .choice:not(.whole){grid-template-columns:1fr;grid-template-rows:minmax(0,2fr) minmax(0,3fr)}
   .areas{border-right:0;border-bottom:1px solid var(--line)}.kinds{padding-left:20px}

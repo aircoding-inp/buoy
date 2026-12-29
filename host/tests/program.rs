@@ -806,6 +806,8 @@ fn what_happened_can_be_sent() {
     p.until("changed", |v| v["open"]["keys"][1] == json!({ "id": "note", "press": "Alt+Shift+L", "taken": false }));
     p.tell(json!({ "do": "start", "on": true }));
     p.until("in front", |v| v["open"]["state"] == "front");
+    p.tell(json!({ "do": "drawn", "by": "84.0.4147.0" }));
+    p.tell(json!({ "do": "fault", "text": "a word\nthat is not known" }));
     p.tell(json!({ "do": "again", "plugin": "nothing" }));
     p.tell(json!({ "do": "ground", "game": "nowhere", "how": "own", "file": "C:/Users/somebody/me.png" }));
     p.until("told of a mistake", |v| v["says"][1] == "no such game");
@@ -816,7 +818,7 @@ fn what_happened_can_be_sent() {
     assert_eq!(inside(&home, &std::fs::read(&file).unwrap(), "").0.iter().filter(|l| l.ends_with("/log.txt")).count(), 2, "both runs");
     p.end();
     let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
-    for has in ["the run before this one ended by itself", "> enter game silver", "place    loaded, version", "every    runs, began in", "buoy     > start on true", "the game is front, 1920 x 1080", "every    watch Ok", "key note is Alt+Shift+L", "! said: no such game", "> ground game nowhere how own\n", "of a core"] { assert!(t.contains(has), "{has}: {t}"); }
+    for has in ["the run before this one ended by itself", "> enter game silver", "place    loaded, version", "every    runs, began in", "buoy     > start on true", "the game is front, 1920 x 1080", "every    watch Ok", "key note is Alt+Shift+L", "! said: no such game", "page: drawn by browser 84.0.4147.0", "! page: a word that is not known", "> ground game nowhere how own\n", "of a core"] { assert!(t.contains(has), "{has}: {t}"); }
     assert!(!t.contains("somebody") && !t.contains(&*home.0.file_name().unwrap().to_string_lossy()), "{t}");
     j.end();
     assert!(!begin().crashed());

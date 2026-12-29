@@ -5,6 +5,25 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.3.3"
+on = "phone"
+title = "浮标 0.3.3"
+date = "2026-12-30"
+text = [
+    "有些手机打开后一直黑屏，已修复",
+    "页面打不开时会说明原因",
+]
+
+[[note]]
+program = "0.3.3"
+on = "pc"
+title = "浮标 0.3.3"
+date = "2026-12-30"
+text = [
+    "页面打不开时会说明原因",
+]
+
+[[note]]
 title = "朝向更准"
 date = "2026-12-30"
 text = [

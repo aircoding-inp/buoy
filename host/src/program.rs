@@ -285,7 +285,7 @@ impl Program {
     fn note_order(&self, v: &Value) {
         let short = |v: &Value| match v { Value::String(s) if s.len() > 60 => None, Value::String(s) => Some(s.clone()), Value::Bool(_) | Value::Number(_) => Some(v.to_string()), _ => None };
         // Those that the page sends by itself all the time, what the hub writes down anyway, and what the player writes.
-        if ["hello", "scan", "say", "page", "draft", "shot"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
+        if ["hello", "scan", "say", "page", "draft", "shot", "drawn", "fault"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
         self.world.journal.say(|| format!("> {}{}", v["do"].as_str().unwrap_or("?"), ["game", "plugin", "id", "what", "how", "on", "value", "press", "size", "shade"].iter().filter_map(|k| Some(format!(" {k} {}", short(&v[*k])?))).collect::<String>()));
     }
 
@@ -610,6 +610,9 @@ impl Program {
             // Back to all games: one that is guided goes on.
             "leave" => { if open.as_ref().is_some_and(|o| !o.1.on.load(Relaxed)) { self.close(open); } return Ok(()) }
             "say" => return Err(t("text").into()),
+            // Of the page itself: the version of the browser that draws it, and what went wrong in it.
+            "drawn" => { let by: String = t("by").chars().take(40).collect(); self.world.journal.say(|| format!("page: drawn by browser {by}")); return Ok(()) }
+            "fault" => { let what: String = t("text").chars().take(400).map(|c| if c.is_control() { ' ' } else { c }).collect(); self.world.journal.say(|| format!("! page: {what}")); return Ok(()) }
             "scan" => { self.scan(); return Ok(()) }
             "add" | "accept" | "refuse" | "use" | "delete" => return self.guest_order(open, v),
             "plaza" => { self.scan(); self.ask_later(); return self.plaza_opened() }

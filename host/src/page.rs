@@ -3,9 +3,10 @@
 use crate::program::Shelf;
 use std::path::Path;
 
-const PAGE: [(&str, &str, &[u8]); 3] = [
+const PAGE: [(&str, &str, &[u8]); 4] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
+    ("fault.js", "text/javascript; charset=utf-8", include_bytes!("../ui/fault.js")),
     ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
 ];
 
@@ -27,6 +28,21 @@ pub fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
 mod tests {
     use super::*;
     use crate::files::Where;
+
+    /// On a phone the page is drawn by the browser part that it came with, see `NEEDS` in fault.js. With one of these in it, a phone
+    /// showed nothing at all.
+    #[test]
+    fn older_browsers_know_every_word() {
+        let of = |name: &str| std::str::from_utf8(PAGE.iter().find(|p| p.0 == name).unwrap().2).unwrap();
+        for late in [".toSorted(", ".toReversed(", ".toSpliced(", ".with(", ".at(", ".findLast", ".replaceAll(", ".groupBy(", ".hasOwn(", "structuredClone", ".any(", "||=", "&&=", "??=", ".replaceChildren("] {
+            assert!(!of("app.js").contains(late), "app.js: {late}");
+        }
+        // Of the title bar, which phones do not have.
+        let css = of("style.css").replace("#win:has(#over:not(:empty,.note)) #bar{", "");
+        for late in ["inset:", ":has(", ":is(", ":where(", "aspect-ratio", "container", "cqw", "cqh", "dvh", "svh", ";translate:", "{translate:", ";scale:", "{scale:", ";rotate:", "{rotate:", "color-mix", "oklch", "@layer"] {
+            assert!(!css.contains(late), "style.css: {late}");
+        }
+    }
 
     #[test]
     fn the_page_gets_what_is_its_own() {
