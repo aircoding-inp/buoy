@@ -14,6 +14,8 @@ const TURNED: (f64, f64) = (30.0, 0.25);
 /// Then a new order takes the place of the one that leads to it if it saves so much.
 const SAVES: f64 = 15.6;
 const MOVED: f64 = 4.7;
+/// What lies so near comes first, if the target is so many times as far: he has it before his eyes.
+const BEFORE_HIM: (f64, f64) = (40.0, 3.0);
 const PLAN_MS: u64 = 1000;
 /// Who walks so much further away from the target, in another district, goes on in that one.
 const WALKED_OFF: f64 = 98.0;
@@ -97,9 +99,11 @@ pub struct Route {
     pub arrived: bool,
     /// The target flees, and he is after it: since when, and from where.
     chase: Option<(u64, Spot)>,
-    /// The player wants no other target until this one is done.
+    /// It stays the target also when he walks away from it.
     pub locked: bool,
-    /// He wants that of every target.
+    /// The player has locked it himself: nothing else takes its place, not even what lies before him.
+    own: bool,
+    /// Every target is locked from the start.
     always: bool,
     /// He is on the way to the target; before that a better one may still take its place.
     begun: bool,
@@ -118,7 +122,7 @@ pub struct Route {
 
 impl Route {
     pub fn new(d: Rc<Data>) -> Route {
-        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, always: false, begun: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, own: false, always: false, begun: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
     /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
@@ -128,15 +132,15 @@ impl Route {
 
     fn begin_leg(&mut self) {
         (self.arrived, self.through, self.near, self.photo, self.meant, self.closest, self.planned) = (false, false, None, None, None, f64::INFINITY, None);
-        (self.chase, self.locked, self.begun) = (None, false, false);
+        (self.chase, self.locked, self.own, self.begun) = (None, false, false, false);
     }
     /// Nothing but the player changes the target.
     fn held(&self) -> bool { self.locked || self.chase.is_some() }
-    pub fn turn_lock(&mut self) { self.locked = !self.locked && self.target().is_some(); }
-    /// Whether every target is held on to from the start, also the present one.
-    pub fn always_lock(&mut self, on: bool) { (self.always, self.locked) = (on, on && self.target().is_some()); }
+    pub fn turn_lock(&mut self) { self.locked = !self.locked && self.target().is_some(); self.own = self.locked; }
+    /// Whether every target is locked from the start, also the present one.
+    pub fn always_lock(&mut self, on: bool) { (self.always, self.locked) = (on, self.own || on && self.target().is_some()); }
     /// The player has chosen anew what he collects: something else may be better now. Only what he has locked himself stays.
-    pub fn chosen(&mut self) { (self.begun, self.locked, self.planned) = (false, self.locked && !self.always, None); }
+    pub fn chosen(&mut self) { (self.begun, self.locked, self.planned) = (false, self.own, None); }
 
     /// Takes in where the player is, if that is known, and what is open; plans anew if that changes the best order.
     pub fn tick(&mut self, now: u64, pose: Option<(Spot, f64)>, m: &Marked) {
@@ -157,10 +161,19 @@ impl Route {
         self.order.retain(|&i| open[i]);
         if self.target() != before { self.begin_leg(); }
 
+        let was = self.area;
+        self.arrive(&here, now);
+        if let Some(i) = self.before_him(&here, &open) {
+            self.area = Some(d.places[i].area);
+            self.order.retain(|&o| o != i && Some(d.places[o].area) == self.area);
+            self.order.insert(0, i);
+            self.begin_leg();
+            (self.begun, self.locked) = (true, self.always);
+        }
         let area = self.choose_area(&here, &open);
-        let new = area != self.area;
+        if area != self.area || area.is_none() { self.order.clear(); self.begin_leg(); }
         self.area = area;
-        if new || area.is_none() { self.order.clear(); self.begin_leg(); }
+        let new = area != was;
         let Some(area) = area else { return };
         let pool: Vec<usize> = (0..open.len()).filter(|&i| open[i] && d.places[i].area == area).collect();
 
@@ -177,6 +190,20 @@ impl Route {
             self.closest = self.closest.min(d.walk_to(&here, t));
             if !self.begun { (self.begun, self.locked) = (true, self.locked || self.always); }
         }
+    }
+
+    /// The nearest place, if it lies before him and the target far off; of another district only once he has walked off to there.
+    /// Not where he has just taken back what he marked.
+    fn before_him(&self, here: &Spot, open: &[bool]) -> Option<usize> {
+        let (d, t) = (&self.d, self.target()?);
+        if self.arrived || self.own || self.chase.is_some() || self.meant.is_some() { return None; }
+        let way = d.walk_to(here, t);
+        // At an entrance he is nearly there, however deep it goes down behind it.
+        let goal = d.gate_to(here, t).map_or(way, |g| d.away(here, &d.entrances[g].at));
+        let off = way > self.closest + WALKED_OFF;
+        let there = |i: usize| open[i] && here.flat(self.at(i)) <= BEFORE_HIM.0 && (off || d.places[i].area == d.places[t].area) && d.beside(here, self.at(i));
+        let (far, i) = (0..open.len()).filter(|&i| there(i)).map(|i| (d.walk_to(here, i), i)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        (i != t && far * BEFORE_HIM.1 < goal).then_some(i)
     }
 
     fn nearest(&self, here: &Spot, pool: &[usize]) -> Vec<usize> {
@@ -555,12 +582,14 @@ mod tests {
             let mut p = town(&(0..40).map(|i| at(&format!("p{i}"), any(), any())).collect::<Vec<_>>());
             p.at(1500.0, 1500.0);
             for _ in 0..3 {
-                let (first, mut t) = (p.target().to_string(), 0.0f64);
+                let (mut first, mut t) = (p.target().to_string(), 0.0f64);
                 while !p.view().arrived {
                     let (h, to) = (p.r.here.unwrap(), *p.r.at(p.r.target().unwrap()));
                     let a = (to.y - h.y).atan2(to.x - h.x) + if h.flat(&to) > 30.0 { (t / 3.0).sin() * bends.to_radians() } else { 0.0 };
                     p.at(h.x + a.cos() * 15.0, h.y + a.sin() * 15.0);
                     t += 1.0;
+                    // Only what lies before him comes first; and as he goes to that, nothing else does.
+                    if p.target() != first && p.view().metres <= BEFORE_HIM.0 { first = p.target().to_string(); }
                     assert_eq!(p.target(), first, "seed {seed}, {bends} degrees, after {t} steps");
                 }
                 assert_eq!(p.collect(), [first]);
@@ -719,6 +748,59 @@ mod tests {
         assert!(p.target() == "c" && p.view().locked);
         p.r.always_lock(false);
         assert!(!p.view().locked);
+    }
+
+    /// He stands before a chest and is led to one far off: that is the first thing a player complained of.
+    #[test]
+    fn what_lies_before_him_comes_first() {
+        for always in [false, true] {
+            let begin = || {
+                let mut p = town(&[at("a", 380.0, 200.0), at("b", 60.0, 212.0), at("c", 90.0, 200.0)]);
+                p.r.always_lock(always);
+                (p.m.off[1], p.m.off[2]) = (true, true);
+                p.at(5.0, 200.0);
+                p.m.off[1] = false;
+                p
+            };
+            let mut p = begin();
+            assert_eq!(p.target(), "a");
+            p.at(10.0, 200.0);
+            assert_eq!(p.target(), "a", "still too far off");
+            p.at(35.0, 200.0);
+            assert_eq!((p.target(), p.view().locked), ("b", always));
+            // Between two that are near it does not go to and fro.
+            p.m.off[2] = false;
+            for x in [70.0, 76.0, 70.0, 76.0] { p.at(x, 200.0); assert_eq!(p.target(), "b"); }
+            p.at(60.0, 210.0);
+            assert_eq!(p.collect(), ["b"]);
+            assert_eq!(p.target(), "c");
+            // What he has locked himself stays, and what he has put off does not come back.
+            let mut p = begin();
+            if p.view().locked { p.r.turn_lock(); }
+            p.r.turn_lock();
+            p.at(55.0, 210.0);
+            assert_eq!((p.target(), p.view().locked), ("a", true));
+            let mut p = begin();
+            p.at(35.0, 200.0);
+            p.put_off();
+            p.at(55.0, 210.0);
+            assert_eq!(p.target(), "a");
+        }
+    }
+
+    /// The same after he has gone to another district, or was carried there. Only at its border nothing changes.
+    #[test]
+    fn what_lies_before_him_elsewhere() {
+        for always in [false, true] {
+            let mut p = town(&[at("a", 100.0, 200.0), at("b", 300.0, 200.0), with(at("m", 410.0, 200.0), json!({ "area": "B" })), with(at("n", 700.0, 200.0), json!({ "area": "B" }))]);
+            p.r.always_lock(always);
+            p.at(370.0, 200.0);
+            assert_eq!(p.target(), "b");
+            p.at(385.0, 200.0);
+            assert_eq!(p.target(), "b", "it lies across the border");
+            p.at(690.0, 220.0);
+            assert_eq!((p.target(), p.view().locked, p.view().left), ("n", always, 2));
+        }
     }
 
     /// He switches on what is right in front of him.

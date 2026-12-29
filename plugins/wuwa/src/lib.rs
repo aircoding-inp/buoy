@@ -1,5 +1,6 @@
 //! 《鸣潮》: the official map. The coordinates are the game's own, in centimetres, x to the east and y to the south; a tile of 1024 pixels
 //! is 850 metres wide. Tiles are counted to the east and to the north, and the one at 0 begins a tile's width west of the middle.
+mod notes;
 mod signs;
 use minimap::buoy::{Corner, Settings, json};
 use minimap::map::Places;
@@ -93,11 +94,12 @@ impl minimap::Game for Wuwa {
                 if on.within((p.x.max(0.0) as u32, p.y.max(0.0) as u32), (1, 1)).next().is_none() { continue }
                 let area = if map == WORLD { format!("country-{}", l.country.unwrap_or(0)) } else { country(map).unwrap_or(map.to_string()) };
                 if map == WORLD && !maps.country.iter().any(|c| Some(c.id) == l.country) { all.area(&area, "其他"); }
-                let layer = if l.level.is_none_or(|l| l.is_empty() || l == "0") { "" } else { "分层区域" };
-                let tip = l.description.unwrap_or_default();
-                // What is said about who found it is no hint.
-                let tip = if tip.contains("提供") || tip.chars().count() > 80 { "" } else { tip.trim() };
-                all.place(&l.id, &k.id, "", &area, map, x, y, None, layer, tip);
+                let said = l.description.unwrap_or_default();
+                let layer = l.level.is_some_and(|l| !l.is_empty() && l != "0").then_some("分层区域");
+                // Whether he has done the task nobody knows, so he hears of it before he sets out.
+                let task = said.contains("任务").then_some("与任务有关");
+                let at: Vec<&str> = layer.into_iter().chain(task).collect();
+                all.place(&l.id, &k.id, "", &area, map, x, y, None, &at.join(" · "), &notes::tip(&said));
             }
         }
         Ok(all.made(charts))
