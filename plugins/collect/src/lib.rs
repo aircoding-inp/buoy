@@ -49,6 +49,8 @@ struct Collect {
     marked: Marked,
     /// Ids, the last one collected at the end; also some that are not on the map.
     got: Vec<String>,
+    /// The player's own words about a place, shared with the atlas.
+    notes: BTreeMap<String, String>,
     /// When the latest of them were collected, in Unix milliseconds.
     when: BTreeMap<String, u64>,
     later: BTreeSet<String>,
@@ -87,12 +89,13 @@ fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string(
 fn show(form: &str, v: &Value) { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
 fn words(v: &Value) -> impl Iterator<Item = String> { v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)) }
 fn switches(v: Value) -> BTreeMap<String, bool> { v.as_object().into_iter().flatten().filter_map(|(k, on)| Some((k.clone(), on.as_bool()?))).collect() }
+fn texts(v: &Value) -> BTreeMap<String, String> { v.as_object().into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect() }
 
 impl buoy::Plugin for Collect {
     fn start(now: u64, s: Settings) -> Collect {
         let data = Rc::new(Data::default());
         let mut c = Collect {
-            payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
+            payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), notes: texts(&stored("notes")), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
             areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), always: s.on("lock"), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(),
         };
@@ -119,6 +122,7 @@ impl buoy::Plugin for Collect {
                 ("setting", "photo", v) => self.mode = mode(v),
                 ("setting", "lock", v) => { self.always = v == "true"; self.route.always_lock(self.always); }
                 ("page", what @ ("area" | "kind"), v) => self.choose(what, v),
+                ("page", "atlas", v) => self.atlas(v),
                 ("page", "import", v) => self.take_over(v),
                 ("page", "back", v) => self.back(v),
                 ("page", "restore", _) => self.restore(),
@@ -133,6 +137,35 @@ impl buoy::Plugin for Collect {
 
 impl Collect {
     /// The progress in a file: what is new in it is added, and nothing taken away.
+    /// Changes that the player accepted from the built-in Gucia Library atlas.
+    fn atlas(&mut self, value: &str) {
+        let Ok(v) = json::from_str::<Value>(value) else { return log("atlas: bad value") };
+        let adds: BTreeSet<String> = words(&v["add"]).collect();
+        let removes: BTreeSet<String> = words(&v["remove"]).collect();
+        for id in removes.difference(&adds) {
+            if !id.is_empty() && self.got.iter().any(|g| g == id) {
+                self.got.retain(|g| g != id);
+                self.doubt.insert(id.clone());
+                self.later.remove(id);
+                self.when.remove(id);
+            }
+        }
+        for id in adds.difference(&removes) {
+            if !id.is_empty() && !self.got.iter().any(|g| g == id) {
+                self.later.remove(id);
+                self.doubt.remove(id);
+                self.got.push(id.clone());
+            }
+        }
+        for (id, text) in v["notes"].as_object().into_iter().flatten() {
+            if id.is_empty() { continue; }
+            let text: String = text.as_str().unwrap_or_default().chars().take(2000).collect();
+            if text.is_empty() { self.notes.remove(id); } else { self.notes.insert(id.clone(), text); }
+        }
+        self.keep();
+        self.marked();
+    }
+
     fn take_over(&mut self, text: &str) {
         let read = json::from_str::<Value>(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()).and_then(|v| Ok((self.data.collected(&v)?, v)));
         let said = match read {
@@ -228,7 +261,7 @@ impl Collect {
     fn keep(&mut self) {
         let last: BTreeSet<&String> = self.got.iter().rev().take(RECENT).collect();
         self.when.retain(|id, _| last.contains(id));
-        save("got", json!(self.got)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt));
+        save("got", json!(self.got)); save("notes", json!(self.notes)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt));
     }
 
     fn choose(&mut self, what: &str, value: &str) {
@@ -284,7 +317,7 @@ impl Collect {
             let p = &d.places[i];
             json!({ "id": id, "name": &*p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
         }).collect();
-        let mut choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
+        let mut choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent, "got": &self.got, "notes": &self.notes });
         if !self.got.is_empty() && !d.places.is_empty() { save(PROGRESS, d.file(&self.got)); choice["export"] = PROGRESS.into(); }
         let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).count(), "note": "未收集" });
         show("choice@1", &choice);

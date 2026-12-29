@@ -306,7 +306,13 @@ impl App {
                 let uri = text(uri);
                 let found = uri.strip_prefix(ORIGIN).and_then(|p| page(p.split(['?', '#']).next().unwrap_or(""), &shelf));
                 let (code, kind, bytes) = found.map_or((404, "text/plain", vec![]), |(k, b)| (200, k, b));
-                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
+                let library = uri.strip_prefix(ORIGIN).is_some_and(|p| p.starts_with("gucia/"));
+                let rule = if library {
+                    "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:"
+                } else {
+                    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'"
+                };
+                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {rule}");
                 args.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(&bytes)).as_ref(), code, w!("OK"), &HSTRING::from(head))?)
             })), &mut token)?;
             v.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, args| {

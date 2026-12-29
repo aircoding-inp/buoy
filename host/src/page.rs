@@ -1,7 +1,7 @@
 //! The window's page: its own files, and the pictures and texts that the program has laid out for it.
 
 use crate::program::Shelf;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const PAGE: [(&str, &str, &[u8]); 4] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
@@ -13,6 +13,12 @@ const PAGE: [(&str, &str, &[u8]); 4] = [
 /// A file of the page or something from the shelf.
 pub fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
     let path = if path.is_empty() { "index.html" } else { path };
+    if path == "gucia/buoy-bridge.js" {
+        return Some(("text/javascript; charset=utf-8", include_str!("../ui/gucia-bridge.js").as_bytes().to_vec()));
+    }
+    if let Some(rel) = path.strip_prefix("gucia/") {
+        return gucia(gucia_dir()?, rel);
+    }
     if let Some((name, kind, built_in)) = PAGE.iter().find(|p| p.0 == path) {
         // While it is being worked on, as it is on the disk.
         let live = if cfg!(debug_assertions) { std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(name)).ok() } else { None };
@@ -22,6 +28,78 @@ pub fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
     let b = at.read().ok()?;
     let kind = if path.ends_with(".txt") { "text/plain; charset=utf-8" } else if b.starts_with(b"\x89PNG") { "image/png" } else if b.starts_with(&[0xff, 0xd8]) { "image/jpeg" } else if b.get(8..12) == Some(b"WEBP") { "image/webp" } else { return None };
     Some((kind, b))
+}
+
+/// The Gucia Library files kept beside the program. While trying it out they
+/// can be pointed at with `BUOY_GUCIA_DIR`.
+fn gucia_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("BUOY_GUCIA_DIR") { return Some(PathBuf::from(dir)); }
+    let here = std::env::current_exe().ok()?.parent()?.join("gucia-web");
+    here.is_dir().then_some(here)
+}
+
+fn percent(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = |c: u8| (c as char).to_digit(16);
+            let n = h(*b.get(i + 1)?)? * 16 + h(*b.get(i + 2)?)?;
+            out.push(n as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn gucia_type(path: &str) -> &'static str {
+    match Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "webp" => "image/webp",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "ogg" => "audio/ogg",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// One file of the bundled library. Nothing outside its folder can be named,
+/// with either kind of slash or with a percent-escaped name.
+fn gucia(root: PathBuf, rel: &str) -> Option<(&'static str, Vec<u8>)> {
+    let name = if rel.is_empty() { "index.html".to_string() } else { percent(rel)? };
+    if name.contains('\\') || name.contains(':') { return None; }
+    let rel = Path::new(&name);
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) { return None; }
+    let root = std::fs::canonicalize(root).ok()?;
+    let file = std::fs::canonicalize(root.join(rel)).ok()?;
+    if !file.starts_with(&root) || !file.is_file() { return None; }
+    let mut bytes = std::fs::read(&file).ok()?;
+    if name == "index.html" {
+        if let Ok(mut text) = String::from_utf8(bytes.clone()) {
+            if let Some(at) = text.rfind("</body>") {
+                text.insert_str(at, "<script src=\"./buoy-bridge.js\"></script>\n");
+            }
+            bytes = text.into_bytes();
+        }
+    }
+    Some((gucia_type(&name), bytes))
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ const clear = name => name.replace(/·/g, '');
 const GROUP = '1134761752';
 /** The page of a game on how it looks there; all its other pages are called after their plugin. */
 const SHOW = ':show';
+/** The third tab: a look at what Gucia Library will bring in. It is only a picture for now. */
+const ATLAS = ':gucia';
 
 /** What the host knows, and what only the window does. */
 let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null }, notes: { all: [], quiet: true }, guests: { all: [], now: null } };
@@ -24,13 +26,17 @@ const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', pan
   /** Of what is in the plaza, only what is for this game and for this. */
   ofgame: '', oftag: '',
   /** What is new, seen when the program opens and from the settings. */
-  notes: false };
+  notes: false,
+  /** The review of what the atlas changed: what is left out, and the new words for the notes. */
+  sync: false, syncDir: 'toBuoy', syncKind: 'all', syncSkip: new Set(), syncText: {}, syncRows: [], syncBusy: false, syncApply: false, syncError: '', syncSeeded: false };
 
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
 /** The function whose page is seen, or the first that has something to choose: the foot stays the same on every page of a game. */
 const fn = () => functions().find(p => p.id === S.tab) || functions().find(p => p.choice) || functions()[0];
-const tab = () => S.tab === SHOW || !functions().length ? SHOW : fn().id;
+/** Only Silver Palace has an atlas to put here; this wait is for the look of it until plugins can say so themselves. */
+const atlasOn = () => !!open() && game()?.id === 'silver' && functions().length > 0;
+const tab = () => S.tab === SHOW || !functions().length ? SHOW : S.tab === ATLAS && atlasOn() ? ATLAS : fn().id;
 const running = () => !!open() && open().state !== 'off';
 /** What a plugin cannot do without and is not there yet. */
 const lacking = () => open()?.fetch.find(f => f.missing);
@@ -171,9 +177,9 @@ document.addEventListener('paste', e => { const all = [...e.clipboardData?.files
 
 /* ---- one game ---- */
 function page() {
-  const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示']];
-  return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}${now !== SHOW && open() && !lacking() && fn()?.choice ? sums(fn().choice) : ''}</div></div>
-   <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
+  const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示'], ...atlasOn() ? [[ATLAS, 'Gucia地图']] : []];
+  return `<div class="game fill ${now === ATLAS ? 'atlasmode' : ''}"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}${now !== SHOW && now !== ATLAS && open() && !lacking() && fn()?.choice ? sums(fn().choice) : ''}</div></div>
+   <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : now === ATLAS ? atlas() : body(fn())}</div>${foot()}</div>`;
 }
 function body(p) {
   const f = lacking(), wait = inside => `<div class="wait">${inside}</div>`;
@@ -183,6 +189,7 @@ function body(p) {
   return p.choice ? choice(p.choice) : p.stage === 'starts' ? wait('<p class="dim">正在启动</p>') : '';
 }
 function foot() {
+  if (tab() === ATLAS) return '';
   const o = open(), c = fn()?.choice, f = lacking(), run = running(), stopped = plugins().find(p => p.stage === 'stopped');
   const starts = plugins().some(p => p.stage === 'starts');
   const state = !run ? '' : stopped ? `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
@@ -193,6 +200,177 @@ function foot() {
 function sums(c) {
   const n = left(c), { chosen } = areas(c), where = chosen.length < 3 ? chosen.map(a => clear(a.name)).join('、') : `${chosen.length} 个区域`, none = !c.groups.some(g => g.kinds.some(k => k.on));
   return `<div class="sum">${none ? '没有选种类' : `${where && `<span>${esc(where)}</span>`}${n ? `<span><b class="num">${n}</b> 处待收集</span>` : '<span>收完了</span>'}`}</div>`;
+}
+
+/* ---- the Gucia Library page: the look of it, before its map is brought in ---- */
+const ATLAS_MARK = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5 8.5 4l7 3 5.5-2.5v13L15.5 20l-7-3L3 19.5z"/><path d="M8.5 4v13M15.5 7v13"/></svg>';
+const ATLAS_PIN = '<svg width="31" height="31" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.7 7-12A7 7 0 0 0 5 9c0 6.3 7 12 7 12Z"/><circle cx="12" cy="9" r="2.4"/></svg>';
+const SYNC_ARROW = '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 7a6.5 6.5 0 0 0-11-2L3 7m0 0h4M3 7V3m1 10a6.5 6.5 0 0 0 11 2l2-2m0 0h-4m4 0v4"/></svg>';
+
+/** The real Gucia Library, running locally inside its own frame. */
+function atlas() {
+  return `<div class="atlas">
+   <div class="atlasbar">
+    <div class="atlasbrand"><span class="atlasemblem">${ATLAS_MARK}</span><div><b>Gucia Library</b><small>${esc(game().name)} · 全收集地图</small></div></div>
+    <span class="atlasstate">内置地图 · 本机离线</span>
+    <button class="btn atlas-sync from-buoy" data-sync-open="fromBuoy" title="把浮标里的最新进度带到地图">${SYNC_ARROW}<span>同步到地图</span></button>
+    <button class="btn main atlas-sync" data-sync-open="toBuoy">${SYNC_ARROW}<span>同步到浮标</span></button>
+   </div>
+   <div class="atlaslive"><iframe id="atlasframe" class="atlasframe" src="gucia/index.html" title="Gucia Library 全收集地图"></iframe></div>
+  </div>`;
+}
+
+/** Talk to the Gucia frame. Only answers from the frame we drew are taken. */
+let atlasFrame = null, atlasLoaded = false, atlasBoot = null, atlasTalk = 0, syncOpenSeq = 0;
+const atlasPending = new Map();
+addEventListener('message', event => {
+  const d = event.data, f = $('#atlasframe');
+  if (!d || d.buoy !== 'buoy:atlas-answer' || !f || event.source !== f.contentWindow) return;
+  const p = atlasPending.get(d.id);
+  if (!p) return;
+  clearTimeout(p.timer);
+  atlasPending.delete(d.id);
+  d.ok ? p.resolve(d.value) : p.reject(new Error(d.error || 'Gucia地图 没有应答'));
+});
+function atlasAsk(cmd, value, frame = atlasFrame) {
+  return new Promise((resolve, reject) => {
+    if (!frame || !frame.contentWindow) return reject(new Error('Gucia地图 还没有打开'));
+    const id = ++atlasTalk, timer = setTimeout(() => { atlasPending.delete(id); reject(new Error('Gucia地图 没有应答')); }, 12000);
+    atlasPending.set(id, { resolve, reject, timer });
+    frame.contentWindow.postMessage({ buoy: 'buoy:atlas-request', id, cmd, value }, location.origin);
+  });
+}
+/** Keep our frame between ordinary repaints; a new Gucia tab makes a new frame. */
+function wireAtlas() {
+  const f = $('#atlasframe');
+  if (f === atlasFrame) return;
+  atlasFrame = f; atlasLoaded = false; atlasBoot = null;
+  if (!f) return;
+  f.addEventListener('load', () => {
+    if (f !== atlasFrame) return;
+    atlasLoaded = true;
+    bootAtlas();
+  }, { once: true });
+}
+/** On the first opening the map starts with the progress already in Buoy. */
+function bootAtlas() {
+  if (!atlasLoaded || !atlasFrame) return null;
+  const c = fn()?.choice;
+  if (!c) return null;
+  if (atlasBoot) return atlasBoot;
+  const f = atlasFrame;
+  atlasBoot = atlasAsk('seed', { collectedIds: c.got || [], notes: c.notes || {} }, f).then(result => {
+    if (f !== atlasFrame) return result;
+    S.syncSeeded = !!result?.seeded || !!result?.state?.hasProgress;
+    if (S.sync) render();
+    return result;
+  }).catch(e => {
+    if (f === atlasFrame) { S.syncSeeded = false; if (S.sync) { S.syncError = String(e.message || e); S.syncBusy = false; render(); } }
+    return null;
+  });
+  return atlasBoot;
+}
+async function syncState() {
+  const f = atlasFrame;
+  if (!f) throw new Error('Gucia地图 还没有打开');
+  if (!atlasLoaded) await new Promise(resolve => f.addEventListener('load', resolve, { once: true }));
+  if (f !== atlasFrame) throw new Error('Gucia地图 已经切换');
+  if (!atlasBoot) bootAtlas();
+  if (atlasBoot) await atlasBoot;
+  if (f !== atlasFrame) throw new Error('Gucia地图 已经切换');
+  if (!S.syncSeeded) {
+    // The frame was already open before a plugin made its choices known.
+    atlasBoot = null;
+    const boot = await bootAtlas();
+    if (!boot || !(boot.seeded || boot.state?.hasProgress)) throw new Error('Gucia地图 无法保存当前进度');
+  }
+  return atlasAsk('state', undefined, f);
+}
+/** What changed in the map since the progress in Buoy, one row per kind of change. */
+function syncRows(before, after) {
+  const was = new Set(before.got || before.collectedIds || []), now = new Set(after.collectedIds || after.got || []), out = [];
+  for (const id of now) if (!was.has(id)) out.push({ key: 'add-' + id, id, type: 'add' });
+  for (const id of was) if (!now.has(id)) out.push({ key: 'remove-' + id, id, type: 'remove' });
+  const oldNotes = before.notes || {}, newNotes = after.notes || {}, ids = new Set([...Object.keys(oldNotes), ...Object.keys(newNotes)]);
+  for (const id of ids) {
+    const a = String(oldNotes[id] || ''), b = String(newNotes[id] || '');
+    if (a !== b) out.push({ key: 'note-' + id, id, type: 'note', before: a, after: b });
+  }
+  return out;
+}
+async function openSync(dir = 'toBuoy') {
+  const run = ++syncOpenSeq;
+  Object.assign(S, { sync: true, syncDir: dir, syncKind: 'all', syncSkip: new Set(), syncText: {}, syncRows: [], syncBusy: true, syncApply: false, syncError: '' });
+  render();
+  try {
+    const c = fn()?.choice;
+    if (!c) throw new Error('还没有可用的收集进度');
+    const after = await syncState();
+    if (!S.sync || run !== syncOpenSeq) return;
+    const rows = dir === 'toMap' ? syncRows(after, c) : syncRows(c, after);
+    const info = await atlasAsk('meta', { ids: [...new Set(rows.map(r => r.id))] }, atlasFrame);
+    for (const r of rows) { const m = info?.[r.id] || {}; r.name = m.name || r.id; r.area = m.area || ''; r.kind = m.kind || ''; }
+    if (!S.sync || run !== syncOpenSeq) return;
+    Object.assign(S, { syncRows: rows, syncBusy: false, syncError: '' });
+    render();
+  } catch (e) {
+    if (!S.sync) return;
+    Object.assign(S, { syncBusy: false, syncError: String(e.message || e), syncRows: [] });
+    render();
+  }
+}
+/** The kinds as the collect plugin sees them; the sample fallback is for a point not on Buoy's map. */
+const SYNC_TYPES = { add: { label: '新增已收集', mark: '+' }, remove: { label: '取消已收集', mark: '−' }, note: { label: '备注修改', mark: '改' } };
+function syncKind(c, row) {
+  for (const g of c?.groups || []) for (const k of g.kinds) if (k.id === row.kind) return k;
+  return { id: row.kind, name: row.name, image: '' };
+}
+const syncText = r => S.syncText[r.key] !== undefined ? S.syncText[r.key] : r.after;
+/** Words change with the direction; the rows always describe what the destination will do. */
+function syncWords(dir) {
+  return dir === 'toMap' ? {
+    title: '同步到地图', badge: '浮标 → Gucia',
+    lede: '把浮标里的最新收集记录写进 Gucia地图。逐项确认后才会写入。',
+    keep: '取消勾选的项目保持地图原样；备注可以直接修改。',
+    oldLabel: '地图原备注', newLabel: '将写入地图的备注', undo: '恢复浮标里的写法',
+    addWhy: '浮标里新标成了已收集，地图里仍待收集。', removeWhy: '浮标里取消了收集，地图里仍标着已收集。',
+    busy: '正在读取 Gucia地图 里的记录…', writing: '正在写入 Gucia地图，请稍候…', go: '同步到地图',
+  } : {
+    title: '同步到浮标', badge: 'Gucia → 浮标',
+    lede: '把 Gucia地图 里的收集记录带回浮标。逐项确认后才会写入。',
+    keep: '取消勾选的项目保持浮标原样；备注可以直接修改。',
+    oldLabel: '浮标原备注', newLabel: '将写入浮标的备注', undo: '恢复地图里的写法',
+    addWhy: '地图里新标成了已收集，浮标里仍待收集。', removeWhy: '地图里取消了收集，浮标里仍标着已收集。',
+    busy: '正在读取 Gucia地图 里的记录…', writing: '正在写入，请稍候…', go: '同步到浮标',
+  };
+}
+/** What the atlas asks to change, with each line left for the player to take or leave. */
+function syncPage(c) {
+  const w = syncWords(S.syncDir);
+  const all = S.syncRows || [], count = t => all.filter(r => t === 'all' || r.type === t).length, filtered = all.filter(r => S.syncKind === 'all' || r.type === S.syncKind), skipped = all.filter(r => S.syncSkip.has(r.key)).length, kept = all.length - skipped, waiting = S.syncBusy || S.syncApply;
+  const stats = ['add', 'remove', 'note'].map(t => `<div class="sync-stat ${t}"><span class="sync-glyph">${SYNC_TYPES[t].mark}</span><div><b class="num">${count(t)}</b><small>${SYNC_TYPES[t].label}</small></div></div>`).join('');
+  const chips = ['all', 'add', 'remove', 'note'].map(t => `<button class="sync-chip ${S.syncKind === t ? 'on' : ''}" data-sync-kind="${t}" aria-pressed="${S.syncKind === t}">${t === 'all' ? '全部' : SYNC_TYPES[t].label}<b class="num">${count(t)}</b></button>`).join('');
+  const rows = filtered.map(r => {
+    const info = syncKind(c, r), on = !S.syncSkip.has(r.key), type = SYNC_TYPES[r.type];
+    const detail = r.type === 'note'
+      ? `<div class="sync-note"><div class="sync-old"><span>${w.oldLabel}</span><p>${r.before ? esc(r.before) : '<i>原来没有备注</i>'}</p></div><div class="sync-pencil">${LEFT}</div><label class="sync-new"><span>${w.newLabel}</span><textarea id="sync-${r.key}" class="sync-input" rows="1" maxlength="2000" placeholder="留空则清除这条备注" data-sync-note="${r.key}" ${on && !waiting ? '' : 'disabled'}>${esc(syncText(r))}</textarea></label></div>${syncText(r) !== r.after ? `<button class="lnk sync-undo" data-sync-resetnote="${r.key}" ${on && !waiting ? '' : 'disabled'}>${w.undo}</button>` : ''}`
+      : `<p class="sync-why">${r.type === 'add' ? w.addWhy : w.removeWhy}</p>`;
+    const fate = r.type === 'add' ? '<span class="sync-fate out">待收集</span><i>→</i><span class="sync-fate in">已收集</span>' : r.type === 'remove' ? '<span class="sync-fate in">已收集</span><i>→</i><span class="sync-fate out">待收集</span>' : '';
+    return `<div class="sync-row ${r.type} ${on ? '' : 'off'}">
+     <button class="tick sync-check ${on ? 'on' : ''}" data-sync-toggle="${r.key}" role="checkbox" aria-checked="${on}" aria-label="采用这一项" ${waiting ? 'disabled' : ''}><span class="box">${TICK}</span></button>
+     <span class="sync-ic">${info.image ? `<img src="shelf/${esc(info.image)}" decoding="sync" alt="">` : `<i>${esc(type.mark)}</i>`}</span>
+     <div class="sync-main"><div class="sync-title"><b>${esc(info.name || r.name)}</b><span class="dim">${esc(r.area)}</span><em class="sync-tag ${r.type}">${type.label}</em></div>${detail}</div>
+     ${fate ? `<div class="sync-change">${fate}</div>` : ''}
+    </div>`;
+  }).join('');
+  const empty = S.syncError ? `<div class="wait"><p class="dim">${esc(S.syncError)}</p><button class="btn" data-sync-retry>重试</button></div>` : `<div class="wait"><p class="dim">${S.syncBusy ? w.busy : S.syncApply ? w.writing : '两边进度已经一致，没有需要同步的改动'}</p></div>`;
+  return `<div class="syncbox look" role="dialog" aria-modal="true" aria-label="${w.title}" style="${look(game())}">
+   <header class="sync-head"><span class="sync-emblem">${ATLAS_MARK}</span><div class="sync-heading"><h2>${w.title}</h2><p>${w.lede}</p></div><span class="demo-badge">${w.badge}</span><button class="icon" data-sync-close aria-label="关闭">${CROSS}</button></header>
+   <div class="sync-overview">${stats}<p>${w.keep}</p></div>
+   <div class="sync-picks"><div class="sync-filters" role="tablist" aria-label="筛选更改">${chips}</div><span class="sync-tip">${S.syncApply ? '正在同步…' : skipped ? `已跳过 ${skipped} 项` : all.length ? '默认全部采用，可逐项取消' : ''}</span></div>
+   <div class="scroll fill sync-list" data-of="sync">${rows || empty}</div>
+   <footer class="sync-foot"><div class="sync-count"><b class="num">${kept}</b><span>项将同步</span></div>${skipped && !waiting ? '<button class="lnk" data-sync-useall>全部采用</button>' : ''}<span class="fill"></span><button class="btn big" data-sync-close ${S.syncApply ? 'disabled' : ''}>先不同步</button><button class="btn main big sync-go" data-sync-go ${kept && !waiting ? '' : 'disabled'}>${S.syncApply ? '正在同步…' : w.go}</button></footer>
+  </div>`;
 }
 
 /* ---- what to collect ---- */
@@ -345,6 +523,7 @@ function above() {
   if (guest(S.info)) return ['mid', info(guest(S.info))];
   if (S.notes) return ['mid', notes()];
   if (S.fb) return ['mid', feedback()];
+  if (S.sync && c && tab() === ATLAS) return ['mid', syncPage(c)];
   if (S.set) return ['', settings()];
   if (S.recent && c) return ['', sheet(c)];
   if (S.note) return ['note', box(esc(S.note), 'status')];
@@ -358,9 +537,9 @@ function render(anew) {
   const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
   const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
   if (!anew && all.every((t, i) => t === drawn[i])) return;
-  const on = document.activeElement, caret = ['words', 'contact', 'repo'].includes(on?.id) ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
+  const on = document.activeElement, caret = ['words', 'contact', 'repo'].includes(on?.id) || on?.dataset?.syncNote ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
   view.style.cssText = bar.style.cssText = all[3]; view.className = 'look' + (moves ? ' in' : ''); bar.className = 'look';
-  if (all[0] !== drawn[0]) { view.innerHTML = all[0]; shape(); }
+  if (all[0] !== drawn[0]) { view.innerHTML = all[0]; shape(); wireAtlas(); }
   if (all[1] !== drawn[1]) bar.innerHTML = all[1];
   if (all[2] !== over0) { over.className = kind + (over0?.length > 4 ? '' : ' in'); over.innerHTML = lies; fill(); }
   drawn = all; was = at;
@@ -375,7 +554,7 @@ function shape() { const s = $('#screen'); if (!s) return; const { clientWidth: 
 function go(to, o = {}) {
   const seen = () => S.view === 'game' && !!open() && tab() === SHOW, before = seen();
   if (to === 'pick' && S.view !== 'pick') S.first = foremost();
-  Object.assign(S, { recent: false, set: false, key: null, menu: '' }, o, { view: to });
+  Object.assign(S, { recent: false, set: false, key: null, menu: '', sync: false }, o, { view: to });
   if (seen() !== before) tell({ do: 'panels', on: !before });
   render();
 }
@@ -394,6 +573,7 @@ function take(m) {
   if (m.feedback.code && !M.feedback.code) S.words = '';
   if (M.guests.now && !m.guests.now) S.add = false;
   M = m;
+  if (atlasLoaded) bootAtlas();
   if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, S.back ? 12000 : 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
   if (!began) {
     began = true; S.first = foremost(); S.words = m.feedback.text; S.contact = m.feedback.contact;
@@ -419,6 +599,7 @@ function leave() {
   if (S.notes) { DO.notes(); return true; }
   if (S.fb && !S.ask && !S.sure) { S.log !== null ? DO.logs({ logs: '' }) : DO.feedback(); return true; }
   for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; render(); return true; }
+  if (S.sync) { S.sync = false; render(); return true; }
   if (S.recent) { S.out.size ? DO.none() : DO.recent(); return true; }
   return back();
 }
@@ -446,6 +627,48 @@ const DO = {
   plaza: () => { tell({ do: 'plaza' }); go('plaza', { from: S.view === 'game' ? S.game : only() }); },
   enter: d => enter(d.enter),
   tab: d => go('game', { tab: d.tab }),
+  /** Read the map, show every difference, and write only what the player leaves ticked. */
+  syncOpen: d => { openSync(d.syncOpen === 'fromBuoy' ? 'toMap' : 'toBuoy'); },
+  syncRetry: () => { openSync(S.syncDir); },
+  syncClose: () => { syncOpenSeq++; Object.assign(S, { sync: false, syncApply: false, syncBusy: false, syncRows: [], syncError: '' }); render(); },
+  syncKind: d => { S.syncKind = d.syncKind; render(); },
+  syncToggle: d => { S.syncSkip.has(d.syncToggle) ? S.syncSkip.delete(d.syncToggle) : S.syncSkip.add(d.syncToggle); render(); },
+  syncResetnote: d => { delete S.syncText[d.syncResetnote]; render(); },
+  syncUseall: () => { S.syncSkip.clear(); render(); },
+  syncGo: async () => {
+    if (S.syncBusy || S.syncApply) return;
+    const c = fn()?.choice, f = atlasFrame, chosen = S.syncRows.filter(r => !S.syncSkip.has(r.key));
+    if (!c || !f || !chosen.length) return;
+    S.syncApply = true; S.syncError = ''; render();
+    try {
+      const adds = [], removes = [], notes = {};
+      for (const r of chosen) {
+        if (r.type === 'add') adds.push(r.id);
+        else if (r.type === 'remove') removes.push(r.id);
+        else notes[r.id] = syncText(r);
+      }
+      let where = '浮标';
+      if (S.syncDir === 'toMap') {
+        const kept = await atlasAsk('applyState', { add: adds, remove: removes, notes }, f);
+        if (!kept?.saved) throw new Error('Gucia地图 里的进度没能保存');
+        where = '地图';
+        const changed = {};
+        for (const id of Object.keys(notes)) if (notes[id] !== String((c.notes || {})[id] || '')) changed[id] = notes[id];
+        if (Object.keys(changed).length) tell({ do: 'page', plugin: fn().id, id: 'atlas', value: { add: [], remove: [], notes: changed } });
+      } else {
+        if (Object.keys(notes).length) {
+          const kept = await atlasAsk('applyNotes', { set: notes }, f);
+          if (!kept?.saved) throw new Error('Gucia地图 里的备注没能保存');
+        }
+        tell({ do: 'page', plugin: fn().id, id: 'atlas', value: { add: adds, remove: removes, notes } });
+      }
+      clearTimeout(take.note);
+      Object.assign(S, { sync: false, syncApply: false, syncKind: 'all', syncSkip: new Set(), syncText: {}, syncRows: [], note: `已同步 ${chosen.length} 项到${where}` });
+      render(); take.note = setTimeout(() => { S.note = ''; render(); }, 6000);
+    } catch (e) {
+      S.syncApply = false; S.syncError = `同步没有完成：${String(e.message || e)}`; render();
+    }
+  },
   again: d => tell({ do: 'again', plugin: d.again }),
   area: d => area(d.area, false), only: d => area(d.only, true),
   more: d => { S.more.has(d.more) ? S.more.delete(d.more) : S.more.add(d.more); render(); },
@@ -510,7 +733,7 @@ document.addEventListener('pointerdown', e => { down = e.target; }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
   if (S.menu && !d?.menu && d?.remove === undefined) { S.menu = ''; render(); if (!b) return; }
-  if (!b) { if (S.add || M.guests.now) return; if (S.info && !S.sure) return e.target === over && down === over && DO.shut(); if (S.notes) return e.target === over && down === over && DO.notes(); if (S.fb) return e.target === over && down === over && DO.feedback(); if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
+  if (!b) { if (S.add || M.guests.now) return; if (S.info && !S.sure) return e.target === over && down === over && DO.shut(); if (S.notes) return e.target === over && down === over && DO.notes(); if (S.fb) return e.target === over && down === over && DO.feedback(); if (S.sync) return e.target === over && down === over && DO.syncClose(); if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
   if (S.key && !d.key) { S.key = null; if (!Object.keys(d).length) render(); }
   if (b.id === 'x') kept();
   if (b.id === 'x') return tell({ do: 'close' });
@@ -529,6 +752,7 @@ document.addEventListener('input', e => {
   const i = e.target;
   if (i.id === 'repo') { S.repo = i.value; return sendable(); }
   if (i.id === 'words' || i.id === 'contact') { S[i.id] = i.value; sendable(); return keep(); }
+  if (i.dataset.syncNote) { S.syncText[i.dataset.syncNote] = i.value; return; }
   if (!i.dataset.slide) return;
   S.drag = true; i.nextElementSibling.textContent = i.value + '%';
   const p = chosenPanel(), v = n => $(`[data-slide=${n}]`).value / 100;

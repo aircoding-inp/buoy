@@ -61,8 +61,10 @@ pub fn page(name: &str, payload: &str) -> Result<(), String> {
         "home@1" => form(&v, name, "number:n note:t"),
         "said@1" => form(&v, name, "text:t"),
         "choice@1" => {
-            form(&v, name, "number:l areas:l groups:l recent:l? export:t?")?;
+            form(&v, name, "number:l areas:l groups:l recent:l? export:t? got:l? notes:o?")?;
             each(&v, name, "recent", "id:t name:t area:t image:t at:n")?;
+            if v.get("got").is_some_and(|got| got.as_array().is_none_or(|ids| ids.iter().any(|id| !id.is_string()))) { return Err(format!("{name}: `got` is not a list of ids")); }
+            if v.get("notes").is_some_and(|notes| notes.as_object().is_none_or(|notes| notes.values().any(|note| !note.is_string()))) { return Err(format!("{name}: `notes` is not a map of texts")); }
             if v["number"].as_array().is_none_or(|n| n.len() != 2 || n.iter().any(|n| !n.is_number())) { return Err(format!("{name}: `number` is [collected, total]")); }
             each(&v, name, "areas", "id:t name:t in:t got:n all:n left:n? on:b")?;
             each(&v, name, "groups", "name:t kinds:l")?;
@@ -85,6 +87,7 @@ fn form(v: &Value, at: &str, names: &str) -> Result<(), String> {
             (Some(v), "t") => (v.is_string(), "a text"),
             (Some(v), "n") => (v.is_number(), "a number"),
             (Some(v), "b") => (v.is_boolean(), "true or false"),
+            (Some(v), "o") => (v.is_object(), "an object"),
             (Some(v), _) => (v.is_array(), "a list"),
         };
         if !ok { return Err(format!("{at}: `{n}` is not {want}")); }
