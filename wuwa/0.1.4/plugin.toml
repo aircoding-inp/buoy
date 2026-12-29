@@ -1,6 +1,6 @@
 id = "wuwa"
 name = "鸣潮"
-version = "0.1.3"
+version = "0.1.4"
 interface = "0.3.3"
 
 gives = ["position@1", "walking@1", "places@1", "map@1"]
