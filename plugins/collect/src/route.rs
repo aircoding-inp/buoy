@@ -21,6 +21,9 @@ const SPEED: f64 = 10.0;
 const CLEARLY: f64 = 4.7;
 /// Differences in height below this are not worth telling.
 const LEVEL: f64 = 3.0;
+/// Whoever has come so far away from where something fled, or has not caught it in so long, has given it up.
+const GIVEN_UP: f64 = 400.0;
+const CHASE_MS: u64 = 120_000;
 const PHOTO_MS: u64 = 8000;
 const NOTICE_MS: u64 = 3000;
 /// So long after another place was collected by mistake and taken back the key means the target.
@@ -64,6 +67,10 @@ pub struct View {
     /// In another world: neither way nor distance says anything.
     pub apart: bool,
     pub metres: f64,
+    /// It has fled, and nobody knows where it is.
+    pub fled: bool,
+    /// The player holds on to it.
+    pub locked: bool,
     /// Clockwise from where the player looks.
     pub turn: f64,
     /// Higher than the last place that was collected.
@@ -86,6 +93,10 @@ pub struct Route {
     turn: f64,
     fresh: bool,
     pub arrived: bool,
+    /// The target flees, and he is after it: since when, and from where.
+    chase: Option<(u64, Spot)>,
+    /// The player wants no other target until this one is done.
+    pub locked: bool,
     /// The way leads through an entrance; then `near` and `photo` are about that.
     through: bool,
     near: Option<u64>,
@@ -101,7 +112,7 @@ pub struct Route {
 
 impl Route {
     pub fn new(d: Rc<Data>) -> Route {
-        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
     /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
@@ -111,7 +122,11 @@ impl Route {
 
     fn begin_leg(&mut self) {
         (self.arrived, self.through, self.near, self.photo, self.meant, self.closest, self.planned) = (false, false, None, None, None, f64::INFINITY, None);
+        (self.chase, self.locked) = (None, false);
     }
+    /// Nothing but the player changes the target.
+    fn held(&self) -> bool { self.locked || self.chase.is_some() }
+    pub fn turn_lock(&mut self) { self.locked = !self.locked && self.target().is_some(); }
 
     /// Takes in where the player is, if that is known, and what is open; plans anew if that changes the best order.
     pub fn tick(&mut self, now: u64, pose: Option<(Spot, f64)>, m: &Marked) {
@@ -173,6 +188,7 @@ impl Route {
         let nearest = || (0..open.len()).filter(|&i| open[i]).map(|i| (d.walk_to(here, i), d.places[i].area)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1);
         let around = d.area_at(here).filter(has).or_else(|| if d.has_shapes() { None } else { nearest() });
         if let Some(now) = self.area.filter(has) {
+            if self.held() { return Some(now); }
             let off = self.target().is_some_and(|t| d.apart(here, self.at(t)) && around.or_else(nearest).is_some_and(|a| a != now)) || self.target().is_some_and(|t| around.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF);
             if !off { return Some(now); }
         }
@@ -203,11 +219,13 @@ impl Route {
         let others: Vec<usize> = pool.iter().copied().filter(|&i| i != t).collect();
         let mut keep = vec![t];
         keep.extend(self.short(self.at(t), &others, kicks));
-        if !self.arrived && self.long(here, &keep) - self.long(here, &new) > SAVES { self.order = new; self.begin_leg(); } else { self.order = keep; }
+        if !self.arrived && !self.held() && self.long(here, &keep) - self.long(here, &new) > SAVES { self.order = new; self.begin_leg(); } else { self.order = keep; }
     }
 
     fn arrive(&mut self, here: &Spot, now: u64) {
         let Some(t) = self.target() else { return };
+        self.chase = self.chase.filter(|(since, from)| now < since + CHASE_MS && !self.d.apart(here, from) && here.flat(from) <= GIVEN_UP);
+        if self.chase.is_some() { return }
         let gate = self.d.gate_to(here, t);
         if self.through != gate.is_some() { (self.through, self.near, self.photo) = (gate.is_some(), None, None); }
         // An entrance is near only from outside: from inside it looks different.
@@ -217,6 +235,7 @@ impl Route {
         let near = away <= more + if self.near.is_some() { NO_LONGER_NEAR } else { NEAR };
         if near && self.near.is_none() { self.photo_until = now + PHOTO_MS; }
         self.near = near.then(|| self.near.unwrap_or(now));
+        if self.arrived && self.d.kinds[self.d.places[t].kind].flees { self.chase = Some((now, *here)); }
     }
 
     /// What the key means: the target or, away from it, the place he stands at.
@@ -224,7 +243,7 @@ impl Route {
         let (d, target) = (&self.d, self.target());
         let Some(here) = self.here.filter(|_| self.fresh) else { return target };
         let away = |i: usize| d.away(&here, self.at(i));
-        if self.meant.is_some() || target.is_some_and(|t| away(t) <= self.reach(t)) { return target; }
+        if self.meant.is_some() || self.chase.is_some() || target.is_some_and(|t| away(t) <= self.reach(t)) { return target; }
         let reach = target.map_or(ARRIVE, |t| (away(t) - CLEARLY).min(ARRIVE));
         (0..d.places.len()).filter(|&i| m.left(i) && away(i) <= reach).min_by(|&a, &b| away(a).total_cmp(&away(b)))
             // At a chest that has opened, what unlocks it is done too.
@@ -243,7 +262,7 @@ impl Route {
         let later = places.iter().copied().filter(|&i| m.later[i]).collect();
         let target = self.target();
         // Told if he may not have meant it: another place, or a target that is still far off.
-        if target != Some(place) || !self.here.is_some_and(|h| d.away(&h, self.at(place)) <= self.reach(place) - ARRIVE + LEAVE) { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); }
+        if target != Some(place) || self.chase.is_none() && !self.here.is_some_and(|h| d.away(&h, self.at(place)) <= self.reach(place) - ARRIVE + LEAVE) { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); }
         if target == Some(place) { self.begin_leg(); } else { self.planned = None; }
         self.order.retain(|&i| i != place);
         self.history.push(Step { place, target, here: self.here, undone: Undone::Collected { places: places.clone(), later } });
@@ -275,7 +294,7 @@ impl Route {
             let leads = self.target();
             // What it had unlocked is shut again, and the route leads where it did before.
             self.order.retain(|&i| d.places[i].opened_by != Some(place));
-            if let Some(at) = self.order.iter().position(|&i| Some(i) == target) { self.order[..=at].rotate_right(1); }
+            if !self.held() && let Some(at) = self.order.iter().position(|&i| Some(i) == target) { self.order[..=at].rotate_right(1); }
             if self.target() != leads { self.begin_leg(); }
             if self.area == Some(d.places[place].area) { self.order.push(place); }
             self.meant = then.filter(|t| self.here.is_some_and(|h| d.away(&h, t) <= ARRIVE)).map(|t| (now + MEANT_MS, t)).or(meant);
@@ -288,7 +307,14 @@ impl Route {
     fn photo_open(&self, now: u64, mode: Photo) -> bool {
         self.photo.unwrap_or(match mode { Photo::Brief => self.near.is_some() && now < self.photo_until, Photo::Near => self.near.is_some(), Photo::Key => false })
     }
-    pub fn turn_photo(&mut self, now: u64, mode: Photo) { self.photo = Some(!self.photo_open(now, mode)); }
+    /// Of an entrance ahead, or of the target.
+    fn photo_of(&self, target: usize, gate: Option<usize>) -> &str { gate.map_or(&self.d.places[target].photo, |g| &self.d.entrances[g].photo) }
+    pub fn turn_photo(&mut self, now: u64, mode: Photo) {
+        let Some(t) = self.target() else { return };
+        if !self.photo_of(t, self.gate()).is_empty() { self.photo = Some(!self.photo_open(now, mode)); return }
+        self.photo = Some(true);
+        self.notice = Some((now + NOTICE_MS, "这里没有照片".into()));
+    }
     /// The picture has only just come: its time begins now.
     pub fn photo_came(&mut self, now: u64) { if now < self.photo_until { self.photo_until = now + PHOTO_MS; } }
     /// Pictures that may be needed soon: of the entrance ahead and of the next places.
@@ -306,10 +332,11 @@ impl Route {
         let d = &self.d;
         let (here, target) = (self.here?, self.target()?);
         let p = &d.places[target];
-        let gate = d.gate_to(&here, target);
+        let fled = self.chase.is_some();
+        let gate = d.gate_to(&here, target).filter(|_| !fled);
+        let photo = self.photo_of(target, gate);
         let goal = gate.map_or(&p.at, |g| &d.entrances[g].at);
         let mut tips = vec![];
-        let mut photo = &p.photo;
         // Who asks for the photo also asks how it is done.
         let asked = self.photo == Some(true);
         match gate {
@@ -323,18 +350,17 @@ impl Route {
             }
             Some(g) => {
                 let e = &d.entrances[g];
-                photo = &e.photo;
                 // From inside he sees the exit.
                 if d.group(&here) == d.group(&e.at) { tips.push(&e.way); if self.near.is_some() { tips.push(&e.tip); } }
             }
         }
         Some(View {
-            target, arrived: self.arrived, gate, floors: d.floors(&here, &p.at).unwrap_or(0), metres: here.flat(goal),
+            target, arrived: self.arrived, fled, locked: self.locked, gate, floors: if fled { 0 } else { d.floors(&here, &p.at).unwrap_or(0) }, metres: here.flat(goal),
             turn: ((goal.x - here.x).atan2(here.y - goal.y).to_degrees() - self.turn).rem_euclid(360.0),
             climb: self.from.and_then(|f| Some((p.at.z? - self.at(f).z?).round() as i32)).filter(|c| c.abs() as f64 >= LEVEL),
-            left: self.order.len() + self.later, apart: d.apart(&here, &p.at),
+            left: self.order.len() + self.later, apart: !fled && d.apart(&here, &p.at),
             tips: tips.into_iter().filter(|t| !t.is_empty()).cloned().collect(),
-            photo: (self.photo_open(now, mode) && !photo.is_empty()).then(|| photo.clone()),
+            photo: (self.photo_open(now, mode) && !photo.is_empty() && (!fled || asked)).then(|| photo.to_string()),
             notice: self.notice.as_ref().filter(|n| now < n.0).map(|n| n.1.clone()),
         })
     }
@@ -343,7 +369,8 @@ impl Route {
     pub fn marks(&self, most: usize) -> Vec<Vec<Mark>> {
         let d = &self.d;
         let mut all: Vec<Vec<Mark>> = d.charts.iter().map(|_| vec![]).collect();
-        let Some(here) = self.here else { return all };
+        // Behind what has fled no way leads on to the next.
+        let Some(here) = self.here.filter(|_| self.chase.is_none()) else { return all };
         let mut put = |on: &Spot, at: &Spot, what: What| for c in on.charts() {
             let m = Mark { x: at.x, y: at.y, what };
             if all[c].last() != Some(&m) { all[c].push(m); }
@@ -385,7 +412,7 @@ mod tests {
         }).collect();
         let d = Data::read(json!({
             "charts": [{ "id": "street" }, { "id": "b1", "floor": "B1", "area": "S" }, { "id": "b2", "floor": "B2", "area": "S" }],
-            "kinds": [{ "id": "chest", "name": "箱" }], "skills": { "lock": "撬" },
+            "kinds": [{ "id": "chest", "name": "箱" }, { "id": "cell", "name": "电胞", "flees": true }], "skills": { "lock": "撬" },
             "areas": [{ "id": "A", "shape": square(0.0) }, { "id": "B", "shape": square(400.0) }, { "id": "S", "in": "A" }],
             "entrances": [{ "id": "E1", "chart": "street", "x": 40, "y": 40, "to": "S", "photo": "E1.jpg", "way": "院子里", "tip": "移开井盖" }, { "id": "E2", "chart": "street", "x": 360, "y": 360, "to": "S" }],
             "places": all,
@@ -551,6 +578,92 @@ mod tests {
         assert_eq!(p.collect(), ["r"]);
         assert_eq!((p.view().notice, p.target()), (None, "a"), "he was there, so nothing has to be told");
         assert!(!p.at(368.0, 200.0).view().arrived, "another place is where it is");
+    }
+
+    /// A row of chests along the way, and one thing among them that runs.
+    fn cells() -> Player {
+        let mut all: Vec<Value> = (0..60).map(|i| at(&format!("c{i}"), 30.0 + (i % 10) as f64 * 37.0, 20.0 + (i / 10) as f64 * 61.0)).collect();
+        all.push(with(at("cell", 200.0, 200.0), json!({ "kind": "cell" })));
+        town(&all)
+    }
+    #[test]
+    fn what_flees_stays_the_target() {
+        for speed in [6.0, 12.0] { for way in 0..8 {
+            let mut p = cells();
+            p.at(200.0, 200.0);
+            assert_eq!(p.target(), "cell");
+            let mut changes = 0;
+            for i in 1..=150 {
+                let (t, h) = (i as f64 / 10.0, p.r.here.unwrap());
+                // Around corners: it turns to and fro.
+                let a = way as f64 * std::f64::consts::FRAC_PI_4 + (t / 3.0).sin() * 0.9;
+                p.now += 100;
+                p.r.tick(p.now, Some((Spot { x: h.x + a.sin() * speed / 10.0, y: h.y - a.cos() * speed / 10.0, ..h }, 0.0)), &p.m);
+                changes += (p.target() != "cell") as u32;
+            }
+            assert_eq!(changes, 0, "{speed} m/s, {way}");
+            let v = p.view();
+            assert!(v.fled && v.arrived && v.gate.is_none() && v.photo.is_none() && p.marks("street").is_empty(), "nothing points at where it was");
+            assert_eq!(p.collect(), ["cell"], "wherever he has caught it");
+            assert!(p.view().notice.is_none() && !p.view().fled && p.target() != "cell");
+        } }
+        // Put off, or left behind, it is over.
+        let mut p = cells();
+        p.at(200.0, 200.0).put_off();
+        assert!(p.target() != "cell" && !p.view().fled);
+        let mut p = cells();
+        p.at(200.0, 200.0);
+        p.now += CHASE_MS;
+        assert!(p.at(200.0, 20.0).view().metres < 40.0 && p.target() != "cell", "a chest in front of him again");
+        let mut p = cells();
+        p.at(200.0, 200.0).at(200.0, 200.0 + GIVEN_UP - 1.0);
+        assert_eq!(p.target(), "cell");
+        p.at(200.0, 200.0 + GIVEN_UP + 1.0);
+        assert!(!p.view().fled);
+        // A chest that he walks past is no such thing.
+        let mut p = town(&[at("a", 100.0, 200.0), at("b", 200.0, 200.0)]);
+        p.at(100.0, 200.0).at(190.0, 200.0);
+        assert_eq!(p.target(), "b");
+    }
+
+    #[test]
+    fn a_locked_target_stays() {
+        let town = || town(&[at("a", 100.0, 200.0), at("b", 200.0, 200.0), with(at("n", 600.0, 200.0), json!({ "area": "B" }))]);
+        let mut p = town();
+        p.at(90.0, 200.0);
+        p.r.turn_lock();
+        for (x, y) in [(199.0, 200.0), (380.0, 20.0), (599.0, 200.0), (799.0, 399.0)] {
+            p.at(x, y);
+            assert_eq!((p.target(), p.view().locked, p.view().left), ("a", true, 2), "at {x}, {y}");
+        }
+        // What he takes on the way changes nothing.
+        p.at(200.0, 200.0);
+        assert_eq!(p.collect(), ["b"]);
+        assert!(p.target() == "a" && p.view().locked);
+        assert!(p.undo() && p.target() == "a" && p.view().locked);
+        p.at(100.0, 200.0);
+        assert_eq!(p.collect(), ["a"]);
+        assert!(p.target() == "b" && !p.view().locked);
+        p.r.turn_lock();
+        p.put_off();
+        assert!(p.target() == "n" && !p.view().locked);
+        // And let go again he is led on.
+        let mut p = town();
+        p.at(90.0, 200.0);
+        p.r.turn_lock();
+        p.at(599.0, 200.0);
+        p.r.turn_lock();
+        p.at(598.0, 200.0);
+        assert_eq!((p.target(), p.view().locked), ("n", false));
+    }
+
+    #[test]
+    fn a_place_without_a_photo() {
+        let mut p = town(&[with(at("a", 100.0, 200.0), json!({ "photo": "" }))]);
+        p.at(60.0, 200.0);
+        for _ in 0..2 { p.r.turn_photo(p.now, Photo::Brief); assert_eq!((p.view().photo, p.view().notice.as_deref()), (None, Some("这里没有照片"))); }
+        p.now += NOTICE_MS;
+        assert_eq!(p.view().notice, None);
     }
 
     #[test]

@@ -15,6 +15,8 @@ const UNITS: f64 = 100.0;
 const SAME: f64 = 60.0;
 /// The map leaves this kind switched off. It counts for a district like the others, but the map knows only the area of each.
 const RUMOUR: &str = "explore_rumor";
+/// 电胞: runs away as soon as he comes to it, and he has to catch it.
+const CELL: &str = "explore_cell";
 /// How the map numbers its points. It reads only files with progress that say so.
 const NUMBERS: (&str, &str) = ("__idScheme", "region-blocks-v1");
 
@@ -104,10 +106,23 @@ fn heights(routes: &Value) -> HashMap<&str, f64> {
 pub struct Made { pub places: String, /// For the source of the photos: the name of each and its address.
     pub photos: String }
 
+/// Of `{with keys|by touching}` the one that fits the player.
+fn said(t: &str, touch: bool) -> String {
+    let mut all = t.split('{');
+    let mut out = all.next().unwrap_or("").to_string();
+    for part in all {
+        match part.split_once('|').and_then(|(keys, rest)| Some((keys, rest.split_once('}')?))).filter(|(keys, _)| !keys.contains(['"', '\n'])) {
+            Some((keys, (hand, rest))) => out.extend([if touch { hand } else { keys }, rest]),
+            None => out.extend(["{", part]),
+        }
+    }
+    out
+}
+
 /// From the three scripts of the map: its points, its sewers, its routes.
-pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
+pub fn make(data: &str, indoor: &str, routes: &str, touch: bool) -> Result<Made, String> {
     let table = |t: &str| json::from_str::<Value>(t).map_err(|e| e.to_string());
-    let (tips, opens, levels, looks_like, own_heights) = (table(include_str!("tables/tips.json"))?, table(include_str!("tables/opens.json"))?, table(include_str!("tables/levels.json"))?, table(include_str!("tables/alike.json"))?, table(include_str!("tables/heights.json"))?);
+    let (tips, opens, levels, looks_like, own_heights) = (table(&said(include_str!("tables/tips.json"), touch))?, table(include_str!("tables/opens.json"))?, table(include_str!("tables/levels.json"))?, table(include_str!("tables/alike.json"))?, table(include_str!("tables/heights.json"))?);
     let (indoor, routes) = (assigned(indoor, "window.INDOOR")?, assigned(routes, "const SURFACE_ROUTES")?);
     let heights = heights(&routes);
     let Value::Array(mut points) = assigned(data, "const markersData")? else { return Err("markersData is no list".into()) };
@@ -152,6 +167,7 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
         if c["id"] == "gather" { k["again"] = true.into(); }
         // The picture of it that goes with the others is no cut-out, so this one is our own.
         if i["id"] == RUMOUR { k["aside"] = true.into(); k["image"] = "looks/rumour.png".into(); }
+        if i["id"] == CELL { k["flees"] = true.into(); }
         k
     })).collect();
     let known: BTreeSet<&str> = kinds.iter().map(|k| text(k, "id")).collect();
@@ -227,7 +243,7 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
 mod tests {
     use super::*;
 
-    const DATA: &str = r#"const categories = [{"id":"chest","name":"宝箱","items":[{"id":"chest_safe","name":"保险箱"},{"id":"talk","name":"对话","visible":false},{"id":"explore_rumor","name":"流言","visible":false}]}];
+    const DATA: &str = r#"const categories = [{"id":"chest","name":"宝箱","items":[{"id":"chest_safe","name":"保险箱"},{"id":"talk","name":"对话","visible":false},{"id":"explore_rumor","name":"流言","visible":false},{"id":"explore_cell","name":"电胞"}]}];
 const markersData = [{"id":"SF9901","itemId":"chest_safe","name":"保险箱-甲区","region":"甲区","pos":[4095,2],"title":"密码：0123","image":"./assets/图 1.webp"},
 {"id":"SF9902","itemId":"chest_safe","name":"保险箱-甲区·下水道","region":"","pos":[1,1],"indoor":{"s":"tower","f":"floor_11602","x":10,"y":20}},
 {"id":"T1","itemId":"talk","name":"对话","pos":[1,1]},
@@ -237,8 +253,17 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
     const INDOOR: &str = r#"window.INDOOR = {"scenes":[{"id":"tower","name":"甲区·下水道","floors":[{"id":"floor_11602"}],"entries":[{"id":"E","pos":[4094,4]}]}]};"#;
 
     #[test]
+    fn a_phone_has_no_keys() {
+        assert_eq!(said(r#"{ "a": "{按 F |}打开", "b": { "c": "{左|右}键" } }"#, true), r#"{ "a": "打开", "b": { "c": "右键" } }"#);
+        let tips = |touch| said(include_str!("tables/tips.json"), touch);
+        let words = tips(true);
+        assert!(json::from_str::<Value>(&words).is_ok() && json::from_str::<Value>(&tips(false)).is_ok());
+        for key in ["左键", "右键", "鼠标", "空格", "按 F", "W/S", "P 重置", "按键", "|"] { assert!(!words.contains(key), "{key}"); }
+        assert!(tips(false).contains("长按左键抓住绿球，沿槽推进金圈，别碰红球；P 重置") && !tips(false).contains('|'));
+    }
+    #[test]
     fn a_small_map() {
-        let m = make(DATA, INDOOR, r#"const SURFACE_ROUTES = {"甲区":[{"pin":"SF9901","z":1250,"stops":[["SF9902",-300],["SF9901",7]]}]};"#).unwrap();
+        let m = make(DATA, INDOOR, r#"const SURFACE_ROUTES = {"甲区":[{"pin":"SF9901","z":1250,"stops":[["SF9902",-300],["SF9901",7]]}]};"#, false).unwrap();
         let v: Value = json::from_str(&m.places).unwrap();
         let at = |id: &str| list(&v, "places").iter().find(|p| p["id"] == id).unwrap();
         assert_eq!((&at("SF9901")["area"], &at("SF9901")["x"], &at("SF9901")["y"], &at("SF9901")["z"], &at("SF9901")["code"][0]), (&json!("a"), &json!(0.78), &json!(0.39), &json!(12.5), &json!("0123")));
@@ -246,10 +271,11 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
         assert_eq!((&at("RM1")["name"], &at("RM1")["at"], &at("RM1")["within"]), (&json!("招聘启事"), &json!("流言"), &json!(4.0)));
         assert_eq!((&at("RM2")["name"], &at("RM2")["at"], &at("RM2")["within"]), (&json!("流言"), &Value::Null, &Value::Null));
         assert!(v["kinds"][1]["aside"] == true && v["kinds"][0]["aside"] == Value::Null);
+        assert!(v["kinds"][2]["flees"] == true && v["kinds"][0]["flees"] == Value::Null);
         assert!(!m.places.contains("T1") && v["areas"][1]["in"] == "a" && v["charts"][1]["floor"] == "B2" && v["entrances"][0]["to"] == "tower");
         assert_eq!(v["progress"], json!({ "head": { "__idScheme": "region-blocks-v1" }, "same": { "EG0901": "EG0902", "DZ0601": "DZ0602" } }));
         assert_eq!(m.photos, "photos/SF9901.webp\tassets/%E5%9B%BE%201.webp\n");
-        assert!(make("", INDOOR, "").is_err());
+        assert!(make("", INDOOR, "", false).is_err());
     }
 
     /// The real one, where it is there.
@@ -258,7 +284,7 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/silver/data/map/map");
         let read = |f: &str| std::fs::read_to_string(dir.join(f));
         let (Ok(data), Ok(indoor), Ok(routes)) = (read("data.js"), read("indoor-data.js"), read("surface-routes.js")) else { return println!("no map on this PC") };
-        let m = make(&data, &indoor, &routes).unwrap();
+        let m = make(&data, &indoor, &routes, false).unwrap();
         let v: Value = json::from_str(&m.places).unwrap();
         let n = |k: &str| list(&v, k).len();
         assert_eq!((n("charts"), n("kinds"), n("areas"), n("entrances"), n("places")), (8, 33, 16, 12, 1588));

@@ -3,29 +3,19 @@
 //! A panel is as wide and as high as its pieces need, at most its `area`, and stands at that side of it from which the
 //! area is measured. What is too long ends in "…", and if all is too high it is drawn smaller.
 
-use super::skin::{Skin, Text};
+use super::canvas::{Fonts, Result, Words};
+pub use super::canvas::Spot;
+use super::skin::Skin;
 use crate::contract::Corner;
 use crate::overlay::{Own, Panel, Piece};
 use crate::picture;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use windows::Win32::Graphics::DirectWrite::*;
-use windows::core::{BOOL, HSTRING, Interface, Result, w};
-
-/// Pixels of the game's picture.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Spot { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
-
-impl Spot {
-    pub fn right(&self) -> f32 { self.x + self.w }
-    pub fn bottom(&self) -> f32 { self.y + self.h }
-    pub fn less(&self, by: f32) -> Spot { Spot { x: self.x + by, y: self.y + by, w: (self.w - 2.0 * by).max(0.0), h: (self.h - 2.0 * by).max(0.0) } }
-}
 
 #[derive(Debug)]
 pub enum Item {
     /// `look` is a word for text, or "key".
-    Text { at: Spot, text: IDWriteTextLayout, look: &'static str },
+    Text { at: Spot, text: Words, look: &'static str },
     Key { at: Spot },
     Icon { at: Spot, file: String },
     Photo { at: Spot, file: String },
@@ -44,10 +34,7 @@ impl Laid {
         let mut all = vec![];
         for i in &self.items {
             let Item::Text { text, look, .. } = i else { continue };
-            let mut lines = [DWRITE_LINE_METRICS::default(); 16];
-            let mut n = 0;
-            // SAFETY: a plain call; with more lines than there is room for it gives an error, and those are no single line that was cut.
-            if unsafe { text.GetLineMetrics(Some(&mut lines), &mut n) }.is_ok() && lines[..n as usize].iter().any(|l| l.isTrimmed.as_bool()) {
+            if text.cut() {
                 all.push((*look, format!("a `{look}` is wider than there is room for and ends in \"…\"")));
             }
         }
@@ -59,71 +46,6 @@ impl Laid {
     pub fn all(&self) -> Spot {
         let outline = self.items.iter().find_map(|i| match i { Item::Outline { at, .. } => Some(*at), _ => None });
         outline.or(self.plate).or(self.items.first().map(|i| match i { Item::Photo { at, .. } | Item::Text { at, .. } | Item::Key { at } | Item::Icon { at, .. } | Item::Arrow { at, .. } | Item::Line { at } | Item::Outline { at, .. } => *at })).unwrap_or_default()
-    }
-}
-
-/// Height of a line of text for a size of 1, and where in it the letters stand. The same for every font, so that a panel
-/// does not depend on which one is installed.
-const LINE: f32 = 1.3;
-const BASE: f32 = 1.03;
-
-pub struct Fonts { dw: IDWriteFactory, there: IDWriteFontCollection, formats: RefCell<HashMap<(Vec<String>, i32, u32, bool), IDWriteTextFormat>> }
-
-impl Fonts {
-    pub fn new() -> Result<Fonts> {
-        // SAFETY: plain calls; what they give is counted by the wrappers.
-        unsafe {
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let mut there = None;
-            dw.GetSystemFontCollection(&mut there, false)?;
-            Ok(Fonts { dw, there: there.ok_or(windows::Win32::Foundation::E_FAIL)?, formats: Default::default() })
-        }
-    }
-    fn format(&self, t: &Text, size: f32, wraps: bool) -> Result<IDWriteTextFormat> {
-        let key = (t.font.clone(), t.weight, size.to_bits(), wraps);
-        if let Some(f) = self.formats.borrow().get(&key) { return Ok(f.clone()); }
-        // SAFETY: as above; the names outlive the calls.
-        let f = unsafe {
-            let installed = |n: &&String| { let (mut i, mut yes) = (0, BOOL(0)); self.there.FindFamilyName(&HSTRING::from(n.as_str()), &mut i, &mut yes).is_ok() && yes.as_bool() };
-            let name = t.font.iter().find(installed).map_or("Microsoft YaHei UI", |n| n.as_str());
-            let f = self.dw.CreateTextFormat(&HSTRING::from(name), None, DWRITE_FONT_WEIGHT(t.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("zh-cn"))?;
-            // Letters it lacks come from the next one named, and only then from where Windows takes them.
-            let others: Vec<HSTRING> = t.font.iter().filter(installed).skip(1).map(|n| HSTRING::from(n.as_str())).collect();
-            if !others.is_empty() {
-                let more: IDWriteFactory2 = self.dw.cast()?;
-                let b = more.CreateFontFallbackBuilder()?;
-                b.AddMapping(&[DWRITE_UNICODE_RANGE { first: 0, last: 0x10ffff }], &others.iter().map(|n| n.as_ptr()).collect::<Vec<_>>(), None, None, None, 1.0)?;
-                b.AddMappings(&more.GetSystemFontFallback()?)?;
-                f.cast::<IDWriteTextFormat1>()?.SetFontFallback(&b.CreateFontFallback()?)?;
-            }
-            f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * LINE, size * BASE)?;
-            f.SetWordWrapping(if wraps { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
-            f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &self.dw.CreateEllipsisTrimmingSign(&f)?)?;
-            f
-        };
-        let mut all = self.formats.borrow_mut();
-        // A panel that is dragged larger and smaller passes many sizes.
-        if all.len() > 200 { all.clear(); }
-        all.insert(key, f.clone());
-        Ok(f)
-    }
-    /// The text in at most this width, and how much of it it takes.
-    pub fn text(&self, t: &Text, text: &str, k: f32, most: f32, wraps: bool) -> Result<(IDWriteTextLayout, f32, f32)> {
-        let most = most.clamp(1.0, 16384.0);
-        let u: Vec<u16> = text.encode_utf16().collect();
-        // SAFETY: as above.
-        unsafe {
-            let l = self.dw.CreateTextLayout(&u, &self.format(t, t.size * k, wraps)?, most, 16384.0)?;
-            // Digits of one width, or a number that counts would tremble; and of one height.
-            let figures = self.dw.CreateTypography()?;
-            for f in [DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_FEATURE_TAG_LINING_FIGURES] { figures.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: f, parameter: 1 })?; }
-            l.SetTypography(&figures, DWRITE_TEXT_RANGE { startPosition: 0, length: u.len() as u32 })?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            l.GetMetrics(&mut m)?;
-            let width = m.widthIncludingTrailingWhitespace.min(most).ceil();
-            l.SetMaxWidth(width.max(1.0))?;
-            Ok((l, width, (m.lineCount.max(1) as f32 * t.size * k * LINE).ceil()))
-        }
     }
 }
 
@@ -225,7 +147,7 @@ impl Work<'_> {
         let whole = matches!(n, Node::Box { .. }) && n.wide();
         let own = if whole { Spot { h, ..at } } else { Spot { x: (at.x + (at.w - w) * side).round(), y: at.y, w, h } };
         match n {
-            Node::Piece(Piece::Text(t, look)) => { let text = self.fonts.text(self.skin.words(look), t, self.k, at.w, *look == "text")?.0; self.lean(&text, side)?; self.items.push(Item::Text { at: own, text, look }) }
+            Node::Piece(Piece::Text(t, look)) => { let mut text = self.fonts.text(self.skin.words(look), t, self.k, at.w, *look == "text")?.0; text.lean(side)?; self.items.push(Item::Text { at: own, text, look }) }
             Node::Piece(Piece::Key(_, t)) => {
                 let (text, w, h) = self.fonts.text(&self.skin.key.text, t, self.k, at.w, false)?;
                 self.items.push(Item::Key { at: own });
@@ -261,11 +183,6 @@ impl Work<'_> {
             y += h + kids.get(i + 1).map_or(0.0, |next| self.below(n, next));
         }
         Ok(())
-    }
-    /// Lines of one text among each other.
-    fn lean(&self, t: &IDWriteTextLayout, side: f32) -> Result<()> {
-        // SAFETY: a plain call.
-        unsafe { t.SetTextAlignment(if side == 0.0 { DWRITE_TEXT_ALIGNMENT_LEADING } else if side == 1.0 { DWRITE_TEXT_ALIGNMENT_TRAILING } else { DWRITE_TEXT_ALIGNMENT_CENTER }) }
     }
 }
 

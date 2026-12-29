@@ -1,7 +1,7 @@
 //! One game and its plugins: who hears what and when, and what each of them has asked for.
 //! Nothing here waits, reads the screen or calls a plugin; host.rs does.
 
-use crate::contract::{Area, Event};
+use crate::contract::{Area, Cut, Event};
 use crate::atlas::Place;
 use crate::draw::skin::Skin;
 use crate::files::{self, Far, Files, Found, Where};
@@ -31,6 +31,8 @@ pub struct Options {
     pub chosen: BTreeMap<String, String>,
     /// The game that is played. Screens of others are not looked for. None: all are.
     pub game: Option<String>,
+    /// Games keep their interface away from a phone's camera: how far is found out.
+    pub phone: bool,
 }
 
 /// The game's window.
@@ -146,11 +148,12 @@ pub struct Job { pub me: Me, pub id: String, pub near: bool, pub name: &'static 
 
 /// A look that is due.
 pub struct Want { pub at: Rect, of: Of }
-enum Of { Watch { me: Me, id: String, serial: u64 }, Screen { of: u64, look: usize } }
+enum Of { Watch { me: Me, id: String, serial: u64 }, Screen { of: u64, look: usize }, /// Everywhere that this look can be.
+    Aside { of: u64, look: usize } }
 
 impl Want {
     /// The size of the grey copy by which it is judged.
-    fn cells(&self) -> (u32, u32) { match self.of { Of::Screen { .. } => (CELLS, CELLS), Of::Watch { .. } => (self.at.w.min(64), self.at.h.min(64)) } }
+    fn cells(&self) -> (u32, u32) { match self.of { Of::Screen { .. } => (CELLS, CELLS), Of::Aside { .. } => (1, 1), Of::Watch { .. } => (self.at.w.min(64), self.at.h.min(64)) } }
 }
 /// What was taken for a look.
 pub struct Taken { shot: Shot, gray: Arc<[u8]> }
@@ -182,6 +185,7 @@ const SHARE: f64 = 0.25;
 const ANSWERS: usize = 16;
 /// How often the screens are checked.
 const SCREENS_MS: u32 = 250;
+const ASIDE_MS: u64 = 1000;
 /// In the list of times: the game is not in front.
 pub const AWAY: &str = "";
 /// How long something new may stay unwritten.
@@ -206,6 +210,8 @@ pub struct Hub {
     pub now: u64,
     pub game: Game,
     pub size: (u32, u32),
+    /// Where the overlay is in the game's picture now: nowhere, but where a system records it too.
+    pub ours: Vec<Rect>,
     pub open: BTreeSet<String>,
     /// Every screen that was open at some time.
     known: BTreeSet<String>,
@@ -225,6 +231,10 @@ pub struct Hub {
     own: BTreeMap<(String, String), Own>,
     screens: Vec<ScreenDef>,
     screens_next: u64,
+    /// How far the game's interface keeps away from the sides, how far it may, both as parts of the height, and when to look for it again.
+    inset: f32,
+    reach: f32,
+    aside_next: u64,
     /// The tick of the last capture.
     looked_on: Option<u64>,
     jobs: VecDeque<Job>,
@@ -287,7 +297,7 @@ impl Hub {
         let (kept, told) = Store::open(options.state.join("facts.bin"))?;
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let mut hub = Hub {
-            now, game: Game::Gone, size: (0, 0), open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, looked_on: None,
+            now, game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
             jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
@@ -384,12 +394,24 @@ impl Hub {
         // Not in front any more, or something of our own lies over it all the time: then without.
         if why != Why::Noted || self.game != Game::Front || tries > 20 { return Some((why, vec![])); }
         let most = self.size.0 as f32 * self.size.1 as f32 * LARGE;
+        Some((why, self.read_by_plugins().into_iter().filter(|r| r.w as f32 * r.h as f32 <= most).collect()))
+    }
+    /// Where the game's interface has this area.
+    pub fn inward(&self, a: &Area) -> Area { picture::inward(a, self.inset) }
+    pub fn edged(&self, p: &Arc<Panel>) -> Arc<Panel> { if self.inset == 0.0 { p.clone() } else { Arc::new(Panel { at: self.inward(&p.at), ..(**p).clone() }) } }
+    pub fn place(&self, a: &Area) -> Rect { picture::place(&self.inward(a), self.size) }
+    /// The parts of the picture that plugins read now, or did a moment ago.
+    fn read_by_plugins(&self) -> Vec<Rect> {
         let mut all: Vec<Rect> = vec![];
         for s in self.slots.values().filter(|s| s.awake) {
             let looks = s.looks.iter().filter(|l| self.now < l.1 + LOOKED_MS).map(|l| l.0);
-            for r in s.watches.values().map(|w| picture::place(&w.area, self.size)).chain(looks).filter_map(|r| r.inside(self.size)) { if r.w as f32 * r.h as f32 <= most && !all.contains(&r) { all.push(r); } }
+            for r in s.watches.values().map(|w| self.place(&w.area)).chain(looks).filter_map(|r| r.inside(self.size)) { if !all.contains(&r) { all.push(r); } }
         }
-        Some((why, all))
+        all
+    }
+    /// The same with what the host itself reads: where a system records the overlay too, nothing may be drawn there.
+    pub fn reads(&self) -> Vec<Rect> {
+        self.read_by_plugins().into_iter().chain(self.screens.iter().flat_map(|d| &d.looks).filter_map(|l| self.place(&l.area).inside(self.size))).collect()
     }
     /// It goes to the log, with what was just seen for it.
     pub fn keep_moment(&mut self, why: Why, mut now: Vec<Shot>) {
@@ -437,6 +459,7 @@ impl Hub {
             self.serial += 1;
             screens.push(ScreenDef { serial: self.serial, name, by: id.clone(), looks, fact: s.fact.clone(), seen: Seen { times: 0, low: 1.0, high: 0.0, open: false } });
         }
+        if self.options.phone { self.reach = manifest.game.as_ref().map_or(self.reach, |g| self.reach.max(g.inset)); }
         let skin = manifest.game.as_ref().and_then(|g| g.skin.as_ref()).map(|name| {
             let Found::Here(p) = files.find(name, |_| None) else { return Err(format!("no file \"{name}\" in the plugin's folder")) };
             std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Skin::read(&t)).map(Arc::new).map_err(|e| format!("{name}: {e}"))
@@ -576,6 +599,8 @@ impl Hub {
         if open == self.open.contains(name) { return false; }
         self.note("", || format!("{name} {}", if open { "open" } else { "closed" }));
         if open { self.open.insert(name.into()); self.known.insert(name.into()); self.begin_time(name); } else { self.open.remove(name); self.end_time(name); }
+        // What was looked at on the screen before is not read on this one.
+        for s in self.slots.values_mut() { s.looks.clear(); }
         true
     }
     fn begin_time(&mut self, what: &str) { let on = self.times.iter().rev().find(|t| t.0 == what).is_some_and(|t| t.2.is_none());
@@ -693,7 +718,7 @@ impl Hub {
     pub fn setting(&self, plugin: &str, id: &str) -> Option<&str> { self.slots.get(plugin)?.settings.get(id).map(String::as_str) }
     /// The player has moved a panel; None: back to where the plugin wants it.
     pub fn put(&mut self, plugin: &str, panel: &str, own: Option<Own>) -> Result<(), String> {
-        let own = own.map(Own::sane).filter(|o| *o != Own::default());
+        let own = own.map(Own::sane).filter(|o| *o != self.first());
         let bytes = own.map(|o| serde_json::to_vec(&o)).transpose().map_err(|e| e.to_string())?;
         self.places.set(&format!("{plugin}/{panel}"), bytes.as_deref())?;
         if self.places.changed() { self.note_unwritten(); }
@@ -702,13 +727,22 @@ impl Hub {
         self.drawn += 1;
         Ok(())
     }
-    pub fn own(&self, plugin: &str, panel: &str) -> Own { self.own.get(&(plugin.to_string(), panel.to_string())).copied().unwrap_or_default() }
+    pub fn own(&self, plugin: &str, panel: &str) -> Own { self.own.get(&(plugin.to_string(), panel.to_string())).copied().unwrap_or_else(|| self.first()) }
+    /// What a movable panel is until the player changes it. A phone is small: what is right on a monitor would be letters one millimetre high.
+    pub fn first(&self) -> Own { Own { size: if self.options.phone { 1.5 } else { 1.0 }, ..Own::default() } }
     /// What the player presses for this key of a plugin; without a plugin, of the host itself.
     pub fn press(&self, plugin: &str, id: &str) -> Option<&str> {
         if plugin.is_empty() { return self.own_keys.get(id).map(String::as_str).or(OWN.iter().find(|k| k.0 == id).map(|k| k.1)); }
         let s = self.slots.get(plugin)?;
         s.keys.get(id).or(s.manifest.key.iter().find(|k| k.id == id).map(|k| &k.default)).map(String::as_str)
     }
+    /// What stands for this key in a panel: what the player presses, or on a phone, where he touches the panel itself, what it does.
+    fn called(&self, plugin: &str, id: &str) -> Option<&str> {
+        if cfg!(windows) { return self.press(plugin, id); }
+        self.slots.get(plugin)?.manifest.key.iter().find(|k| k.id == id).map(|k| k.name.as_str())
+    }
+    /// The keys of the plugins that are awake, by plugin and id, with their names: on a phone they are buttons.
+    pub fn touches(&self) -> Vec<(String, String, String)> { self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).map(|k| (s.me.id.to_string(), k.id.clone(), k.name.clone()))).collect() }
     /// The player wants to press something else for it. Whoever had that gets what this one had.
     pub fn set_key(&mut self, plugin: &str, id: &str, press: &str) -> Result<(), String> {
         let new = keys::read(press)?;
@@ -731,9 +765,11 @@ impl Hub {
         all.retain(|_, t| keys::read(t).is_ok());
         all
     }
+    /// Whether there is a use for a key, a setting or a panel that goes `with` this fact.
+    pub fn has(&self, with: &Option<String>) -> bool { with.as_ref().is_none_or(|f| self.facts.contains_key(f)) }
     /// What the player presses for which key of which plugin, of those that are awake: the others leave it to the game.
     pub fn keys(&self) -> Vec<(keys::Press, String, String)> {
-        self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
+        self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).filter_map(|k| Some((keys::read(self.press(&s.me.id, &k.id)?).ok()?, s.me.id.to_string(), k.id.clone())))).collect()
     }
     /// The same for the keys of the host itself, by id.
     pub fn host_keys(&self) -> Vec<(keys::Press, String)> { OWN.iter().filter(|k| k.0 != "note" || self.logs()).filter_map(|k| Some((keys::read(self.press("", k.0)?).ok()?, k.0.to_string()))).collect() }
@@ -827,20 +863,51 @@ impl Hub {
         if self.looked_on == Some(tick) { return all; }
         for s in self.slots.values().filter(|s| s.awake) {
             for (id, w) in &s.watches {
-                if w.next <= tick { all.push(Want { at: picture::place(&w.area, self.size), of: Of::Watch { me: s.me.clone(), id: id.clone(), serial: w.serial } }); }
+                if w.next <= tick { all.push(Want { at: self.place(&w.area), of: Of::Watch { me: s.me.clone(), id: id.clone(), serial: w.serial } }); }
             }
         }
         if self.screens_next <= tick && self.looks_for_screens() {
             self.screens_next = tick + ticks(SCREENS_MS, self.options.every_ms);
-            for d in &self.screens { for (i, l) in d.looks.iter().enumerate() { all.push(Want { at: picture::place(&l.area, self.size), of: Of::Screen { of: d.serial, look: i } }); } }
+            for d in &self.screens { for (i, l) in d.looks.iter().enumerate() { all.push(Want { at: self.place(&l.area), of: Of::Screen { of: d.serial, look: i } }); } }
+            if self.reach > 0.0 && self.aside_next <= self.now && !self.screens.iter().any(|d| !d.looks.is_empty() && self.open.contains(&d.name)) {
+                self.aside_next = self.now + ASIDE_MS;
+                for d in &self.screens { for (i, l) in d.looks.iter().enumerate() {
+                    let (a, b) = (picture::place(&l.area, self.size), picture::place(&picture::inward(&l.area, self.reach), self.size));
+                    let x = a.x.min(b.x);
+                    all.push(Want { at: Rect { x, w: (a.right().max(b.right()) - x) as u32, ..a }, of: Of::Aside { of: d.serial, look: i } });
+                } }
+            }
         }
         if !all.is_empty() { self.looked_on = Some(tick); }
         all
+    }
+    /// How far aside all looks of a screen match, and match best.
+    fn aside(&self, all: &[(Want, Option<Taken>)]) -> Option<f32> {
+        let unit = picture::unit(self.size);
+        let mut best: Option<(f32, f32)> = None;
+        for d in &self.screens {
+            let strips: Vec<(&Look, &Shot)> = all.iter().filter_map(|(w, t)| match w.of { Of::Aside { of, look } if of == d.serial => Some((d.looks.get(look)?, &t.as_ref()?.shot)), _ => None }).collect();
+            if strips.is_empty() || strips.len() < d.looks.len() { continue; }
+            for by in (0..=(self.reach * unit) as u32).map(|px| px as f32 / unit) {
+                let worst = strips.iter().try_fold(1f32, |worst, (l, s)| {
+                    let at = picture::place(&picture::inward(&l.area, by), self.size);
+                    let score = picture::alike(&Shot { of: s.of.clone(), at }.read(Cut { x: 0, y: 0, w: at.w, h: at.h }, (CELLS, CELLS), crate::contract::Format::Gray8), &l.cells);
+                    (score >= l.score).then_some(worst.min(score))
+                });
+                if let Some(s) = worst && best.is_none_or(|b| s > b.0) { best = Some((s, by)); }
+            }
+        }
+        best.map(|b| b.1)
     }
     fn looks_for_screens(&self) -> bool { self.screens.iter().any(|d| !d.looks.is_empty()) }
     /// Judges the pictures taken for `wants`. None: that part is not in the picture.
     pub fn looked(&mut self, all: Vec<(Want, Option<Taken>)>) {
         let (now, every) = (self.now, self.options.every_ms);
+        if let Some(by) = self.aside(&all) && by != self.inset {
+            self.note("", || format!("the game's interface keeps {:.0} pixels away from the sides", by * picture::unit(self.size)));
+            // What was taken now lies where it was thought to be before.
+            (self.inset, self.screens_next) = (by, 0);
+        }
         // Of each description of a screen: whether all its looks match, and the score of the worst.
         let mut whole: BTreeMap<u64, Vec<(usize, f32)>> = BTreeMap::new();
         for (want, taken) in &all {
@@ -1078,13 +1145,15 @@ impl Hub {
         for s in self.slots.values().filter(|s| s.awake) {
             let id = s.me.id.to_string();
             // A key that does nothing is not shown, nor the words after it.
-            let dead = |p: &Piece| matches!(p, Piece::Key(k, _) if self.keys_taken.contains(&(id.clone(), k.clone())));
-            let now = |p: &Piece| match p { Piece::Key(k, _) => Piece::Key(k.clone(), self.press(&id, k).unwrap_or_default().into()), p => p.clone() };
+            let dead = |p: &Piece| matches!(p, Piece::Key(k, _) if self.keys_taken.contains(&(id.clone(), k.clone())) || s.manifest.key.iter().any(|m| m.id == *k && !self.has(&m.with)));
+            let now = |p: &Piece| match p { Piece::Key(k, _) => Piece::Key(k.clone(), self.called(&id, k).unwrap_or_default().into()), p => p.clone() };
             let left = |all: &[Piece]| all.iter().enumerate().filter(|(i, p)| !dead(p) && !(matches!(p, Piece::Text(..)) && *i > 0 && dead(&all[i - 1]))).map(|(_, p)| now(p)).collect();
             all.panels.extend(s.panels.values().map(|p| (id.clone(), if p.pieces.iter().any(|p| matches!(p, Piece::Key(..))) { Arc::new(Panel { pieces: left(&p.pieces), ..(**p).clone() }) } else { p.clone() })));
             all.views.extend(s.views.iter().map(|(k, v)| (id.clone(), k.clone(), v.clone())));
             all.marks.extend(s.marks.iter().map(|(k, m)| (id.clone(), k.clone(), m.clone())));
         }
+        for (_, p) in &mut all.panels { *p = self.edged(p); }
+        for (id, p) in all.panels.iter().filter(|p| p.1.movable) { all.own.entry((id.clone(), p.id.clone())).or_insert_with(|| self.first()); }
         if self.sign.is_some() {
             let at = Area { origin: crate::contract::Corner::Bottom, x: -0.2, y: -0.2, w: 0.4, h: 0.08 };
             all.panels.push((String::new(), Arc::new(Panel { id: "noted".into(), at, movable: false, pieces: vec![Piece::Text("已记下这一刻".into(), "text")] })));

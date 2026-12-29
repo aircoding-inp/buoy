@@ -53,6 +53,20 @@ fn at(sheet: u32, x: f64, y: f64) -> Place { Place { sheet, x, y, ..Place::defau
 #[track_caller]
 fn is_at(p: &Place, x: f64, y: f64, within: f64) { assert!((p.x - x).hypot(p.y - y) <= within, "{p:?} is not at {x}, {y}"); }
 
+/// Every processor's own way against plain arithmetic.
+#[test]
+fn eight_at_once() {
+    let of = |k: usize| std::array::from_fn::<i16, LANES, _>(|i| ((i * 7919 + k * 104_729) % 4001) as i16 - 2000);
+    for k in 0..200 {
+        let (a, b) = (of(k), of(k * 3 + 1));
+        let [x, y] = [a, b].map(|v| Eight::load(&v));
+        let plain = |f: &dyn Fn(usize) -> i64| (0..LANES).map(f).sum::<i64>() as f64;
+        assert_eq!(x.dot(y).total(), plain(&|i| a[i] as i64 * b[i] as i64));
+        assert_eq!(Eight::zero().plus(x.dot(y)).plus(y.dot(y)).total(), plain(&|i| (a[i] as i64 + b[i] as i64) * b[i] as i64));
+        assert_eq!(x.times(y).dot(y).total(), plain(&|i| a[i].wrapping_mul(b[i]) as i64 * b[i] as i64));
+    }
+}
+
 #[test]
 fn finds_a_place_anywhere_to_a_part_of_a_pixel() {
     let t = Town::new(900, 700, 1);

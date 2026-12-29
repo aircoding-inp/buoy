@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.aircoding_inp.buoy.try_">
+    <instrumentation android:name="buoy.Windows" android:targetPackage="io.github.aircoding_inp.buoy" />
+    <application android:hasCode="true" />
+</manifest>

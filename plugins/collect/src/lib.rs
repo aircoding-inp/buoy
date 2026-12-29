@@ -5,7 +5,7 @@ mod route;
 
 use buoy::json::{self, Value, json};
 use buoy::overlay::{self, Panel};
-use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer};
+use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer, touch};
 use data::{Few, Data, Spot};
 use route::{Mark, Marked, Photo, Route, Undone, View, What};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,8 @@ const PLACES: &str = "places@1";
 const TAKEN: &str = "taken@1";
 const BAR: Area = Area { origin: Corner::Top, x: -0.21, y: 0.02, w: 0.42, h: 0.18 };
 const PHOTO: Area = Area { origin: Corner::Right, x: -0.36, y: -0.12, w: 0.32, h: 0.24 };
+/// On a phone the right side is full of the game's buttons; free is what lies between a minimap at the top left and the middle.
+const PHOTO_ON_PHONE: Area = Area { origin: Corner::TopLeft, x: 0.43, y: 0.155, w: 0.32, h: 0.24 };
 /// Between two redraws while the arrow is still right.
 const TEXT_MS: u64 = 240;
 /// Degrees: below this the arrow stays, from here on it does not wait.
@@ -33,6 +35,8 @@ const PHOTOS: usize = 3;
 const RECENT: usize = 1000;
 /// All that is collected, for the player to save.
 const PROGRESS: &str = "progress.json";
+/// The sign that the player holds on to the target.
+const LOCK: &str = "lock.png";
 
 /// The bar over the game, as it was drawn last.
 #[derive(Default, PartialEq)]
@@ -244,6 +248,7 @@ impl Collect {
                 None => return,
             },
             "photo" => return self.route.turn_photo(now, self.mode),
+            "lock" => { self.route.turn_lock(); return log(if self.route.locked { "locked" } else { "unlocked" }) }
             _ => return,
         }
         self.keep();
@@ -314,7 +319,7 @@ impl Collect {
         let photo = view.as_ref().and_then(|v| v.photo.clone()).filter(|_| self.walking && !self.on_map);
         if photo != self.photo {
             match &photo {
-                Some(f) => { let p = Panel::new("photo", PHOTO, true); p.image(f, "photo"); p.show(); }
+                Some(f) => { let p = Panel::new("photo", if touch() { PHOTO_ON_PHONE } else { PHOTO }, true); p.image(f, "photo"); p.show(); }
                 None => overlay::hide("photo"),
             }
             self.photo = photo;
@@ -359,17 +364,18 @@ impl Collect {
             _ if v.floors != 0 => line.push(format!("往{}，到 {}", if v.floors > 0 { "下" } else { "上" }, c.floor)),
             _ => {
                 if v.arrived && p.within > 0.0 { line.push("就在附近".into()); }
-                if d.area_at(&here) != Some(p.area) { line.push(d.areas[p.area].name.clone()); }
-                line.extend([&c.floor, &p.words].into_iter().filter(|t| !t.is_empty()).cloned());
-                if let Some(h) = v.climb { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
+                if !v.fled && d.area_at(&here) != Some(p.area) { line.push(d.areas[p.area].name.clone()); }
+                line.extend([&c.floor, &p.words].into_iter().filter(|t| !v.fled && !t.is_empty()).cloned());
+                if let Some(h) = v.climb.filter(|_| !v.fled) { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
             }
         }
         let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.to_string(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
-        if v.arrived { rest.push("here".into()); } else { rest.push(String::new()); }
+        rest.push(if v.arrived { "here".into() } else { String::new() });
+        rest.push(if v.locked { LOCK.into() } else { String::new() });
         rest.extend(v.tips.iter().cloned());
         // Of an entrance the spot is known.
         let about = v.gate.is_none() && p.within > 0.0;
-        Bar { turn: (!lost && !v.apart && !(about && v.arrived)).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough || about { "约 " } else { "" }, v.metres) }, rest }
+        Bar { turn: (!lost && !v.apart && !v.fled && !(about && v.arrived)).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough || about { "约 " } else { "" }, v.metres) }, rest }
     }
 
     /// Draws the bar if it differs enough; else tells when to look again.
@@ -385,7 +391,7 @@ impl Collect {
             None => p.text(&new.rest[0], "title"),
             Some(_) if new.rest.len() == 1 => p.text(&new.rest[0], "title"),
             Some(v) => {
-                let [image, name, code, line, left, _, tips @ ..] = &new.rest[..] else { return None };
+                let [image, name, code, line, left, _, lock, tips @ ..] = &new.rest[..] else { return None };
                 p.row("apart");
                 p.row("plain");
                 if let Some(t) = new.turn { p.arrow(t.round() as f32, "arrow"); }
@@ -393,6 +399,7 @@ impl Collect {
                 p.row("plain");
                 if !image.is_empty() { p.image(image, "icon"); }
                 p.text(name, "title");
+                if !lock.is_empty() { p.image(lock, "icon"); }
                 if !code.is_empty() { p.text(code, "number"); }
                 p.end();
                 p.text(&[line.as_str(), left].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · "), "note");

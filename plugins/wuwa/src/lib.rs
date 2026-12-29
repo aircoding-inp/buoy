@@ -1,8 +1,9 @@
 //! 《鸣潮》: the official map. The coordinates are the game's own, in centimetres, x to the east and y to the south; a tile of 1024 pixels
 //! is 850 metres wide. Tiles are counted to the east and to the north, and the one at 0 begins a tile's width west of the middle.
+mod signs;
 use minimap::buoy::{Corner, Settings, json};
 use minimap::map::Places;
-use minimap::{Arrow, Chart, Grid, Look, Made, Open};
+use minimap::{Arrow, Chart, Grid, Line, Look, Made, Open, Stroke};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -37,11 +38,17 @@ impl minimap::Game for Wuwa {
     const LOOK: Look = Look {
         corner: Corner::TopLeft, at: &[(171.0, 160.0)], outer: 113.0, inner: 34.0,
         metres: &[0.664], first: 1,
-        sign: |[r, g, b]| r.min(g).min(b) >= 200 || r - b >= 110 || (b >= 150 && b - r >= 60),
-        light: minimap::light, lines: None,
-        arrow: Arrow { is: |[r, g, b]| r >= 200 && g >= 165 && r - b >= 60, reach: 30.0, size: (150.0, 1500.0) },
-        open: Open { part: [-1024.0, -576.0, 2048.0, 1152.0], metres: (0.33, 1.5), ground: None },
+        // Halos and grey signs too. Hardly anything on the official map is as bright or as blue, and nothing as yellow or green.
+        sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); (least >= 165 && most - least < 60) || r - b >= 60 || (b >= 150 && b - r >= 60) || (g >= 130 && g - r >= 60) },
+        left: 0.74, light: minimap::light, lines: None,
+        arrow: Arrow { is: |[r, g, b]| r >= 200 && g >= 165 && r - b >= 60, reach: 30.0, size: (150.0, 1500.0), within: None },
+        open: Open { part: [-1024.0, -576.0, 2048.0, 1152.0], beside: Some(420.0), metres: (0.33, 2.1), ground: None },
     };
+    // In the lower left corner of every picture, faint: "-1246,656,108  2026-05-14 15:35:08+8".
+    const PRINTED: Option<Line> = Some(Line {
+        corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, signs: signs::SIGNS,
+        digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5,
+    });
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", "")];
 
     fn read(file: &dyn Fn(&str) -> Result<Vec<u8>, String>, _: &Settings) -> Result<Made, String> {

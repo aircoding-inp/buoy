@@ -82,7 +82,12 @@ impl Source for Screen {
         if self.searched.is_none_or(|t| t.elapsed() >= SEARCH) {
             self.searched = Some(Instant::now());
             // The number of a window that is gone may have been given to another.
-            self.window = self.window.filter(|w| self.is_game(hwnd(*w))).or_else(|| self.search());
+            // A game may show another one of the same name while it starts, and hide it or leave it there: the one in front is played in,
+            // and one that is hidden is not, unless there is no other.
+            let front = Some(unsafe { GetForegroundWindow() }).filter(|h| self.is_game(*h)).map(|h| h.0 as Number);
+            let old = self.window.filter(|w| self.is_game(hwnd(*w)));
+            let seen = old.filter(|w| unsafe { IsWindowVisible(hwnd(*w)) }.as_bool());
+            self.window = front.or(seen).or_else(|| self.search()).or(old);
         }
         let Some(w) = self.window else { self.sight.set_game(None); return (Game::Gone, self.size) };
         let at = client(hwnd(w));
@@ -160,8 +165,24 @@ mod tests {
     }
     #[test]
     fn a_page_about_the_game_is_not_the_game() {
-        let w = Window { class: "UnrealWindow".into(), title: vec!["白银之城".into(), "SilverPalace".into()] };
+        let w = Window { class: "UnrealWindow".into(), title: vec!["白银之城".into(), "SilverPalace".into()], apps: vec![] };
         assert!(w.fits("UnrealWindow", "SilverPalace  ") && w.fits("UnrealWindow", "Silver Palace") && w.fits("UnrealWindow", "白银之城"));
         assert!(!w.fits("Chrome_WidgetWin_1", "白银之城") && !w.fits("UnrealWindow", "白银之城 攻略") && !w.fits("UnrealWindow", "SilverPalaceLauncher"));
+    }
+    /// As when a game shows a window of the same name while it starts, and then opens the one it plays in.
+    #[test]
+    fn the_game_goes_on_in_another_window() {
+        // Far outside of the screen, and never in front.
+        let open = |w: i32| unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), windows::core::w!("Buoy tries windows"), WS_POPUP | WS_VISIBLE, -30000, -30000, w, 50, None, None, None, None) }.unwrap();
+        let look = |s: &mut Screen| { s.searched = None; s.game(0) };
+        let mut s = Screen::new(vec![Window { class: "Static".into(), title: vec!["Buoy tries windows".into()], apps: vec![] }], Arc::default());
+        assert!(look(&mut s).0 == Game::Gone);
+        let first = open(100);
+        assert!(look(&mut s) == (Game::Covered, (100, 50)));
+        // SAFETY: windows of this test.
+        let _ = unsafe { ShowWindow(first, SW_HIDE) };
+        let second = open(200);
+        assert_eq!(look(&mut s).1, (200, 50));
+        unsafe { let _ = (DestroyWindow(first), DestroyWindow(second)); }
     }
 }

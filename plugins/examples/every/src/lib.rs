@@ -2,7 +2,7 @@
 //! such as the words of an error. host/tests/growth.rs keeps a build of it for each version of the interface, to see that
 //! such old ones run unchanged.
 
-use buoy::{Area, Corner, Cut, Event, Plugin, Point, Settings, atlas, capture, facts, json, log, overlay, page, store, timer};
+use buoy::{Area, Corner, Cut, Event, Plugin, Point, Settings, atlas, capture, facts, json, log, overlay, page, store, timer, touch};
 
 const AREA: Area = Area { origin: Corner::TopLeft, x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
 const HOME: &str = r#"{"number":1,"note":"n"}"#;
@@ -14,6 +14,7 @@ struct Every { sheets: Option<atlas::Sheets> }
 impl Plugin for Every {
     fn start(now: u64, settings: Settings) -> Self {
         log(&format!("start {now} {:?} {:?}", settings.0, capture::size()));
+        log(&format!("touch {}", touch()));
         log(&format!("watch {:?}", capture::watch("w", AREA, 100, 0.05, 0)));
         log(&format!("position {:?}", facts::read("position@1").map(|f| (f.payload, f.at_ms))));
         log(&format!("pages {:?} {:?} {:?}", page::show("home@1", HOME), page::show("choice@1", CHOICE), page::show("said@1", SAID)));

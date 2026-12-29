@@ -37,6 +37,8 @@ pub trait Net: Send + Sync {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String>;
     /// The same with a POST, which some servers want for a plain question. `body` is JSON or empty.
     fn post(&self, url: &str, _body: &str) -> Result<Vec<u8>, String> { Err(format!("{url}: no POST here")) }
+    /// Hands over a zip of the player's, and gives the status and the answer. `ticket` is the same when the same is sent again.
+    fn send(&self, url: &str, _zip: &[u8], _ticket: &str, _so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> { Err(format!("{url}: nothing can be sent here")) }
 }
 impl Far {
     /// From the first that has it.

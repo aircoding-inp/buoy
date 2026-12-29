@@ -29,6 +29,8 @@ pub(super) struct Shop {
     paints: BTreeSet<String>,
     painted: bool,
 }
+impl Shop { /// Where the list wants what players send, or nothing.
+    pub(super) fn feedback(&self) -> &str { &self.list.feedback } }
 /// How old data that changes in place may get.
 const DATA_OLD: Duration = Duration::from_secs(24 * 3600);
 /// What was asked for: a function in a game, or the program for no game.
@@ -116,8 +118,15 @@ impl Program {
         let there = self.manifests().filter_map(|m| Some((m.game.as_ref()?.id.clone(), m.name.clone())));
         let mut all: Vec<(String, String)> = there.collect();
         for g in &self.shop.list.games { if !all.iter().any(|a| a.0 == g.id) { all.push((g.id.clone(), g.name.clone())); } }
+        if self.world.phone { all.retain(|(g, _)| self.on_phones(g)); }
         all
     }
+    /// Whether the plugin that brings the game knows it on phones: the one that is there, or the one that would be fetched.
+    fn on_phones(&self, game: &str) -> bool {
+        self.bringer(game).and_then(|m| m.game.as_ref()).is_some_and(|g| !g.window.apps.is_empty()) || self.by(game).and_then(|b| self.shop.list.plugin(&b)).is_some_and(|p| p.phone)
+    }
+    /// The program that would take the place of this one.
+    fn own(&self) -> &shop::Package { if self.world.phone { &self.shop.list.phone } else { &self.shop.list.program } }
     /// The functions for a game: the id, whether it is new to the game itself. Those on the list, and what the player has put there himself.
     fn offers(&self, game: &str) -> Vec<(String, bool)> {
         let mut all: Vec<(String, bool)> = self.shop.list.game(game).map(|g| g.plugins.iter().map(|o| (o.id.clone(), o.trial)).collect()).unwrap_or_default();
@@ -131,14 +140,14 @@ impl Program {
         self.all_games().into_iter().flat_map(|(g, _)| self.offers(&g).into_iter().map(move |o| (g.clone(), o.0))).filter(|(g, f)| self.stands(g, f)).filter(|(g, f)| { let l = self.lacks(g, f); !l.is_empty() && l.iter().all(|p| self.fits(p)) }).collect()
     }
     fn fits(&self, id: &str) -> bool { self.shop.list.plugin(id).is_none_or(|p| p.fits()) }
-    fn program_newer(&self) -> bool { self.world.program.is_some() && shop::later(&self.shop.list.program.version, version()) }
+    fn program_newer(&self) -> bool { self.world.program.is_some() && shop::later(&self.own().version, version()) }
 
     // ---- getting and removing
 
     fn begin(&mut self, game: &str, id: &str, parts: Vec<String>) -> Result<(), String> {
         let mut all = vec![];
         for p in parts {
-            let (package, have) = if p == SELF { (Some(self.shop.list.program.clone()), self.world.program.clone().unwrap_or_default()) }
+            let (package, have) = if p == SELF { (Some(self.own().clone()), self.world.program.clone().unwrap_or_default()) }
                 else { (self.shop.list.plugin(&p).map(|x| x.package.clone()), self.plugins.get(&p).map_or_else(|| self.world.plugins.join(&p), |f| f.folder.clone())) };
             let package = package.ok_or("插件广场里没有它")?;
             all.push((p.clone(), package.size()));
@@ -314,7 +323,7 @@ impl Program {
     }
     fn replace(&mut self, new: &Path) -> Result<(), String> {
         let into = self.world.program.clone().ok_or("no program")?;
-        let names: Vec<String> = self.shop.list.program.files.iter().map(|f| f.name.clone()).collect();
+        let names: Vec<String> = self.own().files.iter().map(|f| f.name.clone()).collect();
         shop::put_files(new, &names, &into)?;
         (self.world.again)()
     }
@@ -339,7 +348,7 @@ impl Program {
         let s = &self.shop;
         let how = |game: &str, id: &str, parts: &[String]| {
             let g = s.gets.iter().find(|g| g.game == game && g.id == id);
-            let size: u64 = parts.iter().filter_map(|p| if p == SELF { Some(s.list.program.size()) } else { s.list.plugin(p).map(|p| p.package.size()) }).sum();
+            let size: u64 = parts.iter().filter_map(|p| if p == SELF { Some(self.own().size()) } else { s.list.plugin(p).map(|p| p.package.size()) }).sum();
             // Another function may already be waiting for the same plugin.
             let coming = g.is_some_and(|g| g.why.is_none()) || self.stands(game, id) && parts.iter().any(|p| s.work.contains_key(p));
             let all: Vec<(String, u64)> = g.filter(|g| g.why.is_none()).map(|g| g.parts.clone()).unwrap_or_default();
@@ -365,8 +374,8 @@ impl Program {
         let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "name": n, "why": f.is.as_ref().err()? }))).collect();
         let (size, done, why) = how("", "", &[SELF.to_string()]);
         let new = self.program_newer();
-        json!({ "looks": s.looks, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len(),
-            "program": { "version": version(), "new": new.then_some(&s.list.program.version), "size": size, "done": done, "why": why } })
+        json!({ "looks": s.looks, "known": s.list.serial > 0, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len(),
+            "program": { "version": version(), "new": new.then_some(&self.own().version), "size": size, "done": done, "why": why } })
     }
 }
 

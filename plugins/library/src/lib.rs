@@ -25,7 +25,7 @@ pub mod raw {
 }
 
 pub use raw::overlay::plugin::{atlas, capture, facts, overlay, page, store, timer, types};
-pub use raw::{Event, log};
+pub use raw::{Event, log, touch};
 pub use serde_json as json;
 pub use types::{Area, Corner, Cut, Point};
 

@@ -1,10 +1,10 @@
 id = "collect"
 name = "收集助手"
-version = "0.2.5"
-interface = "0.3.5"
+version = "0.2.8"
+interface = "0.3.8"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1", "map@1"]
+uses = ["taken@1", "map@1", "photos@1"]
 gives = []
 awake-on = ["*:walking", "*:map"]
 
@@ -27,6 +27,12 @@ default = "Alt+B"
 id = "photo"
 name = "看照片"
 default = "Alt+V"
+with = "photos@1"
+
+[[key]]
+id = "lock"
+name = "锁定目标"
+default = "Alt+T"
 
 [[key]]
 id = "guide"
@@ -40,9 +46,11 @@ name = "信息条"
 [[panel]]
 id = "photo"
 name = "照片"
+with = "photos@1"
 
 [[setting]]
 id = "photo"
 name = "出现"
+with = "photos@1"
 default = "brief"
 choices = [["brief", "走近时几秒"], ["near", "走近时一直"], ["key", "按键才出"]]

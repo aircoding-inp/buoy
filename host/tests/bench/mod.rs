@@ -78,7 +78,7 @@ pub struct Bench { pub host: Host, pub screen: Screen, pub web: Web, pub trace: 
 impl Bench {
     /// `state`: what outlasts the host.
     pub fn new(state: &Folder, screen: Screen, who: For, start: Option<u64>) -> Bench {
-        let options = Options { who, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["silver".to_string()]), chosen: BTreeMap::new(), game: None };
+        let options = Options { who, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["silver".to_string()]), chosen: BTreeMap::new(), game: None, phone: false };
         let web = Web::default();
         let host = Host::new(options, Box::new(screen.clone()), Box::new(web.clone()), start).unwrap();
         let trace = Arc::new(Mutex::new(vec![]));

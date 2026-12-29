@@ -4,6 +4,7 @@
 //! The page gets everything as one JSON value whenever something in it has changed, and sends back what the player does as
 //! `{"do": …}`. `Program::order` lists what it may send.
 
+mod feedback;
 mod plaza;
 /// Unix time in milliseconds.
 pub fn now_ms() -> u64 { plaza::now_ms() }
@@ -35,6 +36,8 @@ pub enum Msg {
     Window(bool),
     /// From the thread that fetches plugins and the program.
     Shop(News),
+    /// From the thread that sends what the player wants to tell.
+    Sent(feedback::Sent),
     Quit,
 }
 
@@ -65,6 +68,8 @@ pub struct World {
     pub shop: Address,
     /// The folder with the program's own files, if it may renew them, and how it begins anew.
     pub program: Option<PathBuf>,
+    /// On a phone only games are offered that their plugins know there, and nothing has keys.
+    pub phone: bool,
     pub again: Box<dyn Fn() -> Result<(), String> + Send>,
     /// Whether the overlay is shown.
     pub overlay: bool,
@@ -154,6 +159,7 @@ pub struct Program {
     world: World,
     line: Line,
     shop: plaza::Shop,
+    feedback: feedback::Feedback,
     inbox: Option<Receiver<Msg>>,
     kept: Kept,
     plugins: BTreeMap<String, Found>,
@@ -194,9 +200,10 @@ impl Program {
         let line = Line { send, wake };
         let crashed = world.journal.crashed();
         if says.0 > 0 { world.journal.say(|| format!("! {}", says.1)); }
-        let mut p = Program { world, line: line.clone(), shop: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
+        let mut p = Program { world, line: line.clone(), shop: Default::default(), feedback: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
         p.scan();
         p.remember();
+        p.remember_draft();
         (p, line)
     }
 
@@ -229,6 +236,7 @@ impl Program {
                     if !on { self.show_panels(false); self.told.0 = None; }
                 }
                 Some(Msg::Shop(n)) => { if let Err(e) = self.news(&mut open, n) { self.say(e); } }
+                Some(Msg::Sent(s)) => { self.told.0 = None; self.sent(s); }
                 Some(Msg::Do(v)) => {
                     self.told.0 = None;
                     self.note_order(&v);
@@ -247,8 +255,8 @@ impl Program {
     /// What the player does, without files of his and long texts.
     fn note_order(&self, v: &Value) {
         let short = |v: &Value| match v { Value::String(s) if s.len() > 60 => None, Value::String(s) => Some(s.clone()), Value::Bool(_) | Value::Number(_) => Some(v.to_string()), _ => None };
-        // Those that the page sends by itself all the time, and what the hub writes down anyway.
-        if ["hello", "scan", "say", "page"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
+        // Those that the page sends by itself all the time, what the hub writes down anyway, and what the player writes.
+        if ["hello", "scan", "say", "page", "draft", "shot"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
         self.world.journal.say(|| format!("> {}{}", v["do"].as_str().unwrap_or("?"), ["game", "plugin", "id", "what", "how", "on", "value", "press", "size", "shade"].iter().filter_map(|k| Some(format!(" {k} {}", short(&v[*k])?))).collect::<String>()));
     }
 
@@ -297,7 +305,7 @@ impl Program {
         let (on, sight) = (Arc::new(AtomicBool::new(false)), Arc::new(Sight::default()));
         let gate = Gate { on: on.clone(), sight: sight.clone(), of: (self.world.source)(&window, sight.clone()) };
         let agreed = self.of(game).fetch.iter().filter(|f| *f.1).map(|f| f.0.clone()).collect();
-        let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()) };
+        let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()), phone: self.world.phone };
         let mut host = Host::new(options, Box::new(gate), (self.world.net)()?, None)?;
         host.log(self.world.journal.clone());
         if self.world.overlay { host.show(sight.clone(), show::Options { keys: true, moves: true }); }
@@ -348,7 +356,7 @@ impl Program {
         if let Some((h, o)) = &mut open {
             let said: Vec<String> = h.hub().slots.values_mut().filter_map(|s| s.pages.remove("said@1")).collect();
             for text in said.iter().filter_map(|p| serde_json::from_str::<Value>(p).ok()?["text"].as_str().map(str::to_string)) { self.say(text); }
-            let (state, size, walks) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking"))) };
+            let (state, size, walks, clear) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking")), !hub.ours.iter().any(|r| r.meets(&part(hub.size)))) };
             if state != o.state {
                 o.state = state;
                 if state == Game::Front && self.world.journal.on() && let Some((w, _)) = o.sight.game() {
@@ -358,7 +366,7 @@ impl Program {
                 if state == Game::Front { o.front.get_or_insert_with(Instant::now); } else if o.front.is_some() { self.left(h, o); }
             }
             let due = o.front.is_some_and(|f| f.elapsed() >= FIRST) && o.taken.is_none_or(|t| t.elapsed() >= AGAIN);
-            if due && walks && matches!(self.of(&o.game).ground, Ground::Art | Ground::Seen) { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join(SEEN)); }
+            if due && walks && clear && matches!(self.of(&o.game).ground, Ground::Art | Ground::Seen) { o.taken = Some(Instant::now()); take(h, size, self.state(&o.game).join(SEEN)); }
         }
         if !self.window { return; }
         self.look_now_and_then();
@@ -377,7 +385,7 @@ impl Program {
     }
     fn tell(&mut self, open: Option<(&Host, &Open)>) {
         if !self.window { return; }
-        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1], "crashed": self.crashed }).to_string();
+        let all = json!({ "games": self.games(), "last": self.kept.game, "open": open.map(|(h, o)| self.opened(h, o)), "shop": self.plaza(), "says": [self.says.0, self.says.1], "crashed": self.crashed, "feedback": self.feedback_state() }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -422,8 +430,8 @@ impl Program {
                 let slot = hub.slots.get(&id);
                 let (stage, why) = match (fault, slot.map(|s| &s.stage)) { (Some(e), _) => ("stopped", e), (_, Some(Stage::Stopped(w))) => ("stopped", w.clone()), (_, Some(Stage::Runs)) => ("runs", String::new()), _ => ("starts", String::new()) };
                 let page = |form: &str| slot.and_then(|s| s.pages.get(form)).filter(|p| words::page(form, p).is_ok()).and_then(|p| serde_json::from_str::<Value>(p).ok());
-                let settings: Vec<Value> = m.setting.iter().map(|s| json!({ "id": s.id, "name": s.name, "value": hub.setting(&id, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
-                let keys: Vec<Value> = m.key.iter().map(|k| json!({ "id": k.id, "name": k.name, "press": hub.press(&id, &k.id).unwrap_or(&k.default), "taken": hub.held_by_others(&id, &k.id) })).collect();
+                let settings: Vec<Value> = m.setting.iter().filter(|s| hub.has(&s.with)).map(|s| json!({ "id": s.id, "name": s.name, "value": hub.setting(&id, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
+                let keys: Vec<Value> = m.key.iter().filter(|k| !self.world.phone && hub.has(&k.with)).map(|k| json!({ "id": k.id, "name": k.name, "press": hub.press(&id, &k.id).unwrap_or(&k.default), "taken": hub.held_by_others(&id, &k.id) })).collect();
                 (stage, why, page("home@1"), page("choice@1"), settings, keys)
             };
             for f in choice.iter_mut().flat_map(images) { let new = f.as_str().filter(|f| !f.is_empty()).and_then(|f| self.image(h, &id, f)); *f = json!(new); }
@@ -441,7 +449,7 @@ impl Program {
         }
         let on = o.on.load(Relaxed);
         let state = match o.state { _ if !on => "off", Game::Gone => "gone", Game::Covered => "covered", Game::Front => "front" };
-        let own: Vec<Value> = { let hub = h.hub(); hub.host_keys().into_iter().map(|(_, id)| json!({ "id": id, "press": hub.press("", &id), "taken": hub.held_by_others("", &id) })).collect() };
+        let own: Vec<Value> = { let hub = h.hub(); hub.host_keys().into_iter().filter(|_| !self.world.phone).map(|(_, id)| json!({ "id": id, "press": hub.press("", &id), "taken": hub.held_by_others("", &id) })).collect() };
         json!({ "game": o.game, "state": state, "plugins": plugins, "fetch": asked, "keys": own, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
     }
     /// The page's name for a picture of a plugin.
@@ -471,7 +479,7 @@ impl Program {
     fn panels(&mut self, h: &Host, o: &Open) -> Vec<Value> {
         let (scene, size, all) = {
             let mut hub = h.hub();
-            let all: Vec<(String, Arc<Panel>, Own)> = o.seen.iter().filter(|((p, _), _)| hub.slots.contains_key(p)).map(|((p, i), panel)| (p.clone(), panel.clone(), hub.own(p, i))).collect();
+            let all: Vec<(String, Arc<Panel>, Own)> = o.seen.iter().filter(|((p, i), _)| hub.slots.get(p).is_some_and(|s| s.manifest.panel.iter().all(|n| n.id != *i || hub.has(&n.with)))).map(|((p, i), panel)| (p.clone(), hub.edged(panel), hub.own(p, i))).collect();
             let mut scene = hub.scene();
             let mut found = Pictures::new();
             for (plugin, panel, _) in &all { for i in panel.images() { if let Ok(at) = hub.file(plugin, i) { found.insert((plugin.clone(), i.into()), (0, at)); } } }
@@ -488,12 +496,11 @@ impl Program {
             }
             let p = self.painted.get(&key)?;
             let name = self.plugins.get(&plugin).and_then(|f| f.is.as_ref().ok()).and_then(|m| m.panel.iter().find(|n| n.id == key.1).map(|n| &n.name).or(Some(&m.name)));
-            Some(json!({ "plugin": plugin, "id": key.1, "name": name, "image": p.2, "at": p.3, "size": own.size, "shade": own.shade, "own": own != Own::default() }))
+            Some(json!({ "plugin": plugin, "id": key.1, "name": name, "image": p.2, "at": p.3, "size": own.size, "shade": own.shade, "own": own != h.hub().first() }))
         }).collect()
     }
-    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Arc<Panel>, own: Own, size: (u32, u32)) -> windows::core::Result<(Image, Rect)> {
-        if self.painter.is_none() { self.painter = Some(Painter::new()?); }
-        let Some(painter) = &mut self.painter else { return Err(windows::Win32::Foundation::E_FAIL.into()) };
+    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Arc<Panel>, own: Own, size: (u32, u32)) -> crate::draw::canvas::Result<(Image, Rect)> {
+        let painter = match &mut self.painter { Some(p) => p, none => none.insert(Painter::new()?) };
         let mut scene = scene.clone();
         // Its pictures are those of what is in the scene, and nothing is while no game runs.
         scene.panels = vec![(plugin.to_string(), panel.clone())];
@@ -516,8 +523,7 @@ impl Program {
             "scan" => { self.scan(); return Ok(()) }
             "plaza" => { self.scan(); return self.plaza_opened() }
             "look" => return self.look(),
-            // The log in one file, for the player to send.
-            "feedback" => { self.crashed = false; let f = self.world.journal.pack(&self.world.data.join("feedback")).map_err(|e| format!("没能打包：{e}"))?; (self.world.reveal)(&f); self.say("已打包，把它发到 QQ 群".into()); return Ok(()) }
+            "draft" | "shot" | "unshot" | "send" | "seen" | "pack" | "logs" => return self.feedback_order(v),
             "calm" => { self.crashed = false; return Ok(()) }
             "quiet" => { self.kept.quiet = on; self.keep(); return Ok(()) }
             "get" => return self.get(open, t("game"), t("id")),
@@ -633,11 +639,10 @@ fn panels(b: &[u8]) -> BTreeMap<(String, String), Arc<Panel>> {
     all.into_iter().filter_map(|v| serde_json::from_value::<Of>(v).ok()).map(|o| ((o.plugin, o.panel.id.clone()), Arc::new(o.panel))).collect()
 }
 
+fn part(size: (u32, u32)) -> Rect { let (w, h) = (size.0 as f32, size.1 as f32); Rect { x: (w * PART.0) as i32, y: (h * PART.1) as i32, w: (w * PART.2) as u32, h: (h * PART.3) as u32 } }
 /// A picture for the window, written by a thread of its own: making the file takes a while.
 fn take(h: &Host, size: (u32, u32), to: PathBuf) {
-    let (w, hi) = (size.0 as f32, size.1 as f32);
-    let at = Rect { x: (w * PART.0) as i32, y: (hi * PART.1) as i32, w: (w * PART.2) as u32, h: (hi * PART.3) as u32 };
-    let Some(p) = at.inside(size).and_then(|at| h.picture(at)) else { return };
+    let Some(p) = part(size).inside(size).and_then(|at| h.picture(at)) else { return };
     std::thread::spawn(move || {
         // One that is dark all over says nothing: a loading screen, a black moment.
         if p.px.chunks_exact(4 * 97).filter(|p| p[..3].iter().any(|c| *c > 40)).count() * 5 < p.px.len() / (4 * 97) { return; }

@@ -24,9 +24,10 @@ impl minimap::Game for Endfield {
         corner: Corner::TopLeft, at: &[(216.0, 222.0)], outer: 90.0, inner: 24.0,
         metres: &[2.0 / 3.0], first: 1,
         sign: |[r, g, b]| r.min(g).min(b) >= 235 || r.max(g).max(b) - r.min(g).min(b) >= 90,
-        light: minimap::light, lines: None,
-        arrow: Arrow { is: |[r, g, b]| r.min(g).min(b) >= 215, reach: 24.0, size: (90.0, 700.0) },
-        open: Open { part: [-900.0, -560.0, 1840.0, 1080.0], metres: (0.085, 0.72), ground: None },
+        left: 0.0, light: minimap::light, lines: None,
+        // Two yellow rings; the opened map has a white bar with writing there.
+        arrow: Arrow { is: |[r, g, b]| r.min(g).min(b) >= 215, reach: 24.0, size: (90.0, 700.0), within: Some(|[r, g, b]| r >= 120 && g >= 105 && r.min(g) - b >= 50) },
+        open: Open { part: [-900.0, -560.0, 1840.0, 1080.0], beside: None, metres: (0.085, 0.72), ground: None },
     };
 
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", "https://bbs.hycdn.cn/")];

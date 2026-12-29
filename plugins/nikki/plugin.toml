@@ -1,9 +1,9 @@
 id = "nikki"
 name = "无限暖暖"
-version = "0.1.1"
+version = "0.1.2"
 interface = "0.3.3"
 
-gives = ["position@1", "places@1", "map@1"]
+gives = ["position@1", "walking@1", "places@1", "map@1"]
 
 [game]
 id = "nikki"
@@ -12,7 +12,7 @@ window = { class = "UnrealWindow", title = ["无限暖暖", "Infinity Nikki"] }
 
 [[screen]]
 id = "walking"
-fact = "position@1"
+fact = "walking@1"
 
 [[screen]]
 id = "map"

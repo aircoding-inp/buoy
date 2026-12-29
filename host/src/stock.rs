@@ -68,9 +68,11 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
         let m = Manifest::read(&text(&f.path().join("plugin.toml"))?, For::Developer)?;
         let mut names = vec![];
         below(&f.path(), "", &mut names)?;
-        plugins.push(json!({ "id": m.id, "name": m.name, "version": m.version, "interface": m.interface, "from": from(&PLUGINS), "files": place(shop, &m.id, &m.version, &f.path(), &names, false)? }));
+        plugins.push(json!({ "id": m.id, "name": m.name, "version": m.version, "interface": m.interface, "phone": m.game.as_ref().is_some_and(|g| !g.window.apps.is_empty()), "from": from(&PLUGINS), "files": place(shop, &m.id, &m.version, &f.path(), &names, false)? }));
     }
     let ids: Vec<&str> = plugins.iter().filter_map(|p| p["id"].as_str()).collect();
+    let feedback = games["feedback"].as_str().unwrap_or_default();
+    if !feedback.is_empty() && !feedback.starts_with("https://") { return Err("feedback: https:// only".into()); }
     let games = games["game"].as_array().ok_or("no [[game]]")?;
     for g in games {
         if g["plugins"].as_array().is_none_or(Vec::is_empty) { return Err(format!("{}: nothing can be had for it", g["id"])); }
@@ -81,7 +83,10 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
     let version = env!("CARGO_PKG_VERSION");
     let names: Vec<String> = std::fs::read_dir(built).map_err(|e| e.to_string())?.flatten().filter(|f| f.path().is_file()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
     let program = json!({ "version": version, "from": from(&PROGRAM), "files": place(shop, "buoy", version, built, &names, true)? });
-    let all = json!({ "serial": serial, "program": program, "plugins": plugins, "games": games });
+    // Phones have the same version, if the folder brings it for them.
+    let apk = built.join("phone");
+    let phone = if apk.join("buoy.apk").exists() { json!({ "version": version, "from": from(&PROGRAM), "files": place(shop, "phone", version, &apk, &["buoy.apk".into()], true)? }) } else { json!({}) };
+    let all = json!({ "serial": serial, "program": program, "phone": phone, "plugins": plugins, "games": games, "feedback": feedback });
     let sealed = Index::sealed(&all, &secret)?;
     Index::read(&sealed, &secret[..64].try_into().map_err(|_| "")?)?;
     files::put(&shop.join("index.json"), &sealed)?;

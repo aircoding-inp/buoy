@@ -1,8 +1,9 @@
 //! Runs one plugin: its WebAssembly, its limits, and every function of the interface it may call.
 
 use crate::contract::{self, *};
-use crate::draw::layout::{self, Fonts};
+use crate::draw::{canvas::Fonts, layout};
 use crate::host::{Shared, safely};
+use crate::machine::cpu;
 use crate::hub::{Me, Miss, Order};
 use crate::overlay::{Mark, Marks, Panel, Piece, View};
 use crate::picture::{self, Rect, Shot};
@@ -127,15 +128,6 @@ impl Meter {
     /// By the thread's own clock, with the host's work.
     fn ran(&self) -> u64 { cpu() - self.cpu.load(Relaxed) }
     fn over(&self) -> bool { let l = self.limit.load(Relaxed); self.spent() > l && self.ran() > l }
-}
-
-/// Nanoseconds this thread has run.
-fn cpu() -> u64 {
-    use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentThread, GetThreadTimes}};
-    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
-    let n = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) * 100;
-    // SAFETY: a handle to the own thread and four places to write to.
-    match unsafe { GetThreadTimes(GetCurrentThread(), &mut made, &mut ended, &mut kernel, &mut user) } { Ok(()) => n(kernel) + n(user), Err(_) => u64::MAX / 2 }
 }
 
 impl ResourceLimiter for Ctx {
@@ -295,7 +287,7 @@ impl Ctx {
     /// Tells authors of a drawing that nobody sees.
     fn seen_at(&self, what: &str, id: &str, at: &Area) -> bool {
         let mut h = self.shared.hub();
-        let (size, r) = (h.size, picture::place(at, h.size));
+        let (size, r) = (h.size, h.place(at));
         if size.0 == 0 || r.inside(size) == Some(r) { return true; }
         let how = if r.inside(size).is_some() { "reaches out of" } else { "is outside" };
         h.report(&self.me.id, &format!("{what} {id}: its area {} {how} the picture", crate::overlay::area(at)));
@@ -327,6 +319,7 @@ impl Ctx {
 
 impl PluginImports for Ctx {
     fn log(&mut self, text: String) -> Res<()> { let h = self.call("log", || text.clone()); h.note(&self.me.id, || text); Ok(()) }
+    fn touch(&mut self) -> Res<bool> { Ok(self.call("touch", String::new).options.phone) }
 }
 impl types::Host for Ctx {}
 
@@ -347,8 +340,7 @@ impl capture::Host for Ctx {
     fn unwatch(&mut self, id: String) -> Res<()> { self.call("capture.unwatch", || id.clone()).unwatch(&self.me, &id); Ok(()) }
     fn look(&mut self, at: Area) -> Res<Option<Resource<Frame>>> {
         self.area("capture.look", &at)?;
-        let (front, size, now, every) = { let h = self.call("capture.look", || crate::overlay::area(&at)); (h.game == crate::hub::Game::Front, h.size, h.now, h.options.every_ms as u64) };
-        let at = picture::place(&at, size);
+        let (at, front, size, now, every) = { let h = self.call("capture.look", || crate::overlay::area(&at)); (h.place(&at), h.game == crate::hub::Game::Front, h.size, h.now, h.options.every_ms as u64) };
         let Some(inside) = at.inside(size).filter(|_| front) else { return Ok(None) };
         self.shared.hub().looked_at(&self.me, inside);
         // A pixel of play, because the edges of the inner area are rounded on their own.
@@ -489,6 +481,7 @@ impl drawing::Host for Ctx {
         if scale <= 0.0 { return stop(format!("overlay.view: a scale of {scale}")); }
         self.room("overlay.view", "views", &id)?;
         self.seen_at("view", &id, &on);
+        let on = self.shared.hub().inward(&on);
         let v = View { chart, on, round, origin, scale, turn };
         self.call("overlay.view", || format!("{id} of {} on {}: {:.1} {:.1}, scale {scale:.2}, turn {turn:.1}", v.chart, crate::overlay::area(&v.on), origin.x, origin.y)).view(&self.me, &id, Some(v));
         self.shared.bell.ring();

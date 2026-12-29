@@ -21,7 +21,7 @@ id = "city"
 name = "城"
 version = "0.1.0"
 interface = "0.3"
-gives = ["position@1", "places@1", "taken@1", "map@1"]
+gives = ["position@1", "places@1", "taken@1", "map@1", "photos@1"]
 [[data]]
 id = "photos"
 from = "https://example.org/city"
@@ -400,4 +400,15 @@ fn the_opened_map_shows_all_that_is_left_there() {
     l.b.open("city:map", false);
     l.b.host.step(200);
     assert!(l.marked().is_empty());
+}
+
+#[test]
+fn a_game_without_photos_has_no_key_for_them() {
+    let l = life(&Folder::new("state-photos"), Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    let has = || { let h = l.b.host.hub(); let [key, button] = [h.keys().iter().any(|k| k.2 == "photo"), h.touches().iter().any(|k| k.1 == "photo")]; assert_eq!(key, button, "a phone has it too"); key };
+    assert!(!has() && l.b.host.hub().keys().len() == 5);
+    l.b.fact("city", "photos@1", Some(json!({})));
+    assert!(has());
+    l.b.fact("city", "photos@1", None);
+    assert!(!has());
 }

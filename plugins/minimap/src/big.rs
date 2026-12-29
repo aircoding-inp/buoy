@@ -8,6 +8,9 @@ use buoy::{Area, Corner, Point, atlas, capture, facts, json, log, overlay, timer
 pub struct Open {
     /// The part of the screen without the game's own panels, and in its middle, as the map opens, the player: x, y, width and height.
     pub part: [f32; 4],
+    /// Up to where the map is seen while a panel of the game lies on its right side, from the middle: that part is tried when all of it
+    /// is like no map.
+    pub beside: Option<f32>,
     /// Metres in a pixel, at least and at most.
     pub metres: (f64, f64),
     /// How bright it is where nothing is drawn, if that is not as on the minimap, and how many metres of that are seen around a map at
@@ -26,7 +29,8 @@ const REST: u32 = 200;
 /// 0.55 to 0.65 where clouds lay on what the player has not explored; wrong ones had up to 0.68, but the next was as good, and one
 /// bare square room had 0.62 with 0.21 less for the next.
 const SURE: [(f32, f32); 2] = [(0.65, 0.1), (0.55, 0.25)];
-/// Other screens rest too. Each time none of the maps was like it, twice as long passes before the next search.
+/// Other screens rest too. Each time none of the maps was like it, twice as long passes before the next search; but not where a map was
+/// seen since the minimap went: that is the map, whatever lies on it for now.
 const WAIT: u64 = 2000;
 /// For so long what it showed counts for something after it was closed: to travel takes a while.
 const COUNTS: u64 = 60_000;
@@ -48,6 +52,10 @@ pub struct Big {
     by: u32,
     /// The size of the picture searched for.
     busy: Option<(u32, u32)>,
+    /// Only what lies beside a panel is looked at, and drawn on.
+    beside: bool,
+    /// When the last search began because something changed.
+    since: u64,
     /// And pixels of it around the map.
     around: u32,
     /// How often was asked: each search has a name of its own, or an old one's answer would be taken for a new one's.
@@ -59,7 +67,7 @@ pub struct Big {
     told: bool,
     fails: u32,
     wait: u64,
-    /// When it was opened, and last.
+    /// When it was opened, and last; and when it was closed.
     opened: Option<Spot>,
     seen: Option<Spot>,
     closed: u64,
@@ -68,13 +76,19 @@ pub struct Big {
 impl Big {
     fn name(&self) -> String { format!("open-{}", self.asked % 8) }
     /// Where he may be now.
-    pub fn hints(&self, now: u64) -> Vec<Spot> { if self.watched || now > self.closed + COUNTS { vec![] } else { self.opened.into_iter().chain(self.seen).collect() } }
+    pub fn hints(&self, now: u64) -> Vec<Spot> { if now > self.closed + COUNTS { vec![] } else { self.opened.into_iter().chain(self.seen).collect() } }
     /// He was found, so all that is known better.
     pub fn over(&mut self) { if !self.watched { (self.opened, self.seen) = (None, None); } }
 }
 
 impl<G: Game> Reader<G> {
     const OPEN: Area = { let p = G::LOOK.open.part; Area { origin: Corner::Middle, x: p[0] / 1440.0, y: p[1] / 1440.0, w: p[2] / 1440.0, h: p[3] / 1440.0 } };
+    /// Where the panel lies, if there is one.
+    const PANEL: Option<Area> = match G::LOOK.open.beside { Some(to) => Some(Area { x: to / 1440.0, w: Self::OPEN.x + Self::OPEN.w - to / 1440.0, ..Self::OPEN }), None => None };
+    /// What is looked at, and how far its middle is left of the middle of all, in pixels of a picture 1440 high.
+    fn looked(&self) -> (Area, f64) {
+        match Self::PANEL.filter(|_| self.big.beside) { Some(p) => (Area { w: Self::OPEN.w - p.w, ..Self::OPEN }, p.w as f64 * 720.0), None => (Self::OPEN, 0.0) }
+    }
 
     /// How the sheets are made: a map each, coarser than the small map if there is much of it.
     pub(crate) fn plan_open(&mut self) {
@@ -90,17 +104,21 @@ impl<G: Game> Reader<G> {
         if on == std::mem::replace(&mut self.big.watched, on) { return }
         if on {
             timer::cancel("open-files");
-            (self.big.last, self.big.opened, self.big.seen, self.big.fails, self.big.wait) = (None, None, None, 0, 0);
-            for (id, still) in [("open", 0), ("open-rests", REST)] {
-                if let Err(e) = capture::watch(id, MIDDLE, EVERY, GLOW, still) { log(&format!("watch: {e}")); }
+            (self.big.last, self.big.fails, self.big.wait) = (None, 0, 0);
+            // While he is still looked for, what it showed before counts on.
+            if now > self.big.closed + COUNTS { (self.big.opened, self.big.seen) = (None, None); }
+            for (id, at, still) in [("open", Some(MIDDLE), 0), ("open-rests", Some(MIDDLE), REST), ("open-panel", Self::PANEL, REST)] {
+                if let Some(at) = at && let Err(e) = capture::watch(id, at, EVERY, GLOW, still) { log(&format!("watch: {e}")); }
             }
         } else {
-            for id in ["open", "open-rests"] { capture::unwatch(id); }
+            for id in ["open", "open-rests", "open-panel"] { capture::unwatch(id); }
             timer::cancel("open-again");
             timer::after("open-files", KEPT);
             self.open_moved();
-            if std::mem::take(&mut self.big.told) && let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
-            self.big.closed = now;
+            if std::mem::take(&mut self.big.told) {
+                if let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
+                self.big.closed = now;
+            }
         }
     }
     pub(crate) fn drop_open(&mut self) { self.big.sheets = None; }
@@ -112,9 +130,15 @@ impl<G: Game> Reader<G> {
 
     /// Where it was last, or where he was last if it has just been opened; else everywhere.
     pub(crate) fn open_rests(&mut self, now: u64) {
-        if !self.big.watched || self.covered || self.charts.is_empty() { return }
+        if !self.big.watched || self.covered || self.charts.is_empty() || self.big.busy.is_some() && self.big.since == now { return }
         let before = self.big.last.or(self.last.filter(|_| self.big.opened.is_none()).map(|l| Spot { chart: l.chart, x: l.x, y: l.y, around: 0.0 }));
+        (self.big.beside, self.big.since) = (false, now);
         self.open_seek(now, before.zip(self.big.zoom));
+    }
+    /// A panel came or went, and the map below may not have moved. Often both come at once: one search will do.
+    pub(crate) fn open_panel(&mut self, now: u64) {
+        if self.big.busy.is_none() || self.big.since != now { self.open_moved(); }
+        self.open_rests(now);
     }
     fn open_seek(&mut self, now: u64, near: Option<(Spot, f64)>) {
         if now < self.big.wait { return timer::after("open-again", (self.big.wait - now) as u32) }
@@ -122,14 +146,15 @@ impl<G: Game> Reader<G> {
             let files: Vec<String> = (0..self.charts.len()).map(|i| format!("open-{i}.json")).collect();
             self.big.sheets = atlas::Sheets::open(&files).ok();
         }
-        let (Some(on), Some(frame)) = (&self.big.sheets, capture::look(Self::OPEN)) else { return };
+        let (Some(on), Some(frame)) = (&self.big.sheets, capture::look(self.looked().0)) else { return };
         let size = frame.size();
         self.big.asked += 1;
         let id = self.big.name();
         // Metres in one of its pixels are so many of the sheet's.
-        let per = |metres: f64| metres * (Self::OPEN.w * 1440.0 / size.0 as f32) as f64 / (self.charts[0].small.per * self.big.by as f64);
+        let (area, left) = self.looked();
+        let per = |metres: f64| metres * (area.w * 1440.0 / size.0 as f32) as f64 / (self.charts[0].small.per * self.big.by as f64);
         let near: Vec<atlas::Place> = near.iter().map(|(s, zoom)| {
-            let (by, more, at) = (self.big.by as f64, self.big.around as f64, self.charts[s.chart].small.pixel(s.x, s.y));
+            let (by, more, at) = (self.big.by as f64, self.big.around as f64, self.charts[s.chart].small.pixel(s.x - left * zoom, s.y));
             atlas::Place { sheet: s.chart as u32, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0].0 / 0.8, runner_up: 0.0 }
         }).collect();
         let (least, most) = G::LOOK.open.metres;
@@ -141,11 +166,13 @@ impl<G: Game> Reader<G> {
         let Some(size) = self.big.busy.take() else { return };
         let all = Self::answer(id);
         let (by, more) = (self.big.by as f64, self.big.around as f64);
+        let (area, left) = self.looked();
+        // The middle of all of the map, whichever part of it was looked at.
         let spot = |p: &atlas::Place| {
             let g = &self.charts[p.sheet as usize].small;
             let (x, y) = g.metres(Point { x: p.at.x * by - more, y: p.at.y * by - more });
-            let metres = p.scale * g.per * by * (size.0 as f32 / (Self::OPEN.w * 1440.0)) as f64;
-            (Spot { chart: p.sheet as usize, x, y, around: metres * (Self::OPEN.w.hypot(Self::OPEN.h) * 720.0) as f64 }, metres)
+            let metres = p.scale * g.per * by * (size.0 as f32 / (area.w * 1440.0)) as f64;
+            (Spot { chart: p.sheet as usize, x: x + left * metres, y, around: metres * (Self::OPEN.w.hypot(Self::OPEN.h) * 720.0) as f64 }, metres)
         };
         let best = all.first().and_then(|b| {
             let (s, metres) = spot(b);
@@ -156,9 +183,11 @@ impl<G: Game> Reader<G> {
             (SURE.iter().any(|(enough, lead)| b.score >= *enough && b.score >= next + lead) && (least * 0.9..most * 1.1).contains(&metres)).then_some((s, metres))
         });
         let Some((s, metres)) = best else {
+            // A panel may lie on it.
+            if Self::PANEL.is_some() && !std::mem::replace(&mut self.big.beside, true) { return self.open_seek(now, self.big.last.zip(self.big.zoom)); }
             if self.big.fails == 0 && let Some(b) = all.first() { let (s, metres) = spot(b); log(&format!("no map: at best {:.2} on {} at {:.0} {:.0}, {metres:.3} metres a pixel, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, all.get(1).map_or(0.0, |o| o.score).max(b.runner_up))); }
             self.big.fails += 1;
-            self.big.wait = now + (WAIT << self.big.fails.min(5));
+            self.big.wait = now + (WAIT << if self.big.opened.is_some() { 0 } else { self.big.fails.min(5) });
             // The minimap is there and no map any more: it was closed.
             if self.fails > 0 && self.big.told { self.watch_open(now, false); self.wait = 0; self.go(now); }
             return;
@@ -166,16 +195,18 @@ impl<G: Game> Reader<G> {
         (self.big.last, self.big.zoom, self.big.seen, self.big.fails, self.big.wait) = (Some(s), Some(metres), Some(s), 0, 0);
         self.big.opened.get_or_insert(s);
         let c = &self.charts[s.chart];
-        overlay::view("map", &c.id, Self::OPEN, false, Point { x: s.x, y: s.y }, metres * 1440.0, 0.0);
+        let x = s.x - left * metres;
+        overlay::view("map", &c.id, area, false, Point { x, y: s.y }, metres * 1440.0, 0.0);
         (self.big.shown, self.big.told) = (true, true);
         let round = |v: f64| (v * 10.0).round() / 10.0;
-        let fact = json::json!({ "chart": c.id, "x": round(s.x), "y": round(s.y), "wide": round(metres * Self::OPEN.w as f64 * 1440.0), "high": round(metres * Self::OPEN.h as f64 * 1440.0) });
+        let fact = json::json!({ "chart": c.id, "x": round(x), "y": round(s.y), "wide": round(metres * area.w as f64 * 1440.0), "high": round(metres * area.h as f64 * 1440.0) });
         if let Err(e) = facts::publish("map@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
     }
 
     /// What the opened map showed, on the parts of the small map.
-    pub(crate) fn hinted(&self, now: u64) -> Vec<(usize, Spot)> {
-        self.big.hints(now).into_iter().flat_map(|h| self.parts.iter().enumerate().filter(move |(_, p)| {
+    pub(crate) fn hinted(&self, now: u64) -> Vec<(usize, Spot)> { self.on_parts(self.big.hints(now)) }
+    pub(crate) fn on_parts(&self, spots: Vec<Spot>) -> Vec<(usize, Spot)> {
+        spots.into_iter().flat_map(|h| self.parts.iter().enumerate().filter(move |(_, p)| {
             if p.chart != h.chart && !self.floors(p.chart, h.chart) { return false }
             let g = &self.charts[p.chart].small;
             let (at, r) = (g.pixel(h.x, h.y), h.around / g.per);

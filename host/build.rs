@@ -3,6 +3,7 @@ include!("src/mark.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=src/mark.rs");
+    if std::env::var("CARGO_CFG_WINDOWS").is_err() { return; }
     let to = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("icon.res");
     std::fs::write(&to, resources(&[16, 20, 24, 32, 40, 48, 64, 256])).unwrap();
     println!("cargo:rustc-link-arg-bins={}", to.display());

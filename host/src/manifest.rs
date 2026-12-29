@@ -27,15 +27,18 @@ pub struct Manifest {
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Key { pub id: String, pub name: String, pub default: String }
+pub struct Key { pub id: String, pub name: String, pub default: String, /// Only while this fact is there; without it the player does not see it.
+    pub with: Option<String> }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
-    #[serde(default)] pub choices: Vec<(String, String)> }
+    #[serde(default)] pub choices: Vec<(String, String)>, /// As of a key.
+    pub with: Option<String> }
 /// What the player reads of a panel.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Named { pub id: String, pub name: String }
+pub struct Named { pub id: String, pub name: String, /// As of a key.
+    pub with: Option<String> }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Screen { pub game: Option<String>, pub id: String, #[serde(default)] pub looks: Vec<Look>,
@@ -61,10 +64,13 @@ pub enum From { One(String), Any(Vec<String>) }
 impl From { pub fn all(&self) -> &[String] { match self { From::One(a) => std::slice::from_ref(a), From::Any(all) => all } } }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Game { pub id: String, pub window: Window, pub skin: Option<String> }
+pub struct Game { pub id: String, pub window: Window, pub skin: Option<String>,
+    /// How far its interface may keep away from the left and right edge of a phone's screen, because of the camera there.
+    #[serde(default)] pub inset: f32 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Window { pub class: String, pub title: Vec<String> }
+pub struct Window { pub class: String, pub title: Vec<String>, /// On a phone: the names of its packages.
+    #[serde(default)] pub apps: Vec<String> }
 
 /// Whether a plugin made for this version of the interface runs here.
 pub fn offered(v: (u32, u32, u32)) -> bool {
@@ -100,6 +106,8 @@ impl Manifest {
         for f in m.needs.iter().chain(&m.uses).chain(&m.gives) {
             if who == For::Developer && !words::FACTS.contains(&f.as_str()) { return Err(words::unknown("fact", f, words::FACTS)); }
         }
+        let with = m.key.iter().map(|k| (&k.id, &k.with)).chain(m.setting.iter().map(|s| (&s.id, &s.with))).chain(m.panel.iter().map(|p| (&p.id, &p.with)));
+        for (id, f) in with { if let Some(f) = f && !m.reads().any(|r| r == f) { return Err(format!("\"{id}\": `with = \"{f}\"` is one of `needs` or `uses`")); } }
         let presses = m.key.iter().map(|k| keys::read(&k.default).map_err(|e| format!("key \"{}\": {e}", k.id))).collect::<Result<Vec<_>, _>>()?;
         if let Some(i) = (1..presses.len()).find(|i| presses[..*i].contains(&presses[*i])) { return Err(format!("two keys on {}", m.key[i].default)); }
         for s in &m.setting {
@@ -116,6 +124,7 @@ impl Manifest {
             for l in &s.looks { l.area()?; if !(0.3..=1.0).contains(&l.score) { return Err(format!("{}: a `score` of {}; from 0.3 to 1, or anything would match", l.file, l.score)); } }
         }
         if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
+        if m.game.as_ref().is_some_and(|g| !(0.0..=0.5).contains(&g.inset)) { return Err("`inset` is from 0 to 0.5".into()); }
         if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| !f.starts_with("https://"))) { return Err(format!("data source \"{}\": `from` has to begin with https://", d.id)); }
         for d in &m.data { if let Some((setting, value)) = &d.when {
             let s = m.setting.iter().find(|s| s.id == *setting).ok_or_else(|| format!("data source \"{}\": `when`: {}", d.id, words::unknown("setting", setting, &m.setting.iter().map(|s| s.id.as_str()).collect::<Vec<_>>())))?;
@@ -220,6 +229,7 @@ mod tests {
         let with = |more: &str| Manifest::read(&format!("{EXAMPLE}\n{more}"), For::Player);
         assert!(with("[[data]]\nid = \"a\"\nfrom = \"https://example.org\"\nlist = \"l\"\nwhen = [\"map\", \"x\"]").unwrap_err().contains("map"));
         assert!(with("[[screen]]\ngame = \"g\"\nid = \"a\"\nfact = \"position@1\"").unwrap_err().contains("gives"));
+        assert!(bad("[[setting]]", "[[setting]]\nwith = \"map@1\"").contains("uses"));
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));

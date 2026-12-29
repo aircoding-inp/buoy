@@ -1,5 +1,5 @@
 //! What happened while the program ran, for whoever has to find out later what went wrong on somebody else's PC. It stays on the
-//! player's PC; `pack` makes one file of it that the player can look into and send.
+//! player's PC until the player sends it, see program/feedback.rs; `runs` says what there is to send.
 //!
 //! Each run has a folder of its own in `data/logs`, named after its beginning, with `log.txt` and a folder for each moment that was
 //! kept: small pictures of what the plugins read, `kept.csv` that says when and where each was, and `play.txt`, so that
@@ -67,7 +67,7 @@ impl Journal {
     pub fn begin(data: &Path, home: &Path) -> Result<Journal, String> {
         let all = data.join("logs");
         std::fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
-        let crashed = runs(&all).last().is_some_and(|r| broke_off(r));
+        let crashed = runs(&all).last().is_some_and(|r| broke_off(r)) && machine::fell();
         sweep(&all);
         let clock = Clock::new();
         let name = clock.name(now_ms());
@@ -100,27 +100,19 @@ impl Journal {
     /// The run ends as it should. Nothing after this is written.
     pub fn end(&self) { self.wait(Line::End); }
 
-    /// All that there is, in one file for the player to send.
-    pub fn pack(&self, to: &Path) -> Result<PathBuf, String> {
-        let d = self.0.as_ref().ok_or("no log")?;
+    /// The runs of which there is a log, this one first, as many as are not larger than this in all; this one in any case.
+    pub fn runs(&self, most: u64) -> Vec<Run> {
+        let Some(d) = &self.0 else { return vec![] };
         self.flush();
-        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        // Those made before hold nothing that this one does not.
-        for f in std::fs::read_dir(to).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("浮标反馈-")) { let _ = std::fs::remove_file(f.path()); }
-        let mut z = Zip::default();
-        for r in runs(&d.all) {
-            let name = name(&r);
+        let mut sum = 0;
+        runs(&d.all).into_iter().rev().map(|r| {
             let mut files: Vec<(String, PathBuf)> = vec![];
             for f in std::fs::read_dir(&r).into_iter().flatten().flatten().map(|f| f.path()) {
-                if f.is_dir() { files.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|g| (format!("{name}/{}/{}", self::name(&f), g.file_name().to_string_lossy()), g.path()))); } else { files.push((format!("{name}/{}", self::name(&f)), f)); }
+                if f.is_dir() { files.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|g| (format!("{}/{}", name(&f), g.file_name().to_string_lossy()), g.path()))); } else { files.push((name(&f), f)); }
             }
             files.sort();
-            // One that has just gone away is no reason to send nothing.
-            for (n, f) in files { if let Ok(b) = std::fs::read(&f) { z.add(&n, &b)?; } }
-        }
-        let file = to.join(format!("浮标反馈-{}.zip", Clock::new().name(now_ms())));
-        crate::files::put(&file, &z.end())?;
-        Ok(file)
+            Run { size: size(&r), name: name(&r), files }
+        }).enumerate().take_while(|(i, r)| { sum += r.size; *i == 0 || sum <= most }).map(|r| r.1).collect()
     }
 
     /// From now on what makes the program end by itself is written down too.
@@ -139,6 +131,11 @@ impl Journal {
     pub fn clean(&self, text: &str) -> String { self.0.as_ref().map_or_else(|| text.into(), |d| d.clean.of(text)) }
 }
 
+/// Its name is its beginning; each file with its name in it.
+pub struct Run { pub name: String, pub files: Vec<(String, PathBuf)>, pub size: u64 }
+/// This moment, as folders and files are named.
+pub fn name_now() -> String { Clock::new().name(now_ms()) }
+
 /// The open file of the log, for the one line that is written while the program falls.
 static CRASH: AtomicIsize = AtomicIsize::new(0);
 const WRITER: &str = "the log";
@@ -155,8 +152,7 @@ fn runs(all: &Path) -> Vec<PathBuf> {
 /// still be on its way out when the new one looks.
 fn broke_off(run: &Path) -> bool {
     let log = run.join(LOG);
-    let over = File::options().append(true).open(&log).is_ok();
-    over && std::fs::read_to_string(log).is_ok_and(|t| t.lines().last().is_some_and(|l| l.get(19..) != Some(&format!("{ME:<8} {END}"))))
+    !machine::appended(&log) && std::fs::read_to_string(log).is_ok_and(|t| t.lines().last().is_some_and(|l| l.get(19..) != Some(&format!("{ME:<8} {END}"))))
 }
 fn size(p: &Path) -> u64 { std::fs::read_dir(p).into_iter().flatten().flatten().map(|f| if f.path().is_dir() { size(&f.path()) } else { f.metadata().map_or(0, |m| m.len()) }).sum() }
 fn sweep(all: &Path) {
@@ -251,11 +247,9 @@ impl Writer {
         }
     }
     fn open(&mut self) -> Result<(), String> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        const READ_AND_DELETE: u32 = 5;
         let path = self.own.join(LOG);
-        let f = File::options().append(true).create(true).share_mode(READ_AND_DELETE).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        CRASH.store(f.as_raw_handle() as isize, SeqCst);
+        let f = machine::append(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        CRASH.store(machine::number_of(&f), SeqCst);
         self.file = Some(f);
         self.written = 0;
         let head = self.clean.of(&self.head);
@@ -341,9 +335,9 @@ fn png(s: &Shot) -> Result<Vec<u8>, String> {
 
 /// The plainest kind of zip: names in UTF-8, each file packed by itself.
 #[derive(Default)]
-struct Zip { out: Vec<u8>, list: Vec<u8>, count: u16 }
+pub struct Zip { out: Vec<u8>, list: Vec<u8>, count: u16 }
 impl Zip {
-    fn add(&mut self, name: &str, b: &[u8]) -> Result<(), String> {
+    pub fn add(&mut self, name: &str, b: &[u8]) -> Result<(), String> {
         let mut crc = flate2::Crc::new();
         crc.update(b);
         let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::default());
@@ -367,7 +361,7 @@ impl Zip {
         self.count += 1;
         Ok(())
     }
-    fn end(mut self) -> Vec<u8> {
+    pub fn end(mut self) -> Vec<u8> {
         let (at, long) = (self.out.len() as u32, self.list.len() as u32);
         self.out.append(&mut self.list);
         self.out.extend(b"PK\x05\x06\0\0\0\0");
@@ -488,17 +482,25 @@ mod tests {
         let red = |r: &mut crate::recording::Recording, ms| { assert_eq!(r.game(ms), (Game::Front, (320, 180))); r.take(ms, &[Rect { x: 10, y: 20, w: 1, h: 1 }, Rect { x: 0, y: 0, w: 1, h: 1 }]).unwrap().iter().map(|p| p.px[2]).collect::<Vec<_>>() };
         assert_eq!((red(&mut r, 0), red(&mut r, 5000), red(&mut r, 58_500), red(&mut r, 90_000)), (vec![10, 0], vec![11, 0], vec![200, 0], vec![200, 0]));
 
-        let z = j.pack(&f.join("feedback")).unwrap();
-        let b = std::fs::read(&z).unwrap();
-        let has = |w: &[u8]| b.windows(w.len()).filter(|x| *x == w).count();
+        let all = j.runs(0);
         let run = name(j.folder().unwrap());
+        assert!(all.len() == 1 && all[0].name == run && all[0].size > 0, "this run in any case");
+        let mut z = Zip::default();
+        for (n, p) in &all[0].files { z.add(&format!("{run}/{n}"), &std::fs::read(p).unwrap()).unwrap(); }
+        let b = z.end();
+        let z = f.join("all.zip");
+        std::fs::write(&z, &b).unwrap();
+        let has = |w: &[u8]| b.windows(w.len()).filter(|x| *x == w).count();
         // Each file twice: where it is, and in the list at the end.
         assert_eq!((has(format!("{run}/log.txt").as_bytes()), has(b"-noted/kept.csv"), has(b"PK\x05\x06")), (2, 2, 1));
         // Tools that everybody has can open it.
         let out = std::process::Command::new("tar").arg("-tf").arg(&z).output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("-taken/")).count() == 30, "{out:?}");
-        assert_eq!(j.pack(&f.join("feedback")).map(|_| std::fs::read_dir(f.join("feedback")).unwrap().count()), Ok(1));
         j.end();
+        let (next, old) = (Journal::begin(&f, Path::new("D:\\Buoy")).unwrap(), all[0].size);
+        let names = |most: u64| next.runs(most).into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert!(names(100 << 20).len() == 2 && names(100 << 20)[1] == run && names(old).len() == 1, "the newest first, as many as fit");
+        next.end();
         std::fs::remove_dir_all(f).unwrap();
     }
 

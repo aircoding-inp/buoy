@@ -7,19 +7,18 @@ use crate::contract::Event;
 use crate::files::{self, Far, Net};
 use crate::journal::Journal;
 use crate::hub::{Copies, Game, Hub, Job, Me, Options, Order, Stage, Want};
+use crate::bell::Bell;
 use crate::live::{Sight, show};
 use crate::manifest::Manifest;
 use crate::picture::{Picture, Rect, Shot};
 use crate::plugin::{self, Ctx};
 use std::collections::BTreeMap;
-use std::os::windows::{fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc::channel};
 use std::time::{Duration, Instant};
 use wasmtime::component::Linker;
 use wasmtime::Engine;
-use windows::Win32::{Foundation::HANDLE, System::Threading::*};
 
 /// Where pictures of the game come from: the screen, a recording, a test.
 pub trait Source: Send {
@@ -47,34 +46,6 @@ impl Eye {
     /// The latest picture that has this part, if it is younger than `most`: every capture disturbs the game.
     pub fn last(&self, now: u64, at: &Rect, most: u64) -> Option<Arc<Picture>> { self.last.iter().rev().find(|l| now < l.0 + most && l.1.at.holds(at)).map(|l| l.1.clone()) }
     pub fn anew(&mut self, now: u64, at: Rect) -> Option<Arc<Picture>> { self.take(now, &[at])?.pop() }
-}
-
-/// Wakes one thread; a ring while nobody waits is not lost.
-pub struct Bell { rung: OwnedHandle, timer: OwnedHandle }
-
-impl Bell {
-    fn new() -> Result<Bell, String> {
-        // The usual ways to wait are up to 15 ms late, too much for a clock of captures.
-        // SAFETY: both are new, and closed by their owner alone.
-        unsafe {
-            let own = |h: windows::core::Result<HANDLE>| h.map(|h| OwnedHandle::from_raw_handle(h.0)).map_err(|e| e.to_string());
-            Ok(Bell { rung: own(CreateEventW(None, false, false, None))?, timer: own(CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0))? })
-        }
-    }
-    pub fn ring(&self) {
-        // SAFETY: it lives as long as this.
-        let _ = unsafe { SetEvent(HANDLE(self.rung.as_raw_handle())) };
-    }
-    /// None: until it rings.
-    pub fn handle(&self) -> HANDLE { HANDLE(self.rung.as_raw_handle()) }
-    fn wait(&self, most: Option<Duration>) {
-        let both = [HANDLE(self.rung.as_raw_handle()), HANDLE(self.timer.as_raw_handle())];
-        // SAFETY: both live as long as this. A negative time counts from now, in steps of 100 ns.
-        unsafe {
-            let timed = most.is_some_and(|m| SetWaitableTimer(both[1], &-(m.as_nanos() as i64 / 100), 0, None, None, false).is_ok());
-            WaitForMultipleObjects(&both[..1 + timed as usize], false, INFINITE);
-        }
-    }
 }
 
 /// A panic elsewhere has been reported there; what it left behind is still in order, because nothing here is changed halfway.
@@ -153,7 +124,7 @@ impl Host {
         let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         std::fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
         let lock = options.state.join("lock");
-        let own = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&lock).map_err(|e| format!("{}: another program uses this folder: {e}", lock.display()))?;
+        let own = crate::machine::alone(&lock).map_err(|e| format!("{}: another program uses this folder: {e}", lock.display()))?;
         let engine = plugin::engine()?;
         let linker = plugin::linker(&engine)?;
         if options.every_ms == 0 { return Err("the clock of the captures stands still".into()); }
@@ -382,7 +353,9 @@ impl Host {
             for id in h.slots.keys().cloned().collect::<Vec<_>>() { h.deliver(&id); }
             let (now, next) = (h.now, h.due());
             if h.to_fetch() { self.shared.fetches.ring(); }
-            if told.replace((h.drawn, h.game)) != Some((h.drawn, h.game)) { self.shared.show.ring(); }
+            // A phone records the overlay too: it has to leave where something is read, and comes back after that.
+            let is = Some((h.drawn, h.game, if h.options.phone { h.reads() } else { vec![] }));
+            if told != is { told = is; self.shared.show.ring(); }
             drop(h);
             let busy = self.watch();
             let most = next.map_or(SIGHT_MS, |n| n.saturating_sub(now)).min(if busy { plugin::WATCH_MS } else { SIGHT_MS });

@@ -15,6 +15,8 @@ id = "collect"
 name = "标为已收集"
 default = "Alt+C"                    # Ctrl, Alt, Shift and one of A to Z, 0 to 9, F1 to F24, Num0 to Num9, Home, Left …
                                      # while the plugin is awake the game does not get it; Alt+Shift+C is another key
+# with = "taken@1"                   # only while this fact is there, one of `needs` or `uses`: without it the game gets the key and the player
+#                                    # is not shown it. A setting and a panel can have this too (0.3.8)
 
 [[setting]]
 id = "hint"
@@ -61,4 +63,8 @@ default = true                       # or a number or a text; the plugin gets it
 # [game]
 # id = "silver"
 # window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }   # the whole title; spaces and case do not count
+#                                                                              # apps = ["com.example.game"]: its packages on a phone (0.3.6)
+# inset = 0.15                       # 0.3.7: on a phone the game's interface keeps away from the left and right edge, because of the camera there, as
+#                                    # far as this at most, a part of the height. The host finds out how far by the looks; from then on every area
+#                                    # that begins at a left or right corner lies so much further in
 # skin = "skin.toml"                 # how all drawings look in this game: the lines that differ from interface/skin.toml

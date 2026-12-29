@@ -83,7 +83,7 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 | all | `rough`* (0.3.1): how many metres a length is was only guessed, so say "about" |
 | chart | `world`* (0.3.1): what is on charts of another one is nowhere near, whatever its x and y, and no way leads there · `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
 | `progress`* | `head`: what a file with the player's progress for these places has at its top, as the map writes it that they are from; a file without it is of other places (`collect` 0.2.5) · `same`: ids of that map that mean one of these places |
-| kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it · `aside`* (`collect` 0.2.3): switched off until the player wants it, and not counted while it is off |
+| kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it · `aside`* (`collect` 0.2.3): switched off until the player wants it, and not counted while it is off · `flees`* (`collect` 0.2.6): runs away from whoever comes to it. Once reached it stays the target until it is collected, put off or left far behind, and nothing points back at where it stood |
 | area | `shape`*: its edge on the charts that have no `area` · `in`*: the area above it |
 | entrance | from a spot on a chart into the area `to`; on which of its floors is not said. `way`*: where it is hidden · `tip`*: how it opens |
 | place | `or`*: other charts that look the same there, so that `position@1` may name one of them · `name`*: if not that of the kind · `at`*: where, in a word or two · `way`*: how to get there · `tip`*: what is special here · `skill`*: how all of its like are done · `code`*: what it asks for · `by`*: the only entrance known to lead there · `opens`*: places that are shut until this one is done · `z`*, `photo`* · `within`* (`collect` 0.2.3): only the area is known, and it may be so many metres from there |
@@ -96,6 +96,16 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 `map@1`, by the game's plugin, while the large map is open and it is known what it shows: the chart, the point in its middle, and how many metres of it are seen. The view on which to draw is the plugin's own; this is for a `[[screen]]` with `fact`, and for whoever wants to know where the player looks.
 ```json
 {"chart":"surface","x":412.5,"y":-88.0,"wide":2150.0,"high":1200.0}
+```
+
+`walking@1`, by the game's plugin, while the player moves about in the world, whether or not it is known where: for a `[[screen]]` with `fact`, where no fixed sign on the screen tells it. It has nothing to say but that.
+```json
+{}
+```
+
+`photos@1`, by the game's plugin, while some of its places have a photo: for a key, a setting or a panel `with` it, which a game without photos does not show. It has nothing to say but that.
+```json
+{}
 ```
 
 `items@1`, by an inventory plugin, kept. `whole` is false until the whole bag was seen: a missing item then means "not seen", not "none".

@@ -13,9 +13,9 @@ pub struct Grid { pub size: (u32, u32), pub x: f64, pub y: f64, pub per: f64, pu
     pub levels: Option<(u8, u8)> }
 /// `area`: the area whose floors, from the top, are all the charts that have it; empty where charts do not lie above each other.
 /// `world`: charts of the same one share x and y; left empty it is the area, or else the chart alone.
-/// `spots`: from where to where, in metres, the minimap shows less than elsewhere, as in towns.
+/// `mid`: between the two, all of it fetched at once, for a minimap that in towns or caves shows too little to be found on the small one.
 #[derive(Default)]
-pub struct Chart { pub id: String, pub floor: String, pub area: String, pub world: String, pub small: Grid, pub large: Option<Grid>, pub spots: Vec<[f64; 4]> }
+pub struct Chart { pub id: String, pub floor: String, pub area: String, pub world: String, pub small: Grid, pub mid: Option<Grid>, pub large: Option<Grid> }
 
 #[derive(Default)]
 pub struct Made { pub charts: Vec<Chart>, pub places: String, /// Names of pictures, and their addresses.
@@ -39,8 +39,6 @@ impl Grid {
         })
     }
     pub fn pixel(&self, x: f64, y: f64) -> Point { Point { x: (x - self.x) / self.per, y: (y - self.y) / self.per } }
-    /// Its pixel there, or the next one on it.
-    pub fn inside(&self, x: f64, y: f64) -> (u32, u32) { let p = self.pixel(x, y); (p.x.clamp(0.0, self.size.0 as f64) as u32, p.y.clamp(0.0, self.size.1 as f64) as u32) }
     pub fn metres(&self, p: Point) -> (f64, f64) { (self.x + p.x * self.per, self.y + p.y * self.per) }
     pub fn within(&self, from: (u32, u32), size: (u32, u32)) -> impl Iterator<Item = &Tile> {
         let meets = |at: i32, wide: u32, from: u32, size: u32| at < (from + size) as i32 && at + wide as i32 > from as i32;
@@ -67,15 +65,24 @@ impl Grid {
         }).collect()
     }
     /// A sheet of this part, as overlay.wit says.
-    pub fn plan(&self, from: (u32, u32), size: (u32, u32)) -> String { self.sheet((from.0 as i32, from.1 as i32), size, self.within(from, size), 1, self.ground, self.levels) }
+    pub fn plan(&self, from: (u32, u32), size: (u32, u32)) -> String { self.sheet((from.0 as f64, from.1 as f64), size, self.within(from, size), 1.0, self.ground, self.levels) }
+    /// This part of another grid of the same map, laid from the tiles of this one, with so many metres in a pixel.
+    pub fn plan_of(&self, other: &Grid, from: (u32, u32), size: (u32, u32), per: f64) -> String {
+        let (x, y) = other.metres(Point { x: from.0 as f64, y: from.1 as f64 });
+        let at = self.pixel(x, y);
+        let in_pixels = |of: f64| move |v: u32| (v as f64 * other.per / of).ceil() as u32;
+        let (first, own, new) = (|v: f64| v.max(0.0) as u32, in_pixels(self.per), in_pixels(per));
+        let tiles = self.within((first(at.x), first(at.y)), (own(size.0) + 1, own(size.1) + 1));
+        self.sheet((at.x, at.y), (new(size.0), new(size.1)), tiles, per / self.per, self.ground, self.levels)
+    }
     /// All of it and so much around it, with `by` of its pixels for one of the sheet's. With another ground it is compared as it is drawn.
     pub fn coarse(&self, by: u32, around: u32, ground: Option<u8>) -> String {
         let size = (self.size.0 + 2 * around, self.size.1 + 2 * around);
-        self.sheet((-(around as i32), -(around as i32)), size, self.within((0, 0), self.size), by, ground.or(self.ground), self.levels.filter(|_| ground.is_none()))
+        self.sheet((-(around as f64), -(around as f64)), (size.0.div_ceil(by), size.1.div_ceil(by)), self.within((0, 0), self.size), by as f64, ground.or(self.ground), self.levels.filter(|_| ground.is_none()))
     }
-    fn sheet<'a>(&self, from: (i32, i32), size: (u32, u32), tiles: impl Iterator<Item = &'a Tile>, by: u32, ground: Option<u8>, levels: Option<(u8, u8)>) -> String {
-        let layers: Vec<Value> = tiles.map(|t| json!({ "file": t.name, "x": (from.0 - t.at.0) as f64 * t.per, "y": (from.1 - t.at.1) as f64 * t.per, "per": t.per * by as f64 })).collect();
-        let mut plan = json!({ "size": [size.0.div_ceil(by), size.1.div_ceil(by)], "gaps": true, "layers": layers });
+    fn sheet<'a>(&self, from: (f64, f64), size: (u32, u32), tiles: impl Iterator<Item = &'a Tile>, by: f64, ground: Option<u8>, levels: Option<(u8, u8)>) -> String {
+        let layers: Vec<Value> = tiles.map(|t| json!({ "file": t.name, "x": (from.0 - t.at.0 as f64) * t.per, "y": (from.1 - t.at.1 as f64) * t.per, "per": t.per * by })).collect();
+        let mut plan = json!({ "size": [size.0, size.1], "gaps": true, "layers": layers });
         if let Some(g) = ground { plan["ground"] = g.into(); }
         if let Some((from, to)) = levels { plan["levels"] = json!([from, to]); }
         plan.to_string()
@@ -130,6 +137,17 @@ impl Places {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_one_grid_is_laid_from_another() {
+        let grid = |per: f64, own: i32| Grid::of(&(0..4 * own).flat_map(|j| (0..4 * own).map(move |i| (i, j, format!("{i}-{j}"), String::new()))).collect::<Vec<_>>(), 256, per, -100.0, 50.0, 1.0).unwrap();
+        let (small, mid) = (grid(8.0, 1), grid(4.0, 2));
+        // From 512 on, in pixels of 4 m, that is from 256 on in pixels of 8 m: one tile, and what the next one may add at its edge.
+        let v: Value = buoy::json::from_str(&small.plan_of(&mid, (512, 1024), (512, 500), 16.0)).unwrap();
+        assert_eq!(v["size"], json!([128, 125]));
+        assert_eq!(v["layers"][0], json!({ "file": "1-2", "x": 0.0, "y": 0.0, "per": 2.0 }));
+        assert!(v["layers"].as_array().unwrap().len() <= 4);
+    }
 
     #[test]
     fn a_coarse_sheet_has_all_of_it_and_some_ground_around() {

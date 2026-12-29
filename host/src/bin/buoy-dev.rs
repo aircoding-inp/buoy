@@ -21,9 +21,10 @@ buoy-dev build <folder>
     Makes plugin.wasm. Needs Rust with the target wasm32-unknown-unknown.
 buoy-dev pack <folder> [<plugin>...]
     Builds these plugins and puts them there with the program, ready to be started. What is kept in the folder stays.
-buoy-dev window <recording> <folder> [--shop <shop>]
+buoy-dev window <recording> <folder> [--shop <shop>] [--feedback <address>]
     Opens the program's window on a folder made with `pack`, with a recording in place of the game. Nothing is drawn over it.
     --shop            the shop as `stock` has made it in a folder, not the one on the network
+    --feedback        http://127.0.0.1:<port>/…, where what is sent with 反馈 goes, and not to us
 buoy-dev key <file>
     Makes the key that seals the shop's list, and prints the half that belongs into src/shop.key. Whoever has the file can give every
     player a program: it goes nowhere, and without it no list can be sealed again.
@@ -58,6 +59,7 @@ buoy-dev run <recording> <plugin folder>... [options]
                           4 fact position@1 {\"chart\": …}      or gone; from then on the plugin that gives it is not listened to
                           4 game covered                       or gone, or front: as in the recording
                           4 put <file.png> <corner> <x> <y> <w> <h>      a picture of yours over that area of the game's; put gone: none any more
+    --phone           the recording is of a phone: the game's interface may keep away from its sides
     --size <w>x<h>    the game's picture as large as that; one made larger is a little blurred
     --state <folder>  keeps what the plugins store, and settings; without it they begin with nothing each time
     --fetch           gets from the network what the plugins name under [[data]]; with --state it is kept, and fetched only once
@@ -103,24 +105,28 @@ fn key(file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The shop as it is in a folder here, everything else from the network.
-struct Near(Https, PathBuf);
+/// The shop as it is in a folder here and a place on this PC for what is sent, if they are given; everything else from the network.
+struct Near(Https, Option<PathBuf>, Option<(Https, String)>);
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+        let Some(shop) = &self.1 else { return self.0.get(url, so_far) };
         let ours = url.split_once("aircoding-inp/buoy-shop").map(|t| t.1.trim_start_matches(['@', '/'])).and_then(|t| t.split_once('/'));
         let Some((_, name)) = ours else { return self.0.get(url, so_far) };
-        let b = std::fs::read(self.1.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let b = std::fs::read(shop.join(name)).map_err(|e| format!("{name}: {e}"))?;
         // Slow enough to be seen.
         for i in 1..=10 { std::thread::sleep(Duration::from_millis(40)); so_far(b.len() as u64 * i / 10); }
         Ok(b)
     }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.0.post(url, body) }
+    fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> { match &self.2 { Some((here, to)) => here.send(to, zip, ticket, so_far), None => self.0.send(url, zip, ticket, so_far) } }
 }
 
-fn window(recording: PathBuf, home: PathBuf, shop: Option<PathBuf>) -> Result<(), String> {
+fn window(recording: PathBuf, home: PathBuf, more: &[&str]) -> Result<(), String> {
     let open = move || Played::new(&recording, 0, None, Changes { game: vec![], put: vec![], size: None, still: None });
     open()?;
-    let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let far = Https::new()?; Ok(match &shop { Some(s) => Box::new(Near(far, s.clone())), None => Box::new(far) }) };
+    let (mut shop, mut feedback) = (None, None);
+    for m in more.chunks(2) { match m { ["--shop", s] => shop = Some(PathBuf::from(s)), ["--feedback", a] => feedback = Some(a.to_string()), _ => return Err(format!("what is {}?", m.join(" "))) } }
+    let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let to = feedback.clone().map(|a| Https::here().map(|h| (h, a))).transpose()?; Ok(Box::new(Near(Https::new()?, shop.clone(), to))) };
     buoy::window::start(home, None, net, move |_, _| Box::new(open().expect("it was there a moment ago")), |all| vec![true; all.len()], false)
 }
 
@@ -130,8 +136,7 @@ fn main() -> std::process::ExitCode {
         ["new", folder] => new(Path::new(folder)),
         ["build", folder] => make::build(Path::new(folder)).map(|p| println!("{}", p.display())),
         ["pack", folder, ref plugins @ ..] => pack(Path::new(folder), plugins),
-        ["window", recording, home] => window(PathBuf::from(recording), home.into(), None),
-        ["window", recording, home, "--shop", shop] => window(PathBuf::from(recording), home.into(), Some(shop.into())),
+        ["window", recording, home, ref more @ ..] => window(PathBuf::from(recording), home.into(), more),
         ["key", file] => key(Path::new(file)),
         ["stock", list, built, shop, key] => stock::fill(Path::new(list), Path::new(built), Path::new(shop), Path::new(key)).map(|n| println!("s{n}")),
         ["picture", recording, second, file, ref area @ .., "--grid", corner] => save(recording, second, file, area, Some(corner)),
@@ -311,7 +316,7 @@ fn play(h: &Host, l: &Line) -> Res<()> {
 const BEGIN: u64 = 1_766_500_000_000;
 
 fn run(recording: &Path, rest: &[&str]) -> Res<()> {
-    let (mut folders, mut from, mut length, mut trace, mut watch, mut state, mut lines, mut pictures, mut still, mut window, mut size, mut fetch) = (vec![], 0.0, None, false, false, None, vec![], vec![], false, false, None, false);
+    let (mut folders, mut from, mut length, mut trace, mut watch, mut state, mut lines, mut pictures, mut still, mut window, mut size, mut fetch, mut phone) = (vec![], 0.0, None, false, false, None, vec![], vec![], false, false, None, false, false);
     let mut rest = rest.iter();
     while let Some(a) = rest.next() {
         let mut value = || rest.next().copied().ok_or(format!("{a} needs a value"));
@@ -319,7 +324,7 @@ fn run(recording: &Path, rest: &[&str]) -> Res<()> {
             "--from" => from = number(value()?)?, "--for" => length = Some(number(value()?)?), "--play" => lines = script(value()?)?, "--state" => state = Some(PathBuf::from(value()?)),
             "--picture" => { let at = value()?; pictures.push(((number(at)? * 1000.0) as u64, value()?)); }
             "--size" => { let v = value()?; size = Some(v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|(w, h)| (320..=7680).contains(w) && (180..=4320).contains(h)).ok_or(format!("--size {v}: such as 1920x1080"))?); }
-            "--trace" => trace = true, "--watch" => watch = true, "--still" => still = true, "--window" => window = true, "--fetch" => fetch = true,
+            "--trace" => trace = true, "--watch" => watch = true, "--still" => still = true, "--phone" => phone = true, "--window" => window = true, "--fetch" => fetch = true,
             o if o.starts_with("--") => return Err(format!("unknown option {o}\n\n{HELP}")),
             f => folders.push(PathBuf::from(f)),
         }
@@ -340,7 +345,7 @@ fn run(recording: &Path, rest: &[&str]) -> Res<()> {
     let own = state.clone().unwrap_or(temp.clone());
     // What a script tells is told by a plugin that is not there.
     let facts: BTreeSet<&str> = lines.iter().filter(|l| l.what[0] == "fact").map(|l| l.what[1].as_str()).collect();
-    let options = Options { who: For::Developer, state: own, every_ms: 100, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: None };
+    let options = Options { who: For::Developer, state: own, every_ms: 100, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: None, phone };
     let mut host = Host::new(options, Box::new(r), Box::new(Https::new()?), (!watch && !window).then_some(BEGIN + skip))?;
     if trace { host.hub().trace = Some(Box::new(|l| println!("{l}"))); }
     if !facts.is_empty() {
@@ -451,7 +456,7 @@ fn real(rest: &[&str]) -> Res<()> {
     live::real_pixels();
     let temp = std::env::temp_dir().join(format!("buoy-dev-{}", std::process::id()));
     let sight = Arc::new(Sight::default());
-    let options = Options { who: For::Developer, state: state.clone().unwrap_or(temp.clone()), every_ms: every as u32, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: Some(game.id.clone()) };
+    let options = Options { who: For::Developer, state: state.clone().unwrap_or(temp.clone()), every_ms: every as u32, agreed: agreed(&folders, fetch)?, chosen: BTreeMap::new(), game: Some(game.id.clone()), phone: false };
     let mut host = Host::new(options, Box::new(Screen::new(vec![game.window.clone()], sight.clone())), Box::new(Https::new()?), None)?;
     if trace { host.hub().trace = Some(Box::new(|l| println!("{l}"))); }
     for f in &folders { ready(f)?; host.add(f)?; }

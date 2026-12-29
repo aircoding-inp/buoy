@@ -4,7 +4,9 @@
 
 use super::{Number, Sight};
 use crate::draw::layout::{Item, Spot};
-use crate::draw::paint::{Context, Painter};
+use crate::draw::canvas::{self, Canvas, Easel};
+use crate::draw::paint::Painter;
+use crate::motion::{Glide, Key, Seen, Under, alike, before, other, pace, short, wide};
 use crate::overlay::{Mark, Marks, Own, Panel, Piece, Scene, View, same};
 use crate::picture::{self, Rect};
 use std::cell::RefCell;
@@ -18,10 +20,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 use windows_numerics::Matrix3x2;
-
-/// Views first: they lie below the panels.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Key { panel: bool, pub plugin: String, pub id: String }
 
 /// What the player does with a panel while panels can be moved; places are those of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,28 +47,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     LRESULT(0)
 }
 
-/// How long a slide may take, in seconds: as long as the last one was ago, so that it ends when the next begins.
-fn pace(last: Instant, now: Instant) -> f64 { (now - last).as_secs_f64().clamp(0.03, 0.3) }
-
-/// Numbers on their way to others.
-struct Glide<const N: usize> { from: [f64; N], to: [f64; N], begun: Instant, secs: f64 }
-
-impl<const N: usize> Glide<N> {
-    fn rest(at: [f64; N], now: Instant) -> Self { Glide { from: at, to: at, begun: now, secs: 0.0 } }
-    fn at(&self, now: Instant) -> [f64; N] {
-        let part = if self.secs > 0.0 { ((now - self.begun).as_secs_f64() / self.secs).min(1.0) } else { 1.0 };
-        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * part)
-    }
-    /// How many seconds it still takes.
-    fn left(&self, now: Instant) -> f64 { (self.secs - (now - self.begun).as_secs_f64()).max(0.0) }
-}
-/// The same direction as `to`, the short way from `from`.
-fn short(from: f64, to: f64) -> f64 { from + (to - from + 180.0).rem_euclid(360.0) - 180.0 }
-
-/// On which what is painted depends, apart from the scene.
-#[derive(Clone, PartialEq)]
-struct Under { skin: usize, size: (u32, u32), moving: bool }
-
 struct Pane {
     sight: Arc<Sight>,
     hwnd: HWND,
@@ -96,9 +72,6 @@ struct Needle { visual: IDCompositionVisual2, rotate: IDCompositionRotateTransfo
 struct ViewPane { seen: Seen, rotate: IDCompositionRotateTransform, surface: Option<(IDCompositionVirtualSurface, (u32, u32))>, part: Option<RECT>, shown: Glide<3>, rim: Rim }
 /// The marks held at the view's rim. They turn with the map, but do not slide with it.
 struct Rim { visual: IDCompositionVisual2, rotate: IDCompositionRotateTransform, surface: Option<(IDCompositionSurface, (u32, u32))>, seen: Vec<(String, Mark, f32, f32)> }
-#[derive(Clone)]
-struct Seen { view: View, marks: Vec<(String, Arc<Marks>)>, player: Option<(f64, f64)> }
-
 /// The panel the player is moving: its window, where the mouse took it, and how it was then.
 struct Held { of: Number, from: (i32, i32), own: Own, drawn: Rect }
 
@@ -114,40 +87,14 @@ impl Drop for Pane {
 }
 
 fn number(h: HWND) -> Number { h.0 as Number }
-fn wide(s: &Spot) -> Rect { let (x, y) = (s.x.floor(), s.y.floor()); Rect { x: x as i32, y: y as i32, w: (s.right().ceil() - x) as u32, h: (s.bottom().ceil() - y) as u32 } }
-
-/// Whether one of these pictures of a plugin is among those that have become others.
-fn other<'a>(of: &BTreeSet<(String, String)>, plugin: &str, mut images: impl Iterator<Item = &'a str>) -> bool { !of.is_empty() && images.any(|i| of.contains(&(plugin.to_string(), i.to_string()))) }
-
 fn union(a: RECT, b: RECT) -> RECT { RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) } }
-
-impl Seen {
-    fn same(&self, o: &Seen) -> bool {
-        let (a, b) = (&self.view, &o.view);
-        a.chart == b.chart && same(&a.on, &b.on) && a.round == b.round && (a.origin.x, a.origin.y, a.scale, a.turn) == (b.origin.x, b.origin.y, b.scale, b.turn) && self.player == o.player
-            && self.marks.len() == o.marks.len() && self.marks.iter().zip(&o.marks).all(|(a, b)| a.0 == b.0 && (Arc::ptr_eq(&a.1, &b.1) || a.1 == b.1))
-    }
-}
-
-/// How what is shown at `then` (origin and turn of a view) differs from what is painted for `now`: moved by so many pixels, then turned
-/// by so many degrees around the middle. `per`: chart units for a pixel.
-fn before(then: [f64; 3], now: [f64; 3], per: f64) -> [f64; 3] {
-    let ((x, y), (sin, cos)) = (((now[0] - then[0]) / per, (now[1] - then[1]) / per), then[2].to_radians().sin_cos());
-    [x * cos + y * sin, y * cos - x * sin, now[2] - then[2]]
-}
-
-/// The same, but that arrows may point elsewhere.
-fn alike(a: &Panel, b: &Panel) -> bool {
-    same(&a.at, &b.at) && a.movable == b.movable && a.pieces.len() == b.pieces.len()
-        && a.pieces.iter().zip(&b.pieces).all(|(a, b)| match (a, b) { (Piece::Arrow(_, a), Piece::Arrow(_, b)) => a == b, _ => a == b })
-}
 
 // Every call below is a plain one, on objects that live as long as the panes and only on their thread.
 impl Panes {
     pub fn new(sight: Arc<Sight>) -> Result<Panes> {
         let painter = Painter::new()?;
         // SAFETY: see above.
-        let device = unsafe { DCompositionCreateDevice2(&painter.device)? };
+        let device = unsafe { DCompositionCreateDevice2(&painter.easel.device)? };
         Ok(Panes { painter, device, sight, all: BTreeMap::new(), moving: false, held: None, worked: false })
     }
     pub fn is_empty(&self) -> bool { self.all.is_empty() }
@@ -251,7 +198,7 @@ impl Panes {
                 w.surface = Some((s, (drawn.w, drawn.h)));
             }
             if let Some((s, _)) = &w.surface {
-                paint(s, None, (drawn.x, drawn.y), |dc| {
+                paint(&painter.easel, s, None, (drawn.x, drawn.y), |dc| {
                     painter.panel(dc, &key.plugin, &laid, own.shade, false)?;
                     if under.moving { painter.hold(dc, &laid.all(), laid.k) } else { Ok(()) }
                 })?;
@@ -325,13 +272,13 @@ impl Panes {
                 // Also what was there before is wiped; memory is needed only for what is there now.
                 if let Some(part) = part {
                     let all = w.part.map_or(part, |p| union(p, part));
-                    paint(s, Some(all), (whole.x, whole.y), |dc| painter.view(dc, &chart, false))?;
+                    paint(&painter.easel, s, Some(all), (whole.x, whole.y), |dc| painter.view(dc, &chart, false))?;
                 }
                 if w.part.is_some() && w.part != part { s.Trim(Some(part.as_slice()))?; }
                 w.part = part;
             }
             let rim = held.map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |r| wide(&r));
-            let there: Vec<(String, Mark, f32, f32)> = chart.held.iter().map(|m| (m.0.into(), m.1.clone(), m.2.X, m.2.Y)).collect();
+            let there: Vec<(String, Mark, f32, f32)> = chart.held.iter().map(|m| (m.0.into(), m.1.clone(), m.2.x, m.2.y)).collect();
             if new || pane.under.as_ref() != Some(under) || w.rim.seen != there {
                 if rim.w == 0 { w.rim.visual.SetContent(None)?; w.rim.surface = None; }
                 else if w.rim.surface.as_ref().is_none_or(|s| s.1 != (rim.w, rim.h)) {
@@ -339,7 +286,7 @@ impl Panes {
                     w.rim.visual.SetContent(&s)?;
                     w.rim.surface = Some((s, (rim.w, rim.h)));
                 }
-                if let Some((s, _)) = &w.rim.surface { paint(s, None, (rim.x, rim.y), |dc| painter.held(dc, &chart))?; }
+                if let Some((s, _)) = &w.rim.surface { paint(&painter.easel, s, None, (rim.x, rim.y), |dc| painter.held(dc, &chart))?; }
                 w.rim.seen = there;
             }
             // The same map, somewhat further: it slides there. Else it is simply there.
@@ -452,7 +399,7 @@ impl Needle {
         // SAFETY: plain calls.
         unsafe {
             let s = d.CreateSurface(side, side, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-            paint(&s, None, (0, 0), |dc| painter.arrow(dc, &Spot { x: 0.0, y: 0.0, w: side as f32, h: side as f32 }, 0.0))?;
+            paint(&painter.easel, &s, None, (0, 0), |dc| painter.arrow(dc, &Spot { x: 0.0, y: 0.0, w: side as f32, h: side as f32 }, 0.0))?;
             self.visual.SetContent(&s)?;
             self.rotate.SetCenterX2(side as f32 / 2.0)?;
             self.rotate.SetCenterY2(side as f32 / 2.0)?;
@@ -486,52 +433,20 @@ fn slide(d: &IDCompositionDesktopDevice, from: f64, to: f64, secs: f64, go: impl
 }
 
 /// Wipes a surface, or this part of it, and draws on it. `corner`: where its top left corner lies in the game's picture, whose places `draw` uses.
-fn paint(s: &IDCompositionSurface, part: Option<RECT>, corner: (i32, i32), draw: impl FnOnce(&Context) -> Result<()>) -> Result<()> {
+fn paint(easel: &Easel, s: &IDCompositionSurface, part: Option<RECT>, corner: (i32, i32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
     let mut o = POINT::default();
     let p = part.unwrap_or_default();
     // SAFETY: `part` and `o` outlive the calls; what is begun is ended whatever happens in between.
     unsafe {
-        let dc: Context = s.BeginDraw(part.as_ref().map(|p| p as *const RECT), &mut o)?;
+        let dc: canvas::Context = s.BeginDraw(part.as_ref().map(|p| p as *const RECT), &mut o)?;
         dc.SetTransform(&Matrix3x2::translation((o.x - p.left - corner.0) as f32, (o.y - p.top - corner.1) as f32));
         // Next to it lies what belongs to others.
         let at = |l: i32, t: i32| D2D_RECT_F { left: (l + corner.0) as f32, top: (t + corner.1) as f32, right: (p.right + corner.0) as f32, bottom: (p.bottom + corner.1) as f32 };
         if part.is_some() { dc.PushAxisAlignedClip(&at(p.left, p.top), D2D1_ANTIALIAS_MODE_ALIASED); }
         dc.Clear(Some(&D2D1_COLOR_F::default()));
-        let drawn = draw(&dc);
+        let drawn = draw(&easel.canvas(&dc));
         if part.is_some() { dc.PopAxisAlignedClip(); }
         s.EndDraw()?;
         drawn
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn the_short_way_round() {
-        assert_eq!((short(350.0, 10.0), short(10.0, 350.0), short(0.0, 720.0), short(30.0, 45.0)), (370.0, -10.0, 0.0, 45.0));
-    }
-    #[test]
-    fn on_the_way() {
-        let t = Instant::now();
-        let g = Glide { from: [0.0], to: [10.0], begun: t, secs: 0.2 };
-        assert_eq!((g.at(t)[0], g.at(t + Duration::from_millis(100))[0].round(), g.at(t + Duration::from_secs(9))[0]), (0.0, 5.0, 10.0));
-        assert_eq!((g.left(t), (g.left(t + Duration::from_millis(150)) * 100.0).round(), g.left(t + Duration::from_secs(9))), (0.2, 5.0, 0.0));
-        assert_eq!((pace(t, t), pace(t, t + Duration::from_millis(100)), pace(t, t + Duration::from_secs(9))), (0.03, 0.1, 0.3));
-    }
-    /// What is painted for the new place, moved and turned by this, lies where the old place has it.
-    #[test]
-    fn a_map_slides_from_where_it_was() {
-        let (then, now, per) = ([100.0, 50.0, 20.0], [103.0, 48.0, 32.0], 0.4);
-        let at = |v: [f64; 3], x: f64, y: f64| { let ((x, y), (s, c)) = (((x - v[0]) / per, (y - v[1]) / per), v[2].to_radians().sin_cos()); (x * c + y * s, y * c - x * s) };
-        let [dx, dy, turn] = before(then, now, per);
-        for (x, y) in [(100.0, 50.0), (130.0, 20.0), (90.0, 77.0)] {
-            let ((px, py), (s, c)) = (at(now, x, y), turn.to_radians().sin_cos());
-            let (sx, sy) = (px * c - py * s + dx, px * s + py * c + dy);
-            let old = at(then, x, y);
-            assert!((sx - old.0).abs() < 1e-9 && (sy - old.1).abs() < 1e-9, "{sx} {sy} {old:?}");
-        }
     }
 }

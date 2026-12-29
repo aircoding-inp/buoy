@@ -1,9 +1,9 @@
 id = "starrail"
 name = "崩坏：星穹铁道"
-version = "0.1.1"
+version = "0.1.2"
 interface = "0.3.3"
 
-gives = ["position@1", "places@1", "map@1"]
+gives = ["position@1", "walking@1", "places@1", "map@1"]
 
 [game]
 id = "starrail"
@@ -12,7 +12,7 @@ window = { class = "UnityWndClass", title = ["崩坏：星穹铁道", "Honkai: S
 
 [[screen]]
 id = "walking"
-fact = "position@1"
+fact = "walking@1"
 
 [[screen]]
 id = "map"

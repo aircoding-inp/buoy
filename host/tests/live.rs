@@ -42,7 +42,7 @@ fn on(title: &str) -> Option<On> {
 impl On {
     /// As the program sees the game; with a sight of its own it sees the overlay too.
     fn screen(&self, sight: Arc<Sight>) -> Screen {
-        let mut s = Screen::new(vec![Window { class: stage::CLASS.into(), title: vec![self.title.clone()] }], sight);
+        let mut s = Screen::new(vec![Window { class: stage::CLASS.into(), title: vec![self.title.clone()], apps: vec![] }], sight);
         s.always = true;
         assert_eq!(s.game(0), (Game::Front, SIZE));
         s
@@ -310,7 +310,7 @@ fn the_whole_program() {
     let Some(on) = on("Buoy stage whole program") else { return };
     let folder = std::env::temp_dir().join(format!("buoy-live-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), chosen: Default::default(), game: None };
+    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), chosen: Default::default(), game: None, phone: false };
     let front = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut host = Host::new(options, Box::new(Switch { screen: on.screen(on.sight.clone()), front: front.clone() }), Box::new(None_), None).unwrap();
     let v = buoy::contract::version();

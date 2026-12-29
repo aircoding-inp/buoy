@@ -9,6 +9,7 @@ use crate::live::{self, Sight};
 use crate::machine;
 use crate::manifest;
 use crate::mark::mark;
+use crate::page::page;
 use crate::files::Net;
 use crate::picture::Image;
 use crate::shop;
@@ -43,12 +44,6 @@ const SIZE: (i32, i32) = (1180, 760);
 const LEAST: (i32, i32) = (980, 640);
 /// Behind the page until it is there.
 const GROUND: (u8, u8, u8) = (0x18, 0x20, 0x25);
-
-const PAGE: [(&str, &str, &[u8]); 3] = [
-    ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
-    ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
-    ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
-];
 
 /// What the program behind the window writes for it.
 #[derive(Clone)]
@@ -133,7 +128,7 @@ pub fn start(home: PathBuf, program: Option<PathBuf>, net: impl Fn() -> std::res
     let log = journal.clone();
     let program = std::thread::spawn(move || {
         let (shelf, guides) = (d.shelf.clone(), d.guides.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), journal: log, reveal: Box::new(reveal), program, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
         let _ = send.send(line);
         p.run();
     });
@@ -173,20 +168,6 @@ fn run(line: Line, journal: Journal, desk: Desk, plugins: PathBuf, data: PathBuf
         let _ = DestroyWindow(h);
     }
     Ok(())
-}
-
-/// A file of the page or a picture from the shelf.
-fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
-    let path = if path.is_empty() { "index.html" } else { path };
-    if let Some((name, kind, built_in)) = PAGE.iter().find(|p| p.0 == path) {
-        // While it is being worked on, as it is on the disk.
-        let live = if cfg!(debug_assertions) { std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(name)).ok() } else { None };
-        return Some((kind, live.unwrap_or_else(|| built_in.to_vec())));
-    }
-    let at = lock(shelf).get(path.strip_prefix("shelf/")?).cloned()?;
-    let b = at.read().ok()?;
-    let kind = if b.starts_with(b"\x89PNG") { "image/png" } else if b.starts_with(&[0xff, 0xd8]) { "image/jpeg" } else if b.get(8..12) == Some(b"WEBP") { "image/webp" } else { return None };
-    Some((kind, b))
 }
 
 /// The browser also makes everything as much larger as the player has set texts to be in Windows, in percent.
@@ -325,7 +306,7 @@ impl App {
                 let uri = text(uri);
                 let found = uri.strip_prefix(ORIGIN).and_then(|p| page(p.split(['?', '#']).next().unwrap_or(""), &shelf));
                 let (code, kind, bytes) = found.map_or((404, "text/plain", vec![]), |(k, b)| (200, k, b));
-                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
+                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
                 args.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(&bytes)).as_ref(), code, w!("OK"), &HSTRING::from(head))?)
             })), &mut token)?;
             v.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, args| {
@@ -481,21 +462,5 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             _ => return normal(),
         }
         LRESULT(0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::files::Where;
-
-    #[test]
-    fn the_page_gets_what_is_its_own() {
-        let shelf = Shelf::default();
-        shelf.lock().unwrap().insert("p1".into(), Where::Bytes(b"\x89PNG...".as_slice().into()));
-        shelf.lock().unwrap().insert("p2".into(), Where::Bytes(b"MZ".as_slice().into()));
-        assert_eq!(page("", &shelf).unwrap().0, "text/html; charset=utf-8");
-        assert_eq!(page("shelf/p1", &shelf).unwrap().0, "image/png");
-        for bad in ["shelf/p2", "shelf/p3", "p1", "../Cargo.toml", "shelf/../p1"] { assert!(page(bad, &shelf).is_none(), "{bad}"); }
     }
 }

@@ -77,9 +77,9 @@ impl minimap::Game for Nikki {
         // In the open world, and on the small maps.
         metres: &[0.331, 0.270], first: 2,
         sign: |[r, g, b]| r.min(g).min(b) >= 235,
-        light: minimap::light, lines: None,
-        arrow: Arrow { is: |[r, g, b]| g >= 175 && g - r >= 28 && b - r >= 25, reach: 28.0, size: (150.0, 1300.0) },
-        open: Open { part: [-1024.0, -576.0, 2048.0, 1152.0], metres: (0.28, 1.8), ground: None },
+        left: 0.0, light: minimap::light, lines: None,
+        arrow: Arrow { is: |[r, g, b]| g >= 175 && g - r >= 28 && b - r >= 25, reach: 28.0, size: (150.0, 1300.0), within: None },
+        open: Open { part: [-1024.0, -576.0, 2048.0, 1152.0], beside: None, metres: (0.28, 1.8), ground: None },
     };
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", PICTURES)];
 

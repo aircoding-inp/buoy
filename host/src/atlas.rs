@@ -3,6 +3,9 @@
 //! Both are compared by brightness and, above all, by the direction and strength of their edges. Edges tell places
 //! apart that are equally bright, and a picture that is darker or paler than the sheet has the same ones.
 //! The search starts where the picture is only some 16 cells wide and follows the best spots to finer levels.
+#[cfg(target_arch = "aarch64")]
+use std::arch::aarch64::*;
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -324,9 +327,10 @@ const FEWEST: f64 = 24.0;
 /// Rows of a stamp are padded to this many cells, so that they can be compared in whole registers.
 const LANES: usize = 8;
 /// Eight numbers at once: by itself the compiler did not make good vector code of these sums.
-/// SAFETY, of all: every x86-64 processor has SSE2, and the arrays are as long as a register.
+/// SAFETY, of all: every x86-64 processor has SSE2 and every aarch64 one NEON, and the arrays are as long as a register.
 #[derive(Clone, Copy)]
-struct Eight(__m128i);
+struct Eight(#[cfg(target_arch = "x86_64")] __m128i, #[cfg(target_arch = "aarch64")] int16x8_t);
+#[cfg(target_arch = "x86_64")]
 impl Eight {
     #[inline(always)] fn zero() -> Eight { Eight(unsafe { _mm_setzero_si128() }) }
     #[inline(always)] fn load(s: &[i16; LANES]) -> Eight { Eight(unsafe { _mm_loadu_si128(s.as_ptr() as *const __m128i) }) }
@@ -335,6 +339,16 @@ impl Eight {
     #[inline(always)] fn dot(self, o: Eight) -> Eight { Eight(unsafe { _mm_madd_epi16(self.0, o.0) }) }
     #[inline(always)] fn plus(self, o: Eight) -> Eight { Eight(unsafe { _mm_add_epi32(self.0, o.0) }) }
     #[inline(always)] fn total(self) -> f64 { let mut o = [0i32; 4]; unsafe { _mm_storeu_si128(o.as_mut_ptr() as *mut __m128i, self.0) }; o.iter().map(|&v| v as f64).sum() }
+}
+#[cfg(target_arch = "aarch64")]
+impl Eight {
+    #[inline(always)] fn four(v: int32x4_t) -> Eight { Eight(unsafe { vreinterpretq_s16_s32(v) }) }
+    #[inline(always)] fn zero() -> Eight { Eight(unsafe { vdupq_n_s16(0) }) }
+    #[inline(always)] fn load(s: &[i16; LANES]) -> Eight { Eight(unsafe { vld1q_s16(s.as_ptr()) }) }
+    #[inline(always)] fn times(self, o: Eight) -> Eight { Eight(unsafe { vmulq_s16(self.0, o.0) }) }
+    #[inline(always)] fn dot(self, o: Eight) -> Eight { Eight::four(unsafe { vpaddq_s32(vmull_s16(vget_low_s16(self.0), vget_low_s16(o.0)), vmull_high_s16(self.0, o.0)) }) }
+    #[inline(always)] fn plus(self, o: Eight) -> Eight { Eight::four(unsafe { vaddq_s32(vreinterpretq_s32_s16(self.0), vreinterpretq_s32_s16(o.0)) }) }
+    #[inline(always)] fn total(self) -> f64 { let mut o = [0i32; 4]; unsafe { vst1q_s32(o.as_mut_ptr(), vreinterpretq_s32_s16(self.0)) }; o.iter().map(|&v| v as f64).sum() }
 }
 
 /// Sums of `f` over the cells of a stamp that lies at `from` in a wider field: over all rows or every so many.

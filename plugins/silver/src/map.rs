@@ -72,7 +72,7 @@ impl Map {
         let (w, h) = capture::size();
         let aside = |to: f32, start: f32, size: f32| (to / 2.0 - start - size / 2.0) as f64 * scale;
         let origin = Point { x: c.x + p.at.x * c.per + aside(-RIGHT, PART.x, PART.w), y: c.y + p.at.y * c.per + aside(TOP, PART.y, PART.h) };
-        overlay::view("map", c.name, Area { origin: Corner::TopLeft, x: 0.0, y: TOP, w: w - RIGHT, h: h - TOP }, false, origin, scale, 0.0);
+        overlay::view("map", c.name, Area { origin: Corner::Top, x: -w / 2.0, y: TOP, w: w - RIGHT, h: h - TOP }, false, origin, scale, 0.0);
         self.shown = true;
     }
 }

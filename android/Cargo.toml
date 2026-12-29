@@ -1,0 +1,27 @@
+[package]
+name = "buoy-android"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "buoy_android"
+crate-type = ["cdylib"]
+
+[features]
+# For trying out: the plaza is a folder of the device, see build.sh.
+near = []
+
+[target.'cfg(target_os = "android")'.dependencies]
+buoy = { path = "../host" }
+jni-sys = "0.4"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"

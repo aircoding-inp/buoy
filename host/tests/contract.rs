@@ -677,7 +677,7 @@ fn a_list_that_failed_once() {
     impl Net for Late { fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
     let (state, p, q) = (Folder::new("state-late"), Folder::new("p"), Folder::new("q"));
     let net = Late(Arc::new(Mutex::new((false, 0))));
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), chosen: Default::default(), game: None };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), chosen: Default::default(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", &format!("gives = [\"items@1\"]\n{SOURCE}")), &p.0).unwrap();
     host.puppet(&toml("q", &format!("needs = [\"items@1\"]\n{SOURCE}")), &q.0).unwrap();
@@ -750,7 +750,7 @@ fn a_panel_whose_image_failed_once() {
     let (state, dir) = (Folder::new("state-flaky"), Folder::new("flaky"));
     dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
     let net = Flaky(Arc::new(false.into()), Arc::default());
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), chosen: BTreeMap::new(), game: None };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), chosen: BTreeMap::new(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", SOURCE), &dir.0).unwrap();
     host.step(10);
@@ -1162,6 +1162,49 @@ fn screens_of_other_games_are_not_looked_for() {
     s.b.host.step(1000);
     let open = s.b.host.hub().open.clone();
     assert_eq!(open.iter().collect::<Vec<_>>(), ["silver:bag"], "the game is silver");
+}
+
+/// "The host finds out how far by the looks; from then on the areas … that begin at a left or right corner lie so much further in."
+#[test]
+fn a_phones_game_keeps_away_from_the_camera() {
+    let field = |x: u32, y: u32| if (x / 9 * (y / 9 + 1)) % 5 < 2 { 240 } else { 20 };
+    for (phone, by, found) in [(true, 77, Some(77)), (true, 0, Some(0)), (true, 300, None), (false, 77, None)] {
+        let mut s = set("camera");
+        // The same sign at both sides, 108 wide and 108 away from where the interface ends.
+        let screen = Screen::new((2400, 1080), Box::new(move |x, y| { let x = if x < 1200 { x.wrapping_sub(108 + by) } else { x.wrapping_sub(2400 - 216 - by) }; [if x < 108 && y < 108 { field(x, y) } else { 90 }; 3] }));
+        let state = Folder::new("camera");
+        s.b = Bench::new(&state, screen, For::Developer, Some(BEGIN));
+        s._state = state;
+        s.b.host.hub().options.phone = phone;
+        s.dir.put("g.png", &png(108, 108, &(0..108 * 108u32).map(|i| field(i % 108, i / 108)).collect::<Vec<u8>>()));
+        s.puppet("p", "[game]\nid = \"g\"\nwindow = { class = \"x\", title = [\"y\"] }\ninset = 0.2\n[[screen]]\nid = \"walking\"\nlooks = [{ at = [\"top-left\", 0.1, 0.0, 0.1, 0.1], file = \"g.png\", score = 0.9 }, { at = [\"top-right\", -0.2, 0.0, 0.1, 0.1], file = \"g.png\", score = 0.9 }]");
+        s.b.host.step(2000);
+        let h = s.b.host.hub();
+        assert_eq!(h.open.contains("g:walking"), found.is_some(), "{by} on a phone: {phone}");
+        let at = |origin| h.place(&Area { origin, x: 0.0, y: 0.0, w: 0.1, h: 0.1 }).x;
+        let by = found.unwrap_or(0);
+        assert_eq!((at(Corner::Left), at(Corner::Top), at(Corner::BottomRight)), (by, 1200, 2400 - by));
+    }
+}
+
+/// A phone records the overlay too, so nothing is drawn where something is read: no longer than that.
+#[test]
+fn what_was_looked_at_is_read_only_on_that_screen() {
+    let mut s = set("looked");
+    let home = Folder::new("looked-log");
+    let j = buoy::journal::Journal::begin(&home.0, &home.0).unwrap();
+    s.b.host.log(j.clone());
+    let p = s.puppet("p", "");
+    s.b.open("g:map", true);
+    s.b.host.step(200);
+    let at = s.b.host.hub().place(&A);
+    s.b.host.hub().looked_at(&p, at);
+    s.b.host.step(1000);
+    assert!(s.b.host.hub().reads().contains(&at), "it may look there again at any moment");
+    s.b.open("g:map", false);
+    s.b.host.step(200);
+    assert!(!s.b.host.hub().reads().contains(&at));
+    j.end();
 }
 
 /// What an author reads.

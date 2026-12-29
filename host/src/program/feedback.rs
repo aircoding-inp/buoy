@@ -1,0 +1,231 @@
+//! What the player wants to tell us: his words, a few pictures, and what happened, if he lets it go along. It stays in a folder here
+//! until he sends it, and is still there after a failure or the next day.
+
+use super::*;
+use crate::host::safely;
+use crate::journal::{Run, Zip};
+use sha2::{Digest, Sha256};
+use std::hash::{BuildHasher, Hasher};
+
+/// Where it goes, unless the shop's list names another place: whoever keeps it may move.
+const TO: &str = "https://buoy-shop.pages.dev/feedback";
+/// Pictures, and the size of one: the page makes them smaller.
+const PICTURES: usize = 3;
+const PICTURE: usize = 5 << 20;
+/// Of the runs, the newest.
+const RUNS: u64 = 10 << 20;
+/// What the place where it goes takes at once.
+const MOST: usize = 32 << 20;
+const LETTERS: usize = 4000;
+
+/// `draft.json`; the pictures lie beside it, numbered. `salt` is made anew for each.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Draft { text: String, contact: String, /// Without the log.
+    bare: bool, salt: String }
+
+#[derive(Default)]
+pub(super) struct Feedback {
+    draft: Draft,
+    /// The names of its pictures, in order.
+    pictures: Vec<String>,
+    /// How much of it has gone, in shares.
+    sends: Option<f64>,
+    why: Option<&'static str>,
+    /// Its number, until the player has seen it.
+    code: Option<String>,
+    /// The runs that the player is looking at.
+    shown: Vec<Run>,
+}
+
+/// From the thread that sends or packs.
+pub enum Sent { Gone(f64), Done(Result<String, Fault>), Packed(Result<PathBuf, String>) }
+/// What the player hears, and what the log does.
+pub struct Fault { say: &'static str, why: String }
+
+/// All that is to go.
+struct Report { draft: Draft, about: String, pictures: Vec<(String, PathBuf)>, runs: Vec<Run> }
+impl Report {
+    fn zip(&self) -> Result<Vec<u8>, String> {
+        let mut z = Zip::default();
+        let contact = if self.draft.contact.is_empty() { String::new() } else { format!("联系方式 {}\n", self.draft.contact) };
+        z.add("反馈.txt", format!("{}\n{contact}\n{}\n", self.about, self.draft.text).as_bytes())?;
+        for (n, p) in &self.pictures { z.add(n, &std::fs::read(p).map_err(|e| format!("{n}: {e}"))?)?; }
+        // One that has just gone away is no reason to send nothing.
+        for (n, f) in self.runs.iter().flat_map(|r| r.files.iter().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = std::fs::read(f) { z.add(&n, &b)?; } }
+        Ok(z.end())
+    }
+    /// The same for the same words and pictures: if only the answer was lost, sending it again gives the number it has.
+    fn ticket(&self) -> Result<String, String> {
+        let mut h = Sha256::new();
+        for t in [&self.draft.salt, &self.draft.text, &self.draft.contact, &self.draft.bare.to_string()] { h.update((t.len() as u64).to_le_bytes()); h.update(t); }
+        for (n, p) in &self.pictures { h.update(Sha256::digest(std::fs::read(p).map_err(|e| format!("{n}: {e}"))?)); }
+        Ok(crate::seal::hex(&h.finalize()[..16]))
+    }
+}
+
+fn send(net: &dyn Net, to: &str, r: &Report, so_far: &mut dyn FnMut(f64)) -> Result<String, Fault> {
+    let fault = |why: String| Fault { say: "没发出去", why };
+    let (zip, ticket) = (r.zip().map_err(fault)?, r.ticket().map_err(fault)?);
+    let large = |why: String| Fault { say: "内容太大，去掉一张截图再试", why };
+    if zip.len() > MOST { return Err(large(format!("{} bytes", zip.len()))); }
+    // The last bit is the answer.
+    let (status, answer) = net.send(to, &zip, &ticket, &mut |n| so_far(n as f64 / zip.len() as f64 * 0.98)).map_err(fault)?;
+    match status {
+        200 => serde_json::from_slice::<Value>(&answer).ok().and_then(|v| v["code"].as_str().filter(|c| (3..=8).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric())).map(str::to_string)).ok_or_else(|| fault("no number in the answer".into())),
+        413 => Err(large("the server answers 413".into())),
+        429 => Err(Fault { say: "发得太多了，过一小时再试", why: "the server answers 429".into() }),
+        s => Err(fault(format!("the server answers {s}"))),
+    }
+}
+
+/// How the page hands over a picture.
+fn unpack(t: &str) -> Option<Vec<u8>> {
+    let (mut all, mut have, mut bits) = (Vec::with_capacity(t.len() / 4 * 3), 0u32, 0);
+    for b in t.trim_end_matches('=').bytes() {
+        let n = match b { b'A'..=b'Z' => b - b'A', b'a'..=b'z' => b - b'a' + 26, b'0'..=b'9' => b - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None };
+        have = have << 6 | n as u32;
+        bits += 6;
+        if bits >= 8 { bits -= 8; all.push((have >> bits) as u8); have &= (1 << bits) - 1; }
+    }
+    Some(all)
+}
+fn some_number() -> u64 { std::collections::hash_map::RandomState::new().build_hasher().finish() }
+fn short(t: &str) -> String { t.chars().take(LETTERS).collect() }
+
+impl Program {
+    fn draft(&self) -> PathBuf { self.world.data.join("feedback").join("draft") }
+    /// What was not sent the last time.
+    pub(super) fn remember_draft(&mut self) {
+        let f = &mut self.feedback;
+        f.draft = std::fs::read(self.world.data.join("feedback/draft/draft.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let number = |n: &String| n.strip_suffix(".jpg").and_then(|n| n.parse::<u32>().ok());
+        f.pictures = std::fs::read_dir(self.world.data.join("feedback/draft")).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| number(n).is_some()).collect();
+        f.pictures.sort_by_key(number);
+        f.pictures.truncate(PICTURES);
+    }
+    fn keep_draft(&mut self) -> Result<(), String> {
+        if self.feedback.draft.salt.is_empty() { self.feedback.draft.salt = format!("{:016x}{:016x}", some_number(), some_number()); }
+        serde_json::to_vec(&self.feedback.draft).map_err(|e| e.to_string()).and_then(|b| files::put(&self.draft().join("draft.json"), &b)).map_err(|e| format!("没能保存：{e}"))
+    }
+    fn off_the_shelf(&self, below: &str) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).retain(|n, _| !n.starts_with(below)); }
+
+    pub(super) fn feedback_order(&mut self, v: &Value) -> Result<(), String> {
+        let t = |k: &str| v[k].as_str().unwrap_or_default();
+        let on = v["on"].as_bool().unwrap_or_default();
+        match t("do") {
+            "logs" => {
+                self.off_the_shelf("log/");
+                self.feedback.shown = if on { self.world.journal.runs(RUNS) } else { vec![] };
+                return Ok(());
+            }
+            // Its number was seen, or that it did not go.
+            "seen" => { (self.feedback.code, self.feedback.why) = (None, None); return Ok(()); }
+            _ => {}
+        }
+        // What goes is what the player saw when he sent it, and goes once.
+        if self.feedback.sends.is_some() { return Ok(()); }
+        match t("do") {
+            "draft" => { (self.feedback.draft.text, self.feedback.draft.contact, self.feedback.draft.bare) = (short(t("text")), short(t("contact")), !on); self.keep_draft() }
+            "shot" => {
+                if self.feedback.pictures.len() >= PICTURES { return Ok(()); }
+                let b = unpack(t("data")).filter(|b| b.len() <= PICTURE && b.starts_with(&[0xff, 0xd8])).ok_or("这张图打不开")?;
+                let last = self.feedback.pictures.last().and_then(|n| n.strip_suffix(".jpg")?.parse::<u32>().ok()).unwrap_or(0);
+                let name = format!("{}.jpg", last + 1);
+                self.off_the_shelf(&format!("draft/{name}"));
+                files::put(&self.draft().join(&name), &b).map_err(|e| format!("没能保存：{e}"))?;
+                self.feedback.pictures.push(name);
+                Ok(())
+            }
+            "unshot" => {
+                let Some(i) = self.feedback.pictures.iter().position(|p| p == t("id")) else { return Ok(()) };
+                let name = self.feedback.pictures.remove(i);
+                self.off_the_shelf(&format!("draft/{name}"));
+                std::fs::remove_file(self.draft().join(name)).map_err(|e| e.to_string())
+            }
+            "send" => {
+                if self.feedback.draft.text.trim().is_empty() { return Ok(()); }
+                self.keep_draft()?;
+                let (r, net, line) = (self.report(), (self.world.net)()?, self.line.clone());
+                let to = Some(self.shop.feedback()).filter(|t| t.starts_with("https://")).unwrap_or(TO).to_string();
+                (self.feedback.sends, self.feedback.why) = (Some(0.0), None);
+                std::thread::spawn(move || {
+                    let mut told = Instant::now();
+                    let done = safely(|| send(&*net, &to, &r, &mut |d| if told.elapsed() >= TELL { told = Instant::now(); line.tell(Msg::Sent(Sent::Gone(d))); }));
+                    line.tell(Msg::Sent(Sent::Done(done.unwrap_or_else(|| Err(Fault { say: "没发出去", why: "a mistake of the program".into() })))));
+                });
+                Ok(())
+            }
+            // All of it in one file, for the player to send himself.
+            "pack" => {
+                let (r, line, to) = (self.report(), self.line.clone(), self.world.data.join("feedback"));
+                std::thread::spawn(move || {
+                    let done = safely(|| {
+                        // Those made before are of no use any more.
+                        for f in std::fs::read_dir(&to).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("浮标反馈-")) { let _ = std::fs::remove_file(f.path()); }
+                        let file = to.join(format!("浮标反馈-{}.zip", crate::journal::name_now()));
+                        files::put(&file, &r.zip()?).map(|()| file)
+                    });
+                    line.tell(Msg::Sent(Sent::Packed(done.unwrap_or_else(|| Err("a mistake of the program".into())))));
+                });
+                Ok(())
+            }
+            other => Err(format!("unknown order \"{other}\"")),
+        }
+    }
+    fn report(&self) -> Report {
+        let f = &self.feedback;
+        let game = self.bringer(&self.kept.game).map(|m| format!(" · {}", m.name)).unwrap_or_default();
+        Report {
+            draft: f.draft.clone(), about: format!("浮标 {} · {}{game}", env!("CARGO_PKG_VERSION"), if self.world.phone { "安卓" } else { "Windows" }),
+            pictures: f.pictures.iter().enumerate().map(|(i, p)| (format!("截图-{}.jpg", i + 1), self.draft().join(p))).collect(),
+            runs: if f.draft.bare { vec![] } else { self.world.journal.runs(RUNS) },
+        }
+    }
+    pub(super) fn sent(&mut self, s: Sent) {
+        match s {
+            Sent::Gone(d) => if self.feedback.sends.is_some() { self.feedback.sends = Some(d); },
+            Sent::Done(r) => {
+                self.feedback.sends = None;
+                self.world.journal.say(|| match &r { Ok(c) => format!("the feedback is there, number {c}"), Err(f) => format!("! the feedback was not sent: {}", f.why) });
+                match r {
+                    Ok(code) => {
+                        self.off_the_shelf("draft/");
+                        let _ = std::fs::remove_dir_all(self.draft());
+                        // How he can be reached stays the same.
+                        let contact = std::mem::take(&mut self.feedback.draft.contact);
+                        self.feedback.pictures.clear();
+                        (self.feedback.code, self.feedback.draft) = (Some(code), Draft { contact, ..Draft::default() });
+                        if let Err(e) = self.keep_draft() { self.say(e); }
+                    }
+                    Err(f) => self.feedback.why = Some(f.say),
+                }
+            }
+            Sent::Packed(Ok(f)) => { (self.world.reveal)(&f); self.say("已存成文件，发到 QQ 群就行".into()); }
+            Sent::Packed(Err(e)) => self.say(format!("没能存下：{e}")),
+        }
+    }
+
+    /// For the page.
+    pub(super) fn feedback_state(&self) -> Value {
+        let f = &self.feedback;
+        let pictures: Vec<Value> = f.pictures.iter().map(|p| { let name = format!("draft/{p}"); self.shelve(&name, self.draft().join(p)); json!({ "id": p, "image": name }) }).collect();
+        let runs: Vec<Value> = f.shown.iter().map(|r| {
+            let on = |n: &str| format!("log/{}/{n}", r.name);
+            for (n, p) in &r.files { self.shelve(&on(n), p.clone()); }
+            let of = |end: &str| r.files.iter().filter(|f| f.0.ends_with(end)).map(|f| on(&f.0)).collect::<Vec<_>>();
+            json!({ "id": r.name, "size": r.size, "texts": of(".txt").into_iter().filter(|t| t.matches('/').count() == 2).collect::<Vec<_>>(), "images": of(".png") })
+        }).collect();
+        json!({ "text": f.draft.text, "contact": f.draft.contact, "log": self.world.journal.on().then_some(!f.draft.bare), "pictures": pictures, "sends": f.sends, "why": f.why, "code": f.code, "runs": runs })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_the_page_packs_is_unpacked() {
+        let u = super::unpack;
+        assert_eq!((u("/9j/"), u("TQ=="), u("TWE="), u("TWFu"), u("")), (Some(vec![0xff, 0xd8, 0xff]), Some(b"M".to_vec()), Some(b"Ma".to_vec()), Some(b"Man".to_vec()), Some(vec![])));
+        assert_eq!(u("a b"), None);
+    }
+}

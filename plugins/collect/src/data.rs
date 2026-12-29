@@ -16,8 +16,9 @@ const APART: f64 = 1e6;
 #[derive(Default)]
 pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32, pub world: String }
 /// `again`: grows again once it is taken, so it can never be complete. `aside`: counts only while the player has it switched on.
+/// `flees`: runs from whoever has come to it, so that nobody knows where it is then.
 #[derive(Default)]
-pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool, pub aside: bool }
+pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool, pub aside: bool, pub flees: bool }
 #[derive(Default)]
 pub struct Area { pub id: String, pub name: String, pub within: String, shape: Vec<(f64, f64)> }
 /// From a chart into the area of others; on which of its floors one comes out is not known.
@@ -94,7 +95,7 @@ impl Data {
             let level = d.charts.iter().filter(|o| o.group == group).count() as i32;
             d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level, world: text(c, "world") });
         }
-        d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true, aside: k["aside"] == true }).collect();
+        d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true, aside: k["aside"] == true, flees: k["flees"] == true }).collect();
         d.areas = list(v, "areas").iter().map(|a| Area { id: text(a, "id"), name: text(a, "name"), within: text(a, "in"), shape: list(a, "shape").iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect() }).collect();
         d.skills = v["skills"].as_object().into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect();
         let spot = |o: &Value| -> Result<Spot, String> {

@@ -37,8 +37,12 @@ pub struct Index {
     /// Counts up with every list. A server that still has an old one does not bring it back.
     pub serial: u64,
     pub program: Package,
+    /// The program for phones: one file, buoy.apk.
+    pub phone: Package,
     pub plugins: Vec<Plugin>,
     pub games: Vec<Game>,
+    /// Where what players send goes, if not to where this program would send it.
+    pub feedback: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -51,7 +55,8 @@ pub struct File { /// Where it goes, and where it is below `from`. One that ends
     pub sha256: String }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Plugin { pub id: String, pub name: String, pub interface: String, #[serde(flatten)] pub package: Package }
+pub struct Plugin { pub id: String, pub name: String, pub interface: String, /// It brings a game and knows it on phones too.
+    pub phone: bool, #[serde(flatten)] pub package: Package }
 /// `by` is the plugin that brings the game, `color` stands for it as long as there is no picture. `art`: pictures by its makers, the
 /// first choice first.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -79,7 +84,7 @@ impl Index {
         if !seal::holds(key, &text[at + 1..], &sealed) { return Err("the seal is not the maker's".into()); }
         let i: Index = serde_json::from_slice(&text[at + 1..]).map_err(|e| e.to_string())?;
         // It is ours; still nothing in it may lead out of the folders it is for.
-        for p in std::iter::once(&i.program).chain(i.plugins.iter().map(|p| &p.package)) {
+        for p in [&i.program, &i.phone].into_iter().chain(i.plugins.iter().map(|p| &p.package)) {
             if let Some(f) = p.files.iter().find(|f| !files::plain(&f.name) || !files::plain(&f.at)) { return Err(format!("no name for a file: {}", f.name)); }
         }
         for id in i.plugins.iter().map(|p| &p.id).chain(i.games.iter().map(|g| &g.id)) { if let Some(e) = manifest::wrong("list", id) { return Err(e); } }

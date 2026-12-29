@@ -1,0 +1,31 @@
+/* What a phone has otherwise than a PC: no window to shut, no folder to look into, a screen that is low or narrow. */
+#mi,#x,[data-do=folder]{display:none}
+#right{padding-right:18px}
+#bar{padding-left:20px}
+.hero,.foot,.head,.shelf{padding-left:20px;padding-right:20px}
+.kinds{padding-right:20px}
+.game .btn.big{font-size:15px;padding:0 16px}
+
+@media(max-height:520px) and (orientation:landscape){
+  .small .game{grid-template-rows:88px 1fr 58px}.hero h1{display:none}
+  .small .go{height:42px;min-width:170px;font-size:17px}.game .btn.big{height:40px}
+  .sum b{font-size:20px}
+  .head{min-height:52px;padding-top:4px;padding-bottom:10px}.head h1{font-size:22px}
+  .pick{padding:4px 20px 16px}.card{flex-basis:84px}
+  .gh{padding:10px 0 8px}
+  .small .show{grid-template-columns:1fr 330px}.stage{padding:14px 18px 14px 20px}
+  .dlg{height:calc(100% - 20px)}.dlg header{padding-top:8px;padding-bottom:4px}.dlg footer{padding-top:8px;padding-bottom:12px}.fb textarea{min-height:84px}.fb .row{min-height:46px}
+  .sheet header{padding-top:12px;padding-bottom:6px}.sheet footer{padding-top:10px;padding-bottom:10px}
+}
+@media(orientation:portrait) and (max-width:700px){
+  .shelf{grid-template-columns:1fr}
+  .pick{padding:12px 16px 20px}.card{padding:0 20px;flex:none;height:132px}.small .card h2{font-size:24px}.card p{gap:14px;font-size:13px}
+  .small .choice:not(.whole){grid-template-columns:1fr;grid-template-rows:minmax(0,2fr) minmax(0,3fr)}
+  .areas{border-right:0;border-bottom:1px solid var(--line)}.kinds{padding-left:20px}
+  .small .grid{grid-template-columns:1fr 1fr}.k{gap:8px;padding:0 10px 0 6px}.k img,.k i{width:38px;height:38px}.small .k{grid-template-columns:38px 1fr auto}.small .bare .k{grid-template-columns:1fr auto}
+  .small .show{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.stage{padding:16px 20px;height:calc((100vw - 40px)*.5625 + 32px)}.opts{border-left:0;border-top:1px solid var(--line);padding-left:20px;padding-right:20px}
+  .foot{gap:12px}.small .go{min-width:0;flex:1 1 0;padding:0 16px}.foot .to{margin-left:0}.foot .to:empty{display:none}
+  .sum>span:first-child:not(:last-child){display:none}
+  .dlg{height:min(500px,calc(100% - 48px))}.dlg header{padding-left:20px}.fb,.log{padding-left:20px;padding-right:20px}.dlg footer{padding-left:20px;padding-right:20px;flex-wrap:wrap}.dlg .say{flex-basis:100%}.fb input{width:auto;flex:1;min-width:0;margin-left:16px}.pics{flex-wrap:wrap}.pics span{width:calc(33.3% - 7px)}
+  .sheet{width:100%}.ask .box2{width:calc(100% - 40px)}
+}

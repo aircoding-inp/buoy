@@ -14,8 +14,10 @@ const GROUP = '1134761752';
 const SHOW = ':show';
 
 /** What the host knows, and what only the window does. */
-let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} } };
-const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, out: new Set(), where: '', last: '', back: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false };
+let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null } };
+const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, out: new Set(), where: '', last: '', back: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false,
+  /** What the player writes to us: whether he does now, his words, and the run whose log he looks at. */
+  fb: false, words: '', contact: '', log: null, text: '' };
 
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
@@ -27,16 +29,34 @@ const running = () => !!open() && open().state !== 'off';
 const lacking = () => open()?.fetch.find(f => f.missing);
 
 const COLOR = /^#[0-9a-f]{6,8}$/i;
-/** How a game looks, as variables for style.css. */
+/** A colour as Oklch has it, and back as `red green blue`. Browsers on older phones cannot reckon with colours. */
+function lch(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  const [l, m, s] = [.4122214708 * r + .5363325363 * g + .0514459929 * b, .2119034982 * r + .6806995451 * g + .1073969566 * b, .0883024619 * r + .2817188376 * g + .6299787005 * b].map(Math.cbrt);
+  const A = 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, B = .0259040371 * l + .7827717662 * m - .808675766 * s;
+  return [.2104542553 * l + .793617785 * m - .0040720468 * s, Math.hypot(A, B), Math.atan2(B, A)];
+}
+function rgb(L, C, H) {
+  const a = C * Math.cos(H), b = C * Math.sin(H), [l, m, s] = [L + .3963377774 * a + .2158037573 * b, L - .1055613458 * a - .0638541728 * b, L - .0894841775 * a - 1.291485548 * b].map(v => v ** 3);
+  return [4.0767416621 * l - 3.3077115913 * m + .2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s, -.0041960863 * l - .7034186147 * m + 1.707614701 * s]
+    .map(v => Math.round(255 * Math.min(1, Math.max(0, v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055)))).join(' ');
+}
+/** Shades of one colour: how light, and at most how strong. */
+const shades = (hex, more, all) => { const [, c, h] = lch(hex); return Object.entries(all).map(([n, [l, most]]) => `--${n}:${rgb(l, Math.min(c * more, most), h)}`); };
+/** How a game looks, as variables for style.css, or how the program itself does. */
 function look(g) {
-  if (!g?.face) return '';
-  const f = g.face, title = [...f.title.map(t => `'${t.replace(/["'\\;{}<>]/g, '')}'`), "'Microsoft YaHei UI'", 'sans-serif'].join(',');
-  return `--title:${title};` + ['color', 'accent', 'shade', 'sky', 'ground'].filter(n => COLOR.test(f[n])).map(n => `--${n}:${f[n]}`).join(';');
+  const f = g?.face, of = (n, own) => COLOR.test(f?.[n]) ? f[n] : own, color = lch(of('color', '#ffffff')), accent = of('accent', '#f0cd84'), shade = of('shade', '#0c1317'), light = lch(accent);
+  const all = [`--accent:${accent}`, `--ink:rgb(${rgb(Math.max(color[0], .94), Math.min(color[1], .02), color[2])})`, `--on:rgb(${rgb(light[0] < .62 ? .98 : .2, .03, light[2])})`,
+    ...shades(shade, 1.15, { bg: [.235, .022], s1: [.285, .022], s2: [.345, .022], line: [.41, .022] }).concat(shades(shade, 1, { dim: [.78, .016], faint: [.66, .016] })).map(t => t.replace(':', ':rgb(') + ')'),
+    ...shades(shade, 1.15, { card: [.18, .022], hero: [.2, .022] })];
+  if (f) all.push(`--title:${[...f.title.map(t => `'${t.replace(/["'\\;{}<>]/g, '')}'`), "'Microsoft YaHei UI'", 'sans-serif'].join(',')}`);
+  return all.join(';');
 }
 /** A picture of a game, or a colour in its place. Of one by its makers the list says what has to stay in sight. */
 function pic(g, word = '', file = g.picture) {
-  const of = M.shop.games.find(s => s.id === g.id), at = file === of?.picture && /^\d+% \d+%$/.test(of?.eye) ? of.eye : '50% 22%', tint = COLOR.test(of?.color) ? of.color : g.face?.sky || `hsl(${[...g.id].reduce((a, c) => a * 31 + c.charCodeAt() >>> 0, 7) % 360} 30% 50%)`;
-  return `<div class="pic" style="--tint:${tint};--at:${at}">${file ? `<img src="shelf/${esc(file)}" decoding="sync" alt="">` : esc(word)}</div>`;
+  const of = M.shop.games.find(s => s.id === g.id), at = file === of?.picture && /^\d+% \d+%$/.test(of?.eye) ? of.eye : '50% 22%', own = COLOR.test(of?.color) ? of.color : g.face?.sky;
+  const [, strong, hue] = own ? lch(own) : [0, .07, [...g.id].reduce((a, c) => a * 31 + c.charCodeAt() >>> 0, 7) % 360 / 57.3];
+  return `<div class="pic" style="--high:rgb(${rgb(.52, Math.min(strong, .08), hue)});--low:rgb(${rgb(.33, Math.min(strong, .05), hue)});--at:${at}">${file ? `<img src="shelf/${esc(file)}" decoding="sync" alt="">` : esc(word)}</div>`;
 }
 function when(at) {
   if (!at) return '';
@@ -48,6 +68,8 @@ function when(at) {
 const svg = (w, h, d, more = '') => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="currentColor" ${more}><path d="${d}"/></svg>`;
 const TICK = svg(12, 10, 'M1 5l3.4 3.5L11 1', 'stroke-width="2.2"'), ARROW = '<svg width="17" height="19" viewBox="0 0 17 19"><path d="M16.6.4 9.6 18.6 7 11 .3 6.800z"/></svg>';
 const CROSS = svg(13, 13, 'M1 1l11 11m0-11L1 12', 'stroke-width="1.6"'), DOTS = '<svg width="18" height="4" fill="currentColor"><circle cx="2" cy="2" r="2"/><circle cx="9" cy="2" r="2"/><circle cx="16" cy="2" r="2"/></svg>';
+const PLUS = svg(13, 13, 'M6.5 0v13M0 6.5h13', 'stroke-width="1.7"'), SMALL = '<svg width="9" height="9" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 1l11 11m0-11L1 12"/></svg>';
+const LEFT = '<svg width="9" height="15" viewBox="0 0 9 16" stroke-width="2" fill="none" stroke="currentColor"><path d="M8 1 1 8l7 7"/></svg>';
 const LIST = svg(18, 14, 'M1 2l1.500 1.500L5 1M1 10l1.500 1.500L5 9M8.500 2.500H17M8.500 10.500H17', 'stroke-width="1.7"');
 const lever = (attrs, name, on) => `<button class="sw ${on ? 'on' : ''}" ${attrs} role="switch" aria-checked="${!!on}" aria-label="${esc(name)}"></button>`;
 const seg = (attrs, all, now) => `<span class="seg">${all.map(([v, t]) => `<button class="${v === now ? 'on' : ''}" aria-pressed="${v === now}" ${attrs} data-value="${esc(v)}">${esc(t)}</button>`).join('')}</span>`;
@@ -76,8 +98,60 @@ function settings() {
     : s.looks ? '<span class="dim">正在检查</span>' : `<button class="btn" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
   return `<div class="sheet look" role="dialog" aria-modal="true" aria-label="设置" style="${look(S.view === 'game' ? game() : null)}"><header><h2>设置</h2><button class="icon" data-settings aria-label="关闭">${CROSS}</button></header><div class="scroll fill own" data-of="own">
    <h3>更新</h3>${row(`浮标 ${p.version}`, how)}${row('自动检查', lever('data-quiet', '自动检查更新', !s.quiet))}
-   <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}${row('反馈问题', '<button class="btn" data-do="feedback">打包日志</button>')}</div>${noted()}</div>`;
+   <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}</div>${noted()}</div>`;
 }
+
+/* ---- what the player tells us ---- */
+const PICTURES = 3;
+/** Words are put in by `fill`: what is drawn anew takes the caret away, and half a word from whoever writes Chinese. It is called when this
+    text is another: so the log says whose it is, though that is not seen. */
+function feedback() {
+  const f = M.feedback, busy = f.sends !== null, shut = `<button class="icon" data-feedback aria-label="关闭">${CROSS}</button>`;
+  const box = (head, body, foot = '') => `<div class="dlg box2 look" role="dialog" aria-modal="true" aria-label="反馈" style="${look(S.view === 'game' ? game() : null)}"><header>${head}${shut}</header>${body}${foot && `<footer>${foot}</footer>`}</div>`;
+  if (f.code) return box('<h2>反馈</h2>', `<div class="fill got">${svg(12, 10, 'M1 5l3.4 3.5L11 1', 'stroke-width="1.5"')}<h2>已收到</h2><p class="dim">编号 <span class="num">${esc(f.code)}</span></p></div>`, '<button class="btn big" data-feedback>完成</button>');
+  if (S.log !== null) {
+    const r = shownRun(), name = r => `${when(began_at(r.id))} · ${mb(r.size)}`;
+    return box(`<button class="icon" data-logs="" aria-label="返回">${LEFT}</button><h2>运行日志</h2>${f.runs.length > 1 ? `<select id="run" aria-label="运行日志">${f.runs.map(o => `<option value="${esc(o.id)}" ${o === r ? 'selected' : ''}>${name(o)}</option>`).join('')}</select>` : ''}`,
+      `<div class="fill scroll log" data-of="log">${r?.images.length ? `<div>${r.images.map(i => `<img src="shelf/${esc(i)}" alt="">`).join('')}</div>` : ''}<pre id="text" data-run="${esc(r?.id)}"></pre></div>`);
+  }
+  const pics = f.pictures.map(p => `<span><img src="shelf/${esc(p.image)}" decoding="sync" alt="">${busy ? '' : `<button data-unshot="${esc(p.id)}" aria-label="移除">${SMALL}</button>`}</span>`).join('');
+  return box('<h2>反馈</h2>', `<div class="fill scroll fb" data-of="fb"><textarea id="words" aria-label="反馈" maxlength="4000" placeholder="哪里不对，或者想要什么功能" ${busy ? 'readonly' : ''}></textarea>
+   <div class="pics">${pics}${f.pictures.length < PICTURES && !busy ? `<button class="add" data-shot>${PLUS}添加截图</button>` : ''}</div>
+   <div class="row"><label for="contact">联系方式</label><input id="contact" maxlength="100" placeholder="QQ 号，选填" ${busy ? 'readonly' : ''}></div>
+   ${f.log === null ? '' : `<div class="row"><span>附上运行日志<button class="lnk" data-logs="1">查看</button></span>${lever(`data-log ${busy ? 'disabled' : ''}`, '附上运行日志', f.log)}</div>`}</div>`,
+    (noted() || (f.why && !busy ? `<p class="say bad" role="alert">${esc(f.why)}</p>` : '')) + (busy ? progress(f.sends, `发送中 ${percent(f.sends)}`) : f.why ? '<button class="btn big" data-do="pack">存成文件</button><button class="btn main big" id="post" data-post>重试</button>' : '<button class="btn main big" id="post" data-post>发送</button>'));
+}
+const shownRun = () => M.feedback.runs.find(r => r.id === S.log) || M.feedback.runs[0];
+/** A run is called after its beginning, as in 20261229-103000. */
+const began_at = id => { const n = id.match(/\d\d/g).map(Number); return new Date(n[0] * 100 + n[1], n[2] - 1, n[3], n[4], n[5], n[6]).getTime(); };
+function fill() {
+  const w = $('#words'), t = $('#text'), r = S.log !== null && shownRun();
+  if (w) { w.value = S.words; $('#contact').value = S.contact; }
+  sendable();
+  if (t && r) { if (fill.of === r.id) t.textContent = S.text; else if (fill.asks !== r.id) { fill.asks = r.id; Promise.all(r.texts.map(u => fetch('shelf/' + u).then(a => a.text()))).then(all => { fill.asks = ''; S.text = all.join('\n'); fill.of = r.id; const t = $('#text'); if (t) t.textContent = S.text; }, () => { fill.asks = ''; }); } }
+}
+const sendable = () => { const b = $('#post'); if (b) b.disabled = !S.words.trim(); };
+/** Kept by the host, so that nothing is lost; not at every letter. */
+function keep(now) {
+  clearTimeout(keep.timer); keep.timer = 0;
+  if (now) tell({ do: 'draft', text: S.words, contact: S.contact, on: M.feedback.log !== false }); else keep.timer = setTimeout(() => keep(true), 400);
+}
+const kept = () => { if (keep.timer) keep(true); };
+/** Drawn anew: smaller, and without what a camera writes into its files, such as the place. */
+async function shots(files) {
+  for (const f of files.slice(0, PICTURES - M.feedback.pictures.length)) {
+    let b; try { b = await createImageBitmap(f); } catch { tell({ do: 'say', text: '这张图打不开' }); continue; }
+    const k = Math.min(1, 3840 / Math.max(b.width, b.height)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(b.width * k)); c.height = Math.max(1, Math.round(b.height * k));
+    c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); b.close();
+    let data = ''; for (const q of [.92, .8, .6, .4]) { data = c.toDataURL('image/jpeg', q); if (data.length < 5e6) break; }
+    tell({ do: 'shot', data: data.split(',')[1] });
+  }
+}
+const file = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+file.addEventListener('change', () => { shots([...file.files]); file.value = ''; });
+document.body.append(file);
+document.addEventListener('paste', e => { const all = [...e.clipboardData?.files || []].filter(f => f.type.startsWith('image/')); if (!S.fb || S.log !== null || M.feedback.sends !== null || M.feedback.code || !all.length) return; e.preventDefault(); shots(all); });
 
 /* ---- one game ---- */
 function page() {
@@ -168,7 +242,7 @@ function show() {
   }).join('');
   const fetches = o.fetch.map(f => row(`下载${f.name}`, lever(`data-fetch="${esc(f.plugin)}"`, `下载${f.name}`, f.on), f.from)
     + (f.on && f.live ? row(`${f.name.split('、')[0]}数据`, `<span class="dim" title="${esc(f.live.why)}">${f.live.busy ? '更新中' : f.live.why ? '更新失败' : when(f.live.at)}</span><button class="lnk" data-data="${esc(f.plugin)}" ${f.live.busy ? 'disabled' : ''}>更新</button>` ) : '')).join('');
-  return `<div class="show"><div class="stage"><div><div id="screen" style="--wide:${wide}">${pic(game(), '', game().seen || game().picture)}<div id="panels">${panels()}</div></div></div></div><div class="opts scroll" data-of="opts">${panel}<h3>快捷键</h3>${keys}<h3>其他</h3>${all.filter(([p, s]) => !of(p, s)).map(([p, s]) => setting(p, s, several ? `${p.name} · ${s.name}` : s.name)).join('')}${fetches}${row('窗口背景', seg('data-ground', [...art ? [['art', '官方图']] : [], ['seen', '游戏画面'], ['own', '自选'], ['none', '无']], !art && game().ground === 'art' ? 'seen' : game().ground))}</div></div>`;
+  return `<div class="show"><div class="stage"><div><div id="screen" style="--wide:${wide}">${pic(game(), '', game().seen || game().picture)}<div id="panels">${panels()}</div></div></div></div><div class="opts scroll" data-of="opts">${panel}${keys && `<h3>快捷键</h3>${keys}`}<h3>其他</h3>${all.filter(([p, s]) => !of(p, s)).map(([p, s]) => setting(p, s, several ? `${p.name} · ${s.name}` : s.name)).join('')}${fetches}${row('窗口背景', seg('data-ground', [...art ? [['art', '官方图']] : [], ['seen', '游戏画面'], ['own', '自选'], ['none', '无']], !art && game().ground === 'art' ? 'seen' : game().ground))}</div></div>`;
 }
 
 /* ---- the plaza: what there is for which game ---- */
@@ -186,7 +260,7 @@ function plaza() {
     return `<div class="pl">${pic(own, word(g), g.picture || own.picture)}${one ? `<div class="plug"><div title="${esc(one.versions)}"><h2>${esc(g.name)}</h2><p>${says(one)}</p></div><div class="do">${act(g, one)}</div></div>`
       : `<div><h2>${esc(g.name)}</h2>${g.plugins.map(q => `<div class="plug"><p title="${esc(q.versions)}">${says(q)}</p><div class="do">${act(g, q)}</div></div>`).join('')}</div>`}</div>`;
   }).join('') + s.bad.map(b => `<div class="pl">${pic({ id: b.name }, '?')}<div title="${esc(b.why)}"><h2>${esc(b.name)}</h2><p class="bad">读不出来</p></div></div>`).join('');
-  const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2 title="${esc(s.why)}">连不上插件广场</h2><button class="btn" data-do="look">重试</button>` : '<p class="dim">正在加载</p>'}</div>`;
+  const list = cards ? `<div class="shelf scroll" data-of="shelf">${cards}</div>` : `<div class="wait">${s.why ? `<h2 title="${esc(s.why)}">连不上插件广场</h2><button class="btn" data-do="look">重试</button>` : `<p class="dim">${s.looks || !s.known ? '正在加载' : '暂时没有能用的游戏'}</p>`}</div>`;
   return `<div class="plaza fill"><div class="head"><h1>插件广场</h1>${M.games.length ? '' : `<span class="dim">免费使用 · QQ 群 ${GROUP}</span>`}${cards && s.why ? `<button class="lnk" data-do="look" title="${esc(s.why)}">连不上，重试</button>` : ''}<button class="lnk" data-do="folder">插件文件夹</button>${s.news > 1 && !busy ? '<button class="btn main" data-renew="plugins">全部更新</button>' : ''}</div>${list}</div>`;
 }
 
@@ -196,18 +270,19 @@ const GEAR = '<svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy=
 function chromeOf() {
   // Where one is on the left, where one can go from anywhere on the right.
   const up = S.view === 'plaza' ? M.games.length && (M.games.find(g => g.id === (only() || S.from))?.name || '全部游戏') : S.view === 'game' && !only() && '全部游戏', p = M.shop.program;
-  return (up ? `<button id="back"><svg width="9" height="15" viewBox="0 0 9 16" stroke-width="2"><path d="M8 1 1 8l7 7"/></svg>${esc(up)}</button>` : MARK)
-    + `<div id="right">${S.view !== 'plaza' && M.games.length ? `<button class="at" data-plaza>插件广场${M.shop.news ? `<b class="num">${M.shop.news}</b>` : ''}</button>` : ''}<button class="at" data-settings aria-label="设置" title="设置">${GEAR}${p.new && p.done == null ? '<i></i>' : ''}</button><button id="mi" aria-label="最小化">${svg(11, 11, 'M0 5.5h11')}</button><button id="x" aria-label="关闭">${svg(11, 11, 'M.5.5l10 10m0-10-10 10')}</button></div>`;
+  return (up ? `<button id="back">${LEFT}${esc(up)}</button>` : MARK)
+    + `<div id="right"><button class="at" data-feedback>反馈${(M.feedback.code || M.feedback.why) && !S.fb ? '<i></i>' : ''}</button>${S.view !== 'plaza' && M.games.length ? `<button class="at" data-plaza>插件广场${M.shop.news ? `<b class="num">${M.shop.news}</b>` : ''}</button>` : ''}<button class="at" data-settings aria-label="设置" title="设置">${GEAR}${p.new && p.done == null ? '<i></i>' : ''}</button><button id="mi" aria-label="最小化">${svg(11, 11, 'M0 5.5h11')}</button><button id="x" aria-label="关闭">${svg(11, 11, 'M.5.5l10 10m0-10-10 10')}</button></div>`;
 }
 /** What lies over the page, the most urgent alone: its kind and itself. */
 function above() {
   const box = (inside, role) => `<div class="box2 look" style="${look(S.view === 'game' ? game() : null)}" role="${role}">${inside}</div>`, c = S.view === 'game' && fn()?.choice;
   if (S.sure) return ['ask', box(`<h2>${esc(S.sure.text)}</h2><p>${esc(S.sure.small)}</p><div><button class="btn" data-sure="0">取消</button><button class="btn main" data-sure="1">${esc(S.sure.word)}</button></div>`, 'dialog')];
   if (S.ask) return ['ask', box(`<h2>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</h2><p>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</p><div><button class="btn" data-let="0">不用</button><button class="btn main" data-let="1">下载</button></div>`, 'dialog')];
+  if (S.fb) return ['mid', feedback()];
   if (S.set) return ['', settings()];
   if (S.recent && c) return ['', sheet(c)];
   if (S.note) return ['note', box(esc(S.note), 'status')];
-  if (M.crashed) return ['note', box(`上次意外退出<button class="btn" data-do="feedback">反馈问题</button><button class="lnk" data-do="calm">忽略</button>`, 'status')];
+  if (M.crashed) return ['note', box(`上次意外退出<button class="btn" data-feedback>反馈</button><button class="lnk" data-do="calm">忽略</button>`, 'status')];
   return ['', ''];
 }
 /** The focused control stays focused when it is drawn anew. */
@@ -217,14 +292,15 @@ function render(anew) {
   const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
   const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
   if (!anew && all.every((t, i) => t === drawn[i])) return;
-  const focus = tag(document.activeElement), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
+  const on = document.activeElement, caret = on?.id === 'words' || on?.id === 'contact' ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
   view.style.cssText = bar.style.cssText = all[3]; view.className = 'look' + (moves ? ' in' : ''); bar.className = 'look';
   if (all[0] !== drawn[0]) view.innerHTML = all[0];
   if (all[1] !== drawn[1]) bar.innerHTML = all[1];
-  if (all[2] !== over0) { over.className = kind + (over0?.length > 4 ? '' : ' in'); over.innerHTML = lies; }
+  if (all[2] !== over0) { over.className = kind + (over0?.length > 4 ? '' : ' in'); over.innerHTML = lies; fill(); }
   drawn = all; was = at;
   if (!moves) for (const e of $$('.scroll')) e.scrollTop = kept.get(e.dataset.of) || 0;
   if (S.ask || S.sure) ($(focus || ':not(*)', over) || $('.main', over)).focus(); else if (focus && !document.activeElement?.matches(focus)) $(focus, win)?.focus({ preventScroll: true });
+  if (caret && document.activeElement !== on && tag(document.activeElement) === focus) document.activeElement.setSelectionRange(...caret);
 }
 function size() { const k = Math.min(innerWidth / 1180, innerHeight / 760); win.style.zoom = Math.min(1.6, Math.max(1, k)); win.classList.toggle('small', k < .9); }
 /** To another page. The panels are painted only while they are seen. */
@@ -245,10 +321,13 @@ let wait = 0, next = null, began = false;
 function mine(change) { change?.(); wait = performance.now() + 400; render(); setTimeout(() => next && take(next), 420); }
 function take(m) {
   if (began && (performance.now() < wait || S.drag)) { next = m; if (S.drag && m.open) { M = m; const e = $('#panels'); if (e) e.innerHTML = panels(); } return; }
-  next = null; M = m;
+  next = null;
+  // It has arrived: what comes next is another.
+  if (m.feedback.code && !M.feedback.code) S.words = '';
+  M = m;
   if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, S.back ? 12000 : 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
   if (!began) {
-    began = true; S.first = foremost();
+    began = true; S.first = foremost(); S.words = m.feedback.text; S.contact = m.feedback.contact;
     // A game that is open is guided: the window was closed meanwhile.
     if (m.open) Object.assign(S, { view: 'game', game: m.open.game });
   }
@@ -259,9 +338,18 @@ chrome.webview.addEventListener('message', e => take(e.data));
 
 /* ---- from the player ---- */
 function back() {
-  if (S.view === 'pick' || S.view === 'game' && only() || !M.games.length) return;
+  if (S.view === 'pick' || S.view === 'game' && only() || !M.games.length) return false;
   if (S.view === 'plaza' && open() && S.from === S.game && game()) go('game'); else home();
+  return true;
 }
+/** Shuts what lies on top, or goes back; false: there is nothing to leave. A phone's button for it asks too. */
+function leave() {
+  if (S.fb && !S.ask && !S.sure) { S.log !== null ? DO.logs({ logs: '' }) : DO.feedback(); return true; }
+  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; render(); return true; }
+  if (S.recent) { S.out.size ? DO.none() : DO.recent(); return true; }
+  return back();
+}
+window.leave = leave;
 function run() {
   if (running()) return tell({ do: 'start', on: false });
   const f = lacking();
@@ -290,6 +378,20 @@ const DO = {
   more: d => { S.more.has(d.more) ? S.more.delete(d.more) : S.more.add(d.more); render(); },
   group: d => { const l = fn().choice.groups[d.group].kinds, on = !l.every(k => k.on); mine(() => change('kind', l, () => on)); },
   kind: d => mine(() => { const g = fn().choice.groups.find(g => g.kinds.some(k => k.id === d.kind)); change('kind', g.kinds, k => k.id === d.kind ? !k.on : k.on); }),
+  feedback: () => {
+    kept(); S.fb = !S.fb; S.note = '';
+    if (M.crashed) { M.crashed = false; tell({ do: 'calm' }); }
+    if (S.log !== null) { S.log = null; tell({ do: 'logs', on: false }); }
+    // Once seen it is over: next time the page is for something new.
+    if (!S.fb && (M.feedback.code || M.feedback.why)) mine(() => { M.feedback.code = M.feedback.why = null; tell({ do: 'seen' }); });
+    render();
+    if (S.fb && !matchMedia('(pointer:coarse)').matches) $('#words')?.focus();
+  },
+  shot: () => file.click(),
+  unshot: d => mine(() => { M.feedback.pictures = M.feedback.pictures.filter(p => p.id !== d.unshot); tell({ do: 'unshot', id: d.unshot }); }),
+  log: () => mine(() => { M.feedback.log = !M.feedback.log; keep(true); }),
+  logs: d => { kept(); S.log = d.logs ? '' : null; fill.of = null; tell({ do: 'logs', on: !!d.logs }); if (!d.logs) M.feedback.runs = []; render(); },
+  post: () => { keep(true); S.note = ''; mine(() => { M.feedback.sends = 0; M.feedback.why = null; tell({ do: 'send' }); }); },
   settings: () => { S.set = !S.set; S.copied = false; render(); },
   copy: d => { navigator.clipboard?.writeText(d.copy).catch(() => {}); S.copied = true; render(); },
   recent: () => { Object.assign(S, { recent: !S.recent, where: '', back: false, note: '' }); S.out.clear(); render(); },
@@ -316,25 +418,31 @@ const DO = {
   let: d => { for (const f of S.ask) { f.on = d.let === '1'; tell({ do: 'fetch', plugin: f.plugin, on: f.on }); } S.ask = null; render(); tell({ do: 'start', on: true }); },
   do: d => { S.back = false; tell({ do: d.do, plugin: fn()?.id }); },
 };
+/** Whoever marks words and lets go outside has not clicked there. */
+let down = null;
+document.addEventListener('pointerdown', e => { down = e.target; }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
   if (S.menu && !d?.menu && d?.remove === undefined) { S.menu = ''; render(); if (!b) return; }
-  if (!b) { if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
+  if (!b) { if (S.fb) return e.target === over && down === over && DO.feedback(); if (e.target === over && !S.ask && !S.sure && (S.set || S.recent)) S.set ? DO.settings() : DO.recent(); return; }
   if (S.key && !d.key) { S.key = null; if (!Object.keys(d).length) render(); }
+  if (b.id === 'x') kept();
   if (b.id === 'x') return tell({ do: 'close' });
   if (b.id === 'mi') return tell({ do: 'minimize' });
   if (b.id === 'back') return back();
   // The second click of a double click would take back the first.
   if (b.id === 'go') return e.detail < 2 && run();
-  if (e.detail > 1 && (d.do || d.renew)) return;
+  if (e.detail > 1 && (d.do || d.renew || d.post !== undefined)) return;
   // Some have `game`, `id`, `plugin` and `value` besides what they do.
   const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d, e);
 });
-document.addEventListener('change', e => { if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
+document.addEventListener('change', e => { if (e.target.id === 'run') { S.log = e.target.value; return render(); } if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
 /** Every change of a slider is painted anew by the host, so not more than it can keep up with. */
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; send.timer ||= setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {
-  const i = e.target; if (!i.dataset.slide) return;
+  const i = e.target;
+  if (i.id === 'words' || i.id === 'contact') { S[i.id] = i.value; sendable(); return keep(); }
+  if (!i.dataset.slide) return;
   S.drag = true; i.nextElementSibling.textContent = i.value + '%';
   const p = chosenPanel(), v = n => $(`[data-slide=${n}]`).value / 100;
   send({ do: 'put', plugin: p.plugin, id: p.id, size: v('size'), shade: v('shade') });
@@ -354,12 +462,11 @@ addEventListener('keydown', e => {
     const press = pressed(e); if (!press) return;
     tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return render();
   }
-  if (e.key !== 'Escape') return;
-  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; return render(); }
-  if (S.recent) return S.out.size ? DO.none() : DO.recent();
-  back();
+  if (e.key === 'Escape') leave();
 });
 // He may have put a plugin into the folder.
 addEventListener('focus', () => { if (S.view !== 'game') tell({ do: 'scan' }); });
+addEventListener('blur', kept);
+addEventListener('pagehide', kept);
 addEventListener('resize', size);
 size(); tell({ do: 'hello' });

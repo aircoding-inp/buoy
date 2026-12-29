@@ -17,6 +17,16 @@ pub fn read(minimap: &Frame, look: &Look) -> Option<f32> {
     turn(&is, |n| (look.arrow.size.0..look.arrow.size.1).contains(&(n as f32 * cell * cell)))
 }
 
+/// Whether around the arrow is what the game draws there.
+pub fn within(minimap: &Frame, look: &Look) -> bool {
+    let Some(is) = look.arrow.within else { return true };
+    let (w, h) = minimap.size();
+    let side = |all: u32| ((all as f32 * look.arrow.reach / look.outer) as u32).max(1);
+    let (sw, sh) = (side(w), side(h));
+    let px = minimap.read(Cut { x: (w - sw) / 2, y: (h - sh) / 2, w: sw, h: sh }, (CELLS, CELLS), Format::Rgba8);
+    px.chunks_exact(4).filter(|p| is([p[0] as i32, p[1] as i32, p[2] as i32])).count() * 25 >= (CELLS * CELLS) as usize
+}
+
 /// Of the largest patch that hangs together, if it is as large as it should be.
 fn turn(is: &[bool], fits: impl Fn(usize) -> bool) -> Option<f32> {
     let n = CELLS as usize;

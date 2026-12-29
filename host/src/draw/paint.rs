@@ -1,24 +1,16 @@
-//! Paints with Direct2D: on a picture in memory, or on whatever a window shows. All of it is computed by the processor,
-//! so that the game keeps the graphics card.
+//! Paints what plugins show: on a picture in memory, or on whatever a window shows.
 
-use super::layout::{self, Fonts, Item, Laid, Spot};
+use super::canvas::{At, Bitmap, Canvas, Easel, Figure, Fonts, Result, Step};
+use super::layout::{self, Item, Laid, Spot};
 use super::skin::{Color, Mark as MarkLook, Shape, Skin, Text};
 use crate::contract::{Area, Corner};
 use crate::files::Where;
 use crate::overlay::{Mark, Own, Panel, Piece, Scene, View};
 use crate::picture::{self, Image, Picture, Rect};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::mem::ManuallyDrop;
 use std::sync::Arc;
-use windows::Win32::Foundation::{E_FAIL, HMODULE};
-use windows::Win32::Graphics::{Direct2D::{Common::*, *}, Direct3D::*, Direct3D11::*, Dxgi::{Common::*, *}};
-use windows::core::{Interface, Result};
-use windows_numerics::{Matrix3x2, Vector2};
-
-pub type Context = ID2D1DeviceContext;
-
 /// A plugin's picture, kept while something shows it. `size`: as it came; what is kept is `has`, no more than it is drawn with.
-struct Kept { size: (u32, u32), has: (u32, u32), bitmap: ID2D1Bitmap1 }
+struct Kept { size: (u32, u32), has: (u32, u32), bitmap: Bitmap }
 impl Kept { fn enough(&self, side: u32) -> bool { self.has == self.size || self.has.0.min(self.has.1) >= side } }
 
 /// How much of a photo without a plate stays when it is faded: it has to be found again.
@@ -27,38 +19,15 @@ const FAINT: f32 = 0.25;
 pub struct Painter {
     skin: Arc<Skin>,
     pub fonts: Fonts,
-    factory: ID2D1Factory1,
-    pub device: ID2D1Device,
-    own: Context,
+    pub easel: Easel,
     /// With the number they have in the scene; None: it cannot be read.
     pictures: HashMap<(String, String), (u64, Option<Kept>)>,
 }
 
-fn v(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
-fn rect(s: &Spot) -> D2D_RECT_F { D2D_RECT_F { left: s.x, top: s.y, right: s.right(), bottom: s.bottom() } }
-fn color(c: &Color, a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: c.0[0], g: c.0[1], b: c.0[2], a: c.0[3] * a } }
+fn v(x: f32, y: f32) -> At { At { x, y } }
 fn seen(c: &Color) -> bool { c.0[3] > 0.0 }
-fn round(s: &Spot, r: f32) -> D2D1_ROUNDED_RECT { let r = r.min(s.w / 2.0).min(s.h / 2.0); D2D1_ROUNDED_RECT { rect: rect(s), radiusX: r, radiusY: r } }
-fn properties(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
-    D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, colorContext: ManuallyDrop::new(None) }
-}
-
-// Every call below is a plain one on objects that live as long as the painter; pointers go only to values on the stack
-// that outlive the call.
 impl Painter {
-    pub fn new() -> Result<Painter> {
-        // SAFETY: see above.
-        unsafe {
-            let mut d = None;
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
-                Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut d), None, None)?;
-            let d: ID3D11Device = d.ok_or(E_FAIL)?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let device = factory.CreateDevice(&d.cast::<IDXGIDevice>()?)?;
-            let own = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            Ok(Painter { skin: Default::default(), fonts: Fonts::new()?, factory, device, own, pictures: HashMap::new() })
-        }
-    }
+    pub fn new() -> Result<Painter> { Ok(Painter { skin: Default::default(), fonts: Fonts::new()?, easel: Easel::new()?, pictures: HashMap::new() }) }
 
     // ---- pictures of plugins
 
@@ -66,11 +35,9 @@ impl Painter {
     fn load(&self, at: &Where, side: u32) -> Option<Kept> {
         let i = Image::decode(&at.read().ok()?).ok()?;
         let (size, mut has, mut px) = ((i.w, i.h), (i.w, i.h), i.rgba);
-        for p in px.chunks_exact_mut(4) { let m = |c: u8| (c as u32 * p[3] as u32 / 255) as u8; [p[0], p[1], p[2]] = [m(p[2]), m(p[1]), m(p[0])]; }
+        for p in px.chunks_exact_mut(4) { let m = |c: u8| (c as u32 * p[3] as u32 / 255) as u8; [p[0], p[1], p[2]] = [m(p[0]), m(p[1]), m(p[2])]; }
         while has.0.min(has.1) / 2 >= side.max(1) { px = halved(&px, has.0 as usize); has = (has.0 / 2, has.1 / 2); }
-        // SAFETY: `px` holds as many pixels of 4 bytes, and is copied.
-        let bitmap = unsafe { self.own.CreateBitmap(D2D_SIZE_U { width: has.0, height: has.1 }, Some(px.as_ptr() as _), has.0 * 4, &properties(D2D1_BITMAP_OPTIONS_NONE)) };
-        Some(Kept { size, has, bitmap: bitmap.ok()? })
+        Some(Kept { size, has, bitmap: self.easel.bitmap(has, px).ok()? })
     }
     /// Gets ready for a scene over a picture of this size: its skin, and the pictures it needs and no others. Which of them are
     /// not what they were.
@@ -99,131 +66,78 @@ impl Painter {
 
     pub fn lay(&self, plugin: &str, p: &Panel, size: (u32, u32), own: &Own) -> Result<Laid> { layout::panel(&self.fonts, &self.skin, p, size, &|f| self.picture(plugin, f).map(|k| k.size), own) }
 
-    // ---- drawing; the place of everything is that in the game's picture, `dc` has it moved to where it belongs
+    // ---- drawing; the place of everything is that in the game's picture, `to` has it moved to where it belongs
 
-    fn brush(&self, dc: &Context, c: &Color, a: f32) -> Result<ID2D1SolidColorBrush> { unsafe { dc.CreateSolidColorBrush(&color(c, a), None) } }
     /// The plate's outline, so far inside its edge.
-    fn edge(&self, s: &Spot, k: f32, inside: f32) -> Result<ID2D1Geometry> {
+    fn edge(&self, s: &Spot, k: f32, inside: f32) -> Figure {
         let (s, r) = (s.less(inside), self.skin.plate.corner * k);
         let r = match self.skin.plate.shape { Shape::Hollow => r, _ => (r - inside).max(0.0) }.min(s.w / 2.0).min(s.h / 2.0);
-        // SAFETY: see above.
-        unsafe {
-            if self.skin.plate.shape == Shape::Round || r <= 0.0 { return self.factory.CreateRoundedRectangleGeometry(&round(&s, r))?.cast(); }
-            let g = self.factory.CreatePathGeometry()?;
-            let to = g.Open()?;
-            let (l, t, e, b) = (s.x, s.y, s.right(), s.bottom());
-            to.BeginFigure(v(l + r, t), D2D1_FIGURE_BEGIN_FILLED);
-            for (from, corner) in [(v(e - r, t), v(e, t + r)), (v(e, b - r), v(e - r, b)), (v(l + r, b), v(l, b - r)), (v(l, t + r), v(l + r, t))] {
-                to.AddLine(from);
-                if self.skin.plate.shape == Shape::Cut { to.AddLine(corner); continue; }
-                to.AddArc(&D2D1_ARC_SEGMENT { point: corner, size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
-            }
-            to.EndFigure(D2D1_FIGURE_END_CLOSED);
-            to.Close()?;
-            g.cast()
-        }
+        if self.skin.plate.shape == Shape::Round || r <= 0.0 { return Figure::Round(s, r); }
+        let (l, t, e, b) = (s.x, s.y, s.right(), s.bottom());
+        let corners = [(v(e - r, t), v(e, t + r)), (v(e, b - r), v(e - r, b)), (v(l + r, b), v(l, b - r)), (v(l, t + r), v(l + r, t))];
+        Figure::Shape(v(l + r, t), corners.into_iter().flat_map(|(from, corner)| [Step::Line(from), if self.skin.plate.shape == Shape::Cut { Step::Line(corner) } else { Step::Arc(corner, r) }]).collect())
     }
     /// `shade`: how much of the plate's own opacity the player leaves it.
-    pub fn panel(&self, dc: &Context, plugin: &str, l: &Laid, shade: f32, arrows: bool) -> Result<()> {
+    pub fn panel(&self, to: &Canvas, plugin: &str, l: &Laid, shade: f32, arrows: bool) -> Result<()> {
         let (s, k) = (&self.skin, l.k);
-        // SAFETY: see above.
-        unsafe {
-            // Colours of text at the edges of its letters would show on a see-through plate.
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            for i in &l.items {
-                let Item::Outline { at, look } = i else { continue };
-                let o = s.outline(look);
-                let (w, r) = (o.width * k, s.plate.corner * k);
-                if seen(&o.shade) { dc.FillRoundedRectangle(&round(at, r), &self.brush(dc, &o.shade, 1.0)?); }
-                dc.DrawRoundedRectangle(&round(&at.less(w / 2.0), r - w / 2.0), &self.brush(dc, &o.color, 1.0)?, w, None);
-            }
-            if let Some(p) = &l.plate {
-                if seen(&s.plate.fill) && shade > 0.0 { dc.FillGeometry(&self.edge(p, k, 0.0)?, &self.brush(dc, &s.plate.fill, shade)?, None); }
-                if seen(&s.plate.frame) { let w = (s.plate.frame_width * k).max(1.0); dc.DrawGeometry(&self.edge(p, k, s.plate.frame_in * k + w / 2.0)?, &self.brush(dc, &s.plate.frame, shade)?, w, None); }
-                // What is too much for its area ends here.
-                dc.PushAxisAlignedClip(&rect(p), D2D1_ANTIALIAS_MODE_ALIASED);
-            }
-            let done = self.items(dc, plugin, l, shade, arrows);
-            if l.plate.is_some() { dc.PopAxisAlignedClip(); }
-            done
+        for i in &l.items {
+            let Item::Outline { at, look } = i else { continue };
+            let o = s.outline(look);
+            let (w, r) = (o.width * k, s.plate.corner * k);
+            if seen(&o.shade) { to.fill(&Figure::Round(*at, r), &o.shade, 1.0)?; }
+            to.draw(&Figure::Round(at.less(w / 2.0), r - w / 2.0), &o.color, 1.0, w)?;
         }
+        let Some(p) = &l.plate else { return self.items(to, plugin, l, shade, arrows) };
+        if seen(&s.plate.fill) && shade > 0.0 { to.fill(&self.edge(p, k, 0.0), &s.plate.fill, shade)?; }
+        if seen(&s.plate.frame) { let w = (s.plate.frame_width * k).max(1.0); to.draw(&self.edge(p, k, s.plate.frame_in * k + w / 2.0), &s.plate.frame, shade, w)?; }
+        // What is too much for its area ends here.
+        to.inside(p, || self.items(to, plugin, l, shade, arrows))
     }
-    fn items(&self, dc: &Context, plugin: &str, l: &Laid, shade: f32, arrows: bool) -> Result<()> {
+    fn items(&self, to: &Canvas, plugin: &str, l: &Laid, shade: f32, arrows: bool) -> Result<()> {
         let (s, k) = (&self.skin, l.k);
-        // SAFETY: see above.
-        unsafe {
-            for i in &l.items {
-                match i {
-                    Item::Text { at, text, look } => {
-                        let c = if *look == "key" { &s.key.text.color } else { &s.words(look).color };
-                        // On a faded plate letters need an edge of their own.
-                        if shade < 0.5 && *look != "key" {
-                            let dark = self.brush(dc, &Color([0.0, 0.0, 0.0, 0.35]), 1.0)?;
-                            for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 1.4)] { dc.cast::<ID2D1RenderTarget>()?.DrawTextLayout(v(at.x + x * k, at.y + y * k), text, &dark, D2D1_DRAW_TEXT_OPTIONS_NONE); }
-                        }
-                        dc.cast::<ID2D1RenderTarget>()?.DrawTextLayout(v(at.x, at.y), text, &self.brush(dc, c, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        for i in &l.items {
+            match i {
+                Item::Text { at, text, look } => {
+                    let c = if *look == "key" { &s.key.text.color } else { &s.words(look).color };
+                    // On a faded plate letters need an edge of their own.
+                    if shade < 0.5 && *look != "key" {
+                        let dark = Color([0.0, 0.0, 0.0, 0.35]);
+                        for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 1.4)] { to.text(text, v(at.x + x * k, at.y + y * k), &dark, false)?; }
                     }
-                    Item::Key { at } => dc.FillRoundedRectangle(&round(at, s.key.corner * k), &self.brush(dc, &s.key.fill, 1.0)?),
-                    Item::Line { at } => dc.FillRectangle(&rect(at), &self.brush(dc, &s.line.color, 1.0)?),
-                    Item::Icon { at, file } => self.icon(dc, plugin, file, at)?,
-                    Item::Photo { at, file } => self.photo(dc, plugin, file, at, s.photo.corner * k, if l.plate.is_none() { shade.max(FAINT) } else { 1.0 })?,
-                    Item::Arrow { at, turn } => { if seen(&s.arrow.disc) { dc.FillEllipse(&disc(at), &self.brush(dc, &s.arrow.disc, 1.0)?); } if arrows { self.arrow(dc, at, *turn)?; } }
-                    Item::Outline { .. } => {}
+                    to.text(text, v(at.x, at.y), c, true)?;
                 }
+                Item::Key { at } => to.fill(&Figure::Round(*at, s.key.corner * k), &s.key.fill, 1.0)?,
+                Item::Line { at } => to.fill_rect(at, &s.line.color)?,
+                Item::Icon { at, file } => self.icon(to, plugin, file, at)?,
+                Item::Photo { at, file } => self.photo(to, plugin, file, at, s.photo.corner * k, if l.plate.is_none() { shade.max(FAINT) } else { 1.0 })?,
+                Item::Arrow { at, turn } => { if seen(&s.arrow.disc) { to.fill(&Figure::Disc(*at), &s.arrow.disc, 1.0)?; } if arrows { self.arrow(to, at, *turn)?; } }
+                Item::Outline { .. } => {}
             }
-            Ok(())
-        }
-    }
-    /// The needle alone: it is what turns.
-    pub fn arrow(&self, dc: &Context, at: &Spot, turn: f32) -> Result<()> {
-        let half = if seen(&self.skin.arrow.disc) { at.w / 2.8 } else { at.w / 2.0 };
-        let (sin, cos) = turn.to_radians().sin_cos();
-        let p = |x: f32, y: f32| v(at.x + at.w / 2.0 + (x * cos - y * sin) * half, at.y + at.h / 2.0 + (x * sin + y * cos) * half);
-        // SAFETY: see above.
-        unsafe {
-            let g = self.factory.CreatePathGeometry()?;
-            let to = g.Open()?;
-            to.BeginFigure(p(0.0, -0.92), D2D1_FIGURE_BEGIN_FILLED);
-            to.AddLines(&[p(0.7, 0.82), p(0.0, 0.42), p(-0.7, 0.82)]);
-            to.EndFigure(D2D1_FIGURE_END_CLOSED);
-            to.Close()?;
-            dc.FillGeometry(&g, &self.brush(dc, &self.skin.arrow.color, 1.0)?, None);
         }
         Ok(())
     }
+    /// The needle alone: it is what turns.
+    pub fn arrow(&self, to: &Canvas, at: &Spot, turn: f32) -> Result<()> {
+        let half = if seen(&self.skin.arrow.disc) { at.w / 2.8 } else { at.w / 2.0 };
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let p = |x: f32, y: f32| v(at.x + at.w / 2.0 + (x * cos - y * sin) * half, at.y + at.h / 2.0 + (x * sin + y * cos) * half);
+        to.fill(&Figure::Shape(p(0.0, -0.92), vec![Step::Line(p(0.7, 0.82)), Step::Line(p(0.0, 0.42)), Step::Line(p(-0.7, 0.82))]), &self.skin.arrow.color, 1.0)
+    }
     /// Shown whole.
-    fn icon(&self, dc: &Context, plugin: &str, file: &str, at: &Spot) -> Result<()> {
+    fn icon(&self, on: &Canvas, plugin: &str, file: &str, at: &Spot) -> Result<()> {
         let Some(p) = self.picture(plugin, file) else { return Ok(()) };
         let (w, h) = (p.has.0 as f32, p.has.1 as f32);
         let k = (at.w / w).min(at.h / h);
         let to = Spot { x: at.x + (at.w - w * k) / 2.0, y: at.y + (at.h - h * k) / 2.0, w: w * k, h: h * k };
-        // SAFETY: see above.
-        unsafe { dc.DrawBitmap(&p.bitmap, Some(&rect(&to)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None); }
-        Ok(())
+        on.bitmap(&p.bitmap, &to, None, 1.0)
     }
     /// Fills its place.
-    fn photo(&self, dc: &Context, plugin: &str, file: &str, at: &Spot, corner: f32, shade: f32) -> Result<()> {
+    fn photo(&self, to: &Canvas, plugin: &str, file: &str, at: &Spot, corner: f32, shade: f32) -> Result<()> {
         let Some(p) = self.picture(plugin, file) else { return Ok(()) };
         let (w, h) = (p.has.0 as f32, p.has.1 as f32);
         let k = (at.w / w).max(at.h / h);
         let from = Spot { x: (w - at.w / k) / 2.0, y: (h - at.h / k) / 2.0, w: at.w / k, h: at.h / k };
-        // SAFETY: see above.
-        unsafe {
-            self.within(dc, self.factory.CreateRoundedRectangleGeometry(&round(at, corner))?.cast()?, at)?;
-            dc.DrawBitmap(&p.bitmap, Some(&rect(at)), shade, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&rect(&from)), None);
-            dc.PopLayer();
-        }
-        Ok(())
-    }
-    /// Only what is inside shows until `PopLayer`.
-    fn within(&self, dc: &Context, g: ID2D1Geometry, around: &Spot) -> Result<()> {
-        let mut p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: rect(around), geometricMask: ManuallyDrop::new(Some(g)), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: Matrix3x2::identity(), opacity: 1.0,
-            opacityBrush: ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        // SAFETY: the layer keeps its own hold on the mask; ours is let go once, here.
-        unsafe { dc.PushLayer(&p, None); ManuallyDrop::drop(&mut p.geometricMask); }
-        Ok(())
+        to.within(&Figure::Round(*at, corner), at, || to.bitmap(&p.bitmap, at, Some(&from), shade))
     }
 
     /// What lies on a view, and where.
@@ -232,7 +146,7 @@ impl Painter {
         let mut c = Chart { on: Spot { x: r.x as f32, y: r.y as f32, w: r.w as f32, h: r.h as f32 }, round: w.round, k: picture::unit(size) / 1080.0, gap: if w.round { self.skin.path.alone * picture::unit(size) / 1080.0 } else { 0.0 }, paths: vec![], marks: vec![], held: vec![] };
         let look = Looking::new(w, &c.on, size);
         for (plugin, m) in scene.on(w) {
-            let spots: Vec<Vector2> = m.items.iter().map(|i| look.at(i.x, i.y)).collect();
+            let spots: Vec<At> = m.items.iter().map(|i| look.at(i.x, i.y)).collect();
             if m.path {
                 let from = scene.player.as_ref().filter(|p| p.0 == w.chart).map(|p| look.at(p.1, p.2));
                 c.paths.push((from.is_some(), from.into_iter().chain(spots.iter().copied()).collect()));
@@ -261,72 +175,51 @@ impl Painter {
         around(c.held.iter().map(|m| (m.2, self.skin.mark(m.1.look).size * c.k * m.3 / 2.0)), [c.on.x, c.on.y, c.on.right(), c.on.bottom()])
     }
     /// `cut`: paths end at the view's rim; without, whoever shows it cuts it there.
-    pub fn view(&self, dc: &Context, c: &Chart, cut: bool) -> Result<()> {
-        // SAFETY: see above.
-        unsafe {
-            let mask: ID2D1Geometry = if c.round { self.factory.CreateEllipseGeometry(&disc(&c.on))?.cast()? } else { self.factory.CreateRoundedRectangleGeometry(&round(&c.on, 0.0))?.cast()? };
-            if cut { self.within(dc, mask, &c.on)?; }
-            let drawn = c.paths.iter().try_for_each(|(led, p)| self.path(dc, p, *led, c.gap, c.k)).and_then(|()| self.marks(dc, c, &c.marks));
-            if cut { dc.PopLayer(); }
-            drawn
-        }
+    pub fn view(&self, to: &Canvas, c: &Chart, cut: bool) -> Result<()> {
+        let draw = || c.paths.iter().try_for_each(|(led, p)| self.path(to, p, *led, c.gap, c.k)).and_then(|()| self.marks(to, c, &c.marks));
+        if cut { to.within(&if c.round { Figure::Disc(c.on) } else { Figure::Round(c.on, 0.0) }, &c.on, draw) } else { draw() }
     }
     /// The marks held at the rim: they do not move with the map.
-    pub fn held(&self, dc: &Context, c: &Chart) -> Result<()> { self.marks(dc, c, &c.held) }
-    fn marks(&self, dc: &Context, c: &Chart, all: &[Placed]) -> Result<()> { all.iter().try_for_each(|(plugin, m, at, by)| self.mark(dc, plugin, m, at, c.k * by)) }
+    pub fn held(&self, to: &Canvas, c: &Chart) -> Result<()> { self.marks(to, c, &c.held) }
+    fn marks(&self, to: &Canvas, c: &Chart, all: &[Placed]) -> Result<()> { all.iter().try_for_each(|(plugin, m, at, by)| self.mark(to, plugin, m, at, c.k * by)) }
     /// Around a panel that can be moved now.
-    pub fn hold(&self, dc: &Context, at: &Spot, k: f32) -> Result<()> {
+    pub fn hold(&self, to: &Canvas, at: &Spot, k: f32) -> Result<()> {
         let w = (1.5 * k).max(1.0);
         for (inside, c) in [(w / 2.0, [1.0, 1.0, 1.0, 0.9]), (w * 1.5, [0.0, 0.0, 0.0, 0.5])] {
-            // SAFETY: see above.
-            unsafe { dc.DrawRectangle(&rect(&at.less(inside)), &self.brush(dc, &Color(c), 1.0)?, w, None); }
+            to.draw(&Figure::Round(at.less(inside), 0.0), &Color(c), 1.0, w)?;
         }
         Ok(())
     }
-    fn mark(&self, dc: &Context, plugin: &str, m: &Mark, at: &Vector2, k: f32) -> Result<()> {
+    fn mark(&self, to: &Canvas, plugin: &str, m: &Mark, at: &At, k: f32) -> Result<()> {
         let MarkLook { size, fill, color, width } = self.skin.mark(m.look);
-        let s = Spot { x: at.X - size * k / 2.0, y: at.Y - size * k / 2.0, w: size * k, h: size * k };
-        // SAFETY: see above.
-        unsafe {
-            if seen(fill) { dc.FillEllipse(&disc(&s), &self.brush(dc, fill, 1.0)?); }
-            if seen(color) && *width > 0.0 { dc.DrawEllipse(&disc(&s.less(width * k / 2.0)), &self.brush(dc, color, 1.0)?, width * k, None); }
-            if self.picture(plugin, &m.image).is_none() { if seen(color) { dc.FillEllipse(&disc(&s.less(s.w * 0.36)), &self.brush(dc, color, 1.0)?); } return Ok(()); }
-        }
-        self.icon(dc, plugin, &m.image, &s.less(s.w * 0.15))
+        let s = Spot { x: at.x - size * k / 2.0, y: at.y - size * k / 2.0, w: size * k, h: size * k };
+        if seen(fill) { to.fill(&Figure::Disc(s), fill, 1.0)?; }
+        if seen(color) && *width > 0.0 { to.draw(&Figure::Disc(s.less(width * k / 2.0)), color, 1.0, width * k)?; }
+        if self.picture(plugin, &m.image).is_none() { return if seen(color) { to.fill(&Figure::Disc(s.less(s.w * 0.36)), color, 1.0) } else { Ok(()) }; }
+        self.icon(to, plugin, &m.image, &s.less(s.w * 0.15))
     }
     /// Clear is the way from the player to the first place, if it is `led` there; what comes after it is only hinted at.
-    fn path(&self, dc: &Context, all: &[Vector2], led: bool, gap: f32, k: f32) -> Result<()> {
+    fn path(&self, to: &Canvas, all: &[At], led: bool, gap: f32, k: f32) -> Result<()> {
         if gap > 0.0 {
             for (i, leg) in all.windows(2).enumerate() {
                 let ((a, b), at_player) = ((leg[0], leg[1]), led && i == 0);
-                let (x, y) = (b.X - a.X, b.Y - a.Y);
+                let (x, y) = (b.x - a.x, b.y - a.y);
                 let (long, from) = (x.hypot(y), if at_player { 0.0 } else { gap });
                 if long <= from + gap { continue; }
-                let on = |d: f32| Vector2 { X: a.X + x * d / long, Y: a.Y + y * d / long };
-                self.line(dc, &[on(from), on(long - gap)], k, if at_player { 1.0 } else { self.skin.path.later })?;
+                let on = |d: f32| At { x: a.x + x * d / long, y: a.y + y * d / long };
+                self.line(to, &[on(from), on(long - gap)], k, if at_player { 1.0 } else { self.skin.path.later })?;
             }
             return Ok(());
         }
-        self.line(dc, &all[led as usize..], k, self.skin.path.later)?;
-        if led { self.line(dc, &all[..all.len().min(2)], k, 1.0)?; }
+        self.line(to, &all[led as usize..], k, self.skin.path.later)?;
+        if led { self.line(to, &all[..all.len().min(2)], k, 1.0)?; }
         Ok(())
     }
-    fn line(&self, dc: &Context, all: &[Vector2], k: f32, shade: f32) -> Result<()> {
+    fn line(&self, to: &Canvas, all: &[At], k: f32, shade: f32) -> Result<()> {
         if all.len() < 2 { return Ok(()); }
         let p = &self.skin.path;
-        // SAFETY: see above.
-        unsafe {
-            let g = self.factory.CreatePathGeometry()?;
-            let to = g.Open()?;
-            to.BeginFigure(all[0], D2D1_FIGURE_BEGIN_HOLLOW);
-            to.AddLines(&all[1..]);
-            to.EndFigure(D2D1_FIGURE_END_OPEN);
-            to.Close()?;
-            let round = self.factory.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() }, None)?;
-            if seen(&p.edge) && p.edge_width > 0.0 { dc.DrawGeometry(&g, &self.brush(dc, &p.edge, shade)?, (p.width + 2.0 * p.edge_width) * k, &round); }
-            dc.DrawGeometry(&g, &self.brush(dc, &p.color, shade)?, p.width * k, &round);
-        }
-        Ok(())
+        if seen(&p.edge) && p.edge_width > 0.0 { to.line(all, &p.edge, shade, (p.width + 2.0 * p.edge_width) * k)?; }
+        to.line(all, &p.color, shade, p.width * k)
     }
 
     // ---- all at once
@@ -350,18 +243,12 @@ impl Painter {
         let s = l.all().less(-1.0);
         let at = Rect { x: s.x.floor() as i32, y: s.y.floor() as i32, w: (s.w.ceil() as u32 + 1).clamp(1, size.0), h: (s.h.ceil() as u32 + 1).clamp(1, size.1) };
         let mut px = vec![0; at.w as usize * at.h as usize * 4];
-        self.over(&mut px, at.w, at.h, |me, dc| {
-            // SAFETY: plain calls.
-            unsafe { dc.SetTransform(&Matrix3x2::translation(-at.x as f32, -at.y as f32)); }
-            let drawn = me.panel(dc, plugin, &l, own.shade, true);
-            unsafe { dc.SetTransform(&Matrix3x2::identity()); }
-            drawn
-        })?;
+        self.easel.over(&mut px, at.w, at.h, |to| { to.begin_at(v(at.x as f32, at.y as f32)); self.panel(to, plugin, &l, own.shade, true) })?;
         for p in px.chunks_exact_mut(4) { let a = p[3].max(1) as u32; let m = |c: u8| (c as u32 * 255 / a).min(255) as u8; [p[0], p[1], p[2]] = [m(p[2]), m(p[1]), m(p[0])]; }
         Ok((Image { w: at.w, h: at.h, rgba: px }, at))
     }
     /// Lines with their distances from a corner in units of `area`, over the part of the game's picture that is to be read.
-    pub fn grid(&self, dc: &Context, corner: Corner, size: (u32, u32), part: &Rect) -> Result<()> {
+    pub fn grid(&self, to: &Canvas, corner: Corner, size: (u32, u32), part: &Rect) -> Result<()> {
         let unit = picture::unit(size);
         let zero = picture::place(&Area { origin: corner, x: 0.0, y: 0.0, w: 0.001, h: 0.001 }, size);
         let step = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1].into_iter().find(|s| part.w.max(part.h) as f32 / unit / s <= 20.0).unwrap_or(0.2);
@@ -369,65 +256,42 @@ impl Painter {
         let (l, t, r, b) = (part.x as f32, part.y as f32, part.right() as f32, part.bottom() as f32);
         let k = unit / 1080.0;
         for upright in [true, false] {
-            let (from, to, zero) = if upright { (l, r, zero.x as f32) } else { (t, b, zero.y as f32) };
-            for i in ((from - zero) / unit / step).ceil() as i32..=((to - zero) / unit / step).floor() as i32 {
+            let (from, end, zero) = if upright { (l, r, zero.x as f32) } else { (t, b, zero.y as f32) };
+            for i in ((from - zero) / unit / step).ceil() as i32..=((end - zero) / unit / step).floor() as i32 {
                 let at = (zero + i as f32 * step * unit).round();
                 let line = if upright { Spot { x: at, y: t, w: 1.0, h: b - t } } else { Spot { x: l, y: at, w: r - l, h: 1.0 } };
                 let (text, w, h) = self.fonts.text(&words, &format!("{:.*}", if step < 0.01 { 3 } else { 2 }, i as f32 * step), k, 1000.0, false)?;
                 let place = if upright { Spot { x: (at + 2.0).min(r - w), y: t, w, h } } else { Spot { x: l, y: (at + 1.0).min(b - h), w, h } };
-                // SAFETY: see above.
-                unsafe {
-                    dc.FillRectangle(&rect(&line), &self.brush(dc, &Color([1.0, 1.0, 0.3, if i % 5 == 0 { 0.8 } else { 0.4 }]), 1.0)?);
-                    dc.FillRectangle(&rect(&place), &self.brush(dc, &Color([0.0, 0.0, 0.0, 0.7]), 1.0)?);
-                    dc.cast::<ID2D1RenderTarget>()?.DrawTextLayout(v(place.x, place.y), &text, &self.brush(dc, &words.color, 1.0)?, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                }
+                to.fill_rect(&line, &Color([1.0, 1.0, 0.3, if i % 5 == 0 { 0.8 } else { 0.4 }]))?;
+                to.fill_rect(&place, &Color([0.0, 0.0, 0.0, 0.7]))?;
+                to.text(&text, v(place.x, place.y), &words.color, false)?;
             }
         }
         Ok(())
     }
     /// Draws over a picture and gives back the result.
-    pub fn on(&self, under: &Picture, draw: impl FnOnce(&Painter, &Context) -> Result<()>) -> Result<Picture> {
+    pub fn on(&self, under: &Picture, draw: impl FnOnce(&Painter, &Canvas) -> Result<()>) -> Result<Picture> {
         let mut px: Vec<u8> = under.px.clone();
         for p in px.chunks_exact_mut(4) { p[3] = 255; }
-        self.over(&mut px, under.at.w, under.at.h, draw)?;
+        self.easel.over(&mut px, under.at.w, under.at.h, |to| draw(self, to))?;
         Ok(Picture { at: Rect { ..under.at }, px })
-    }
-    fn over(&self, px: &mut [u8], w: u32, h: u32, draw: impl FnOnce(&Painter, &Context) -> Result<()>) -> Result<()> {
-        // SAFETY: `px` holds w x h pixels and is copied; what is mapped is read within its rows and unmapped after.
-        unsafe {
-            let size = D2D_SIZE_U { width: w, height: h };
-            let target = self.own.CreateBitmap(size, Some(px.as_ptr() as _), w * 4, &properties(D2D1_BITMAP_OPTIONS_TARGET))?;
-            self.own.SetTarget(&target);
-            self.own.BeginDraw();
-            let drawn = draw(self, &self.own);
-            let ended = self.own.EndDraw(None, None);
-            self.own.SetTarget(None);
-            drawn?;
-            ended?;
-            let read = self.own.CreateBitmap(size, None, 0, &properties(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
-            read.CopyFromBitmap(None, &target, None)?;
-            let m = read.Map(D2D1_MAP_OPTIONS_READ)?;
-            for (y, row) in px.chunks_exact_mut(w as usize * 4).enumerate() { row.copy_from_slice(std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4)); }
-            read.Unmap()?;
-        }
-        Ok(())
     }
 }
 
 /// What reaches so far from these places, in whole pixels and within `most`.
-fn around(all: impl Iterator<Item = (Vector2, f32)>, [l, t, r, b]: [f32; 4]) -> Option<Spot> {
-    let all = all.map(|(at, half)| [at.X - half, at.Y - half, at.X + half, at.Y + half]).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+fn around(all: impl Iterator<Item = (At, f32)>, [l, t, r, b]: [f32; 4]) -> Option<Spot> {
+    let all = all.map(|(at, half)| [at.x - half, at.y - half, at.x + half, at.y + half]).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
     let (x, y) = ((all[0] - 1.0).clamp(l, r).floor(), (all[1] - 1.0).clamp(t, b).floor());
     let s = Spot { x, y, w: (all[2] + 1.0).clamp(l, r).ceil() - x, h: (all[3] + 1.0).clamp(t, b).ceil() - y };
     (s.w >= 1.0 && s.h >= 1.0).then_some(s)
 }
 
 /// A mark, whose it is, where it lies in the game's picture, and how large it is drawn.
-pub type Placed<'a> = (&'a str, &'a Mark, Vector2, f32);
+pub type Placed<'a> = (&'a str, &'a Mark, At, f32);
 /// Places are those of the game's picture. `held`: marks beyond the view, held at its rim.
 pub struct Chart<'a> { on: Spot, round: bool, k: f32, /// Only paths are shown, and they stop so far from each place; 0: marks too.
     gap: f32, /// Whether it begins at the player, and all its points.
-    paths: Vec<(bool, Vec<Vector2>)>, marks: Vec<Placed<'a>>, pub held: Vec<Placed<'a>> }
+    paths: Vec<(bool, Vec<At>)>, marks: Vec<Placed<'a>>, pub held: Vec<Placed<'a>> }
 
 /// Half as wide and high, each pixel the mean of four; `w`: as it is.
 fn halved(px: &[u8], w: usize) -> Vec<u8> {
@@ -440,26 +304,24 @@ fn halved(px: &[u8], w: usize) -> Vec<u8> {
     out
 }
 
-fn disc(s: &Spot) -> D2D1_ELLIPSE { D2D1_ELLIPSE { point: v(s.x + s.w / 2.0, s.y + s.h / 2.0), radiusX: s.w / 2.0, radiusY: s.h / 2.0 } }
-
 /// From places on a chart to places in the game's picture.
 struct Looking<'a> { on: &'a Spot, round: bool, origin: (f64, f64), per: f64, turn: (f64, f64) }
 
 impl Looking<'_> {
     fn new<'a>(w: &View, on: &'a Spot, size: (u32, u32)) -> Looking<'a> { Looking { on, round: w.round, origin: (w.origin.x, w.origin.y), per: w.scale / picture::unit(size) as f64, turn: (w.turn as f64).to_radians().sin_cos() } }
-    fn at(&self, x: f64, y: f64) -> Vector2 {
+    fn at(&self, x: f64, y: f64) -> At {
         let (dx, dy, (sin, cos)) = ((x - self.origin.0) / self.per, (y - self.origin.1) / self.per, self.turn);
-        // Direct2D counts in 32 bits: what lies very far away is only a direction.
+        // What draws counts in 32 bits: what lies very far away is only a direction.
         let far = |v: f64| v.clamp(-1e6, 1e6) as f32;
         v(self.on.x + self.on.w / 2.0 + far(dx * cos + dy * sin), self.on.y + self.on.h / 2.0 + far(dy * cos - dx * sin))
     }
-    fn away(&self, p: &Vector2) -> (f32, f32) { (p.X - self.on.x - self.on.w / 2.0, p.Y - self.on.y - self.on.h / 2.0) }
-    fn shows(&self, p: &Vector2, half: f32) -> bool {
+    fn away(&self, p: &At) -> (f32, f32) { (p.x - self.on.x - self.on.w / 2.0, p.y - self.on.y - self.on.h / 2.0) }
+    fn shows(&self, p: &At, half: f32) -> bool {
         let ((x, y), (w, h)) = (self.away(p), (self.on.w / 2.0 - half * 0.5, self.on.h / 2.0 - half * 0.5));
         if self.round { w > 0.0 && h > 0.0 && (x / w).hypot(y / h) <= 1.0 } else { x.abs() <= w && y.abs() <= h }
     }
     /// The spot at the rim in that direction.
-    fn rim(&self, p: &Vector2, half: f32) -> Vector2 {
+    fn rim(&self, p: &At, half: f32) -> At {
         let (x, y) = self.away(p);
         let (w, h) = ((self.on.w / 2.0 - half).max(1e-3), (self.on.h / 2.0 - half).max(1e-3));
         let k = if self.round { 1.0 / (x / w).hypot(y / h).max(1e-6) } else { (w / x.abs().max(1e-3)).min(h / y.abs().max(1e-3)) };

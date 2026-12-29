@@ -10,8 +10,9 @@ struct Genshin;
 minimap::game!(Genshin);
 
 const TILE: i32 = 256;
-/// The pictures come in halves: how often halved the small map is, and the large one.
+/// The pictures come in halves: how often halved the small map is, the one between, and the large one.
 const SMALL: i32 = 3;
+const MID: i32 = 2;
 const LARGE: i32 = 1;
 /// Which maps have places, as places.txt fetches them.
 const MAPS: [i64; 7] = [2, 7, 9, 34, 36, 37, 40];
@@ -19,8 +20,6 @@ const MAPS: [i64; 7] = [2, 7, 9, 34, 36, 37, 40];
 const AREAS: [(i64, &str); 8] = [(1, "蒙德"), (2, "璃月"), (3, "稻妻"), (4, "须弥"), (8, "枫丹"), (11, "纳塔"), (13, "挪德卡莱"), (16, "至冬")];
 /// Of the many puzzles that give a chest these are kinds of their own, all others are one.
 const PUZZLES: i64 = 186;
-/// Where the minimap shows a third of what it does elsewhere.
-const TOWNS: [&str; 13] = ["蒙德城", "璃月港", "稻妻城", "须弥城", "奥摩斯港", "枫丹廷", "白淞镇", "圣火竞技场", "那夏镇", "「大枢纽」", "贝洛沃迪港", "至冬堡", "至冬宫"];
 const OWN: [i64; 10] = [18, 64, 77, 70, 79, 75, 69, 71, 72, 148];
 
 #[derive(Deserialize)]
@@ -59,9 +58,9 @@ impl minimap::Game for Genshin {
         // In the open, in a town, below ground.
         metres: &[1.26, 0.41, 0.67], first: 3,
         sign: |[r, g, b]| r.min(g).min(b) >= 235,
-        light: minimap::light, lines: None,
-        arrow: Arrow { is: |[r, g, b]| r < 130 && g >= 170 && b >= 215, reach: 28.0, size: (120.0, 900.0) },
-        open: Open { part: [-1060.0, -560.0, 2240.0, 1120.0], metres: (0.29, 2.1), ground: None },
+        left: 0.0, light: minimap::light, lines: None,
+        arrow: Arrow { is: |[r, g, b]| r < 130 && g >= 170 && b >= 215, reach: 28.0, size: (120.0, 900.0), within: None },
+        open: Open { part: [-1060.0, -560.0, 2240.0, 1120.0], beside: None, metres: (0.29, 2.1), ground: None },
     };
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", "https://uploadstatic.mihoyo.com/"), ("icons-new.txt", "https://act-upload.mihoyo.com/")];
 
@@ -95,9 +94,7 @@ impl minimap::Game for Genshin {
         let mut charts = vec![];
         for map in MAPS {
             let Some((name, d)) = known.get(&map) else { continue };
-            let Some(mut chart) = chart(map, d) else { continue };
-            // The corners are those of the name, and the streets go a little further.
-            if map == 2 { chart.spots = names.iter().filter(|n| TOWNS.contains(&n.name.as_str())).map(|n| [n.l_x - 100.0, n.l_y - 100.0, n.r_x + 100.0, n.r_y + 100.0]).collect(); }
+            let Some(chart) = chart(map, d) else { continue };
             charts.push(chart);
             let (map, name) = (map.to_string(), name.split('·').next().unwrap_or(name));
             // Only the first map has countries.
@@ -129,5 +126,5 @@ fn chart(map: i64, d: &Detail) -> Option<Chart> {
         let own = (1 << (halved - has)) as f64;
         Grid::of(&tiles, (TILE >> (halved - has)) as u32, (1 << halved) as f64, -x as f64, -y as f64, own)
     };
-    Some(Chart { id: map.to_string(), floor: String::new(), small: grid(SMALL)?, large: Some(grid(LARGE)?), ..Chart::default() })
+    Some(Chart { id: map.to_string(), floor: String::new(), small: grid(SMALL)?, mid: Some(grid(MID)?), large: Some(grid(LARGE)?), ..Chart::default() })
 }

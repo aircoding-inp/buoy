@@ -2,7 +2,7 @@
 //! fetched, stay on the owner's PC; without them there is nothing to test here.
 mod bench;
 use bench::*;
-use buoy::contract::Point;
+use buoy::contract::{Corner, Point};
 use buoy::host::{Host, Source};
 use buoy::hub::{Game, Options};
 use buoy::picture::{Picture, Rect};
@@ -30,7 +30,7 @@ fn map() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/silve
 /// With the map already fetched.
 fn host(source: impl Source + 'static, plugin: &Path, state: &Folder) -> Host {
     for f in std::fs::read_dir(map()).unwrap().flatten() { state.put(&format!("silver/data/map/map/{}", f.file_name().to_string_lossy()), &std::fs::read(f.path()).unwrap()); }
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), chosen: BTreeMap::new(), game: None };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), chosen: BTreeMap::new(), game: None, phone: false };
     let mut h = Host::new(options, Box::new(source), Box::new(Web::default()), Some(BEGIN)).unwrap();
     h.add(plugin).unwrap();
     h
@@ -150,10 +150,11 @@ fn the_open_map() {
     let state = Folder::new("silver-map");
     let mut h = host(screen, &plugin, &state);
     let view = |h: &Host| h.hub().scene().views.first().map(|v| {
-        let (on, w) = (v.2.on, size.0 as f64 / size.1 as f64);
-        // The chart's point in the middle of the screen.
+        let on = v.2.on;
+        assert_eq!(on.origin, Corner::Top);
+        // The chart's point in the middle of the screen; the area begins at the middle of its upper edge.
         let to = |half: f64, start: f32, long: f32| (half - (start + long / 2.0) as f64) * v.2.scale;
-        (v.2.chart.clone(), Point { x: v.2.origin.x + to(w / 2.0, on.x, on.w), y: v.2.origin.y + to(0.5, on.y, on.h) }, v.2.scale)
+        (v.2.chart.clone(), Point { x: v.2.origin.x + to(0.0, on.x, on.w), y: v.2.origin.y + to(0.5, on.y, on.h) }, v.2.scale)
     });
     h.step(1200);
     let (chart, at, scale) = view(&h).expect("the map is found");

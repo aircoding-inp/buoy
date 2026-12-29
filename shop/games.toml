@@ -1,6 +1,7 @@
 # The games in the plaza. `by`: the plugin that brings the game; `plugins`: what can be had in it, `trial` if it has not been tried
 # in the real game yet; `color`: stands for it until there is a picture. `art`: pictures by its makers, the first that can be had; each player's PC fetches it
 # from there, only the address is ours. Without text and logo, wide enough for a band of 1180 pixels; `eye`: what stays in sight. A game is added with its first plugin: what cannot be had is not shown.
+# `feedback = "https://…"` before the first game: where reports go from now on, instead of the address built into the program.
 
 [[game]]
 id = "silver"

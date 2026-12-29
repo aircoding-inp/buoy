@@ -11,6 +11,7 @@ impl Rect {
     pub fn right(&self) -> i32 { self.x + self.w as i32 }
     pub fn bottom(&self) -> i32 { self.y + self.h as i32 }
     pub fn holds(&self, o: &Rect) -> bool { o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom() }
+    pub fn meets(&self, o: &Rect) -> bool { self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom() }
     /// The part inside a picture of this size; None if there is none.
     pub fn inside(&self, size: (u32, u32)) -> Option<Rect> {
         let (x, y) = (self.x.max(0), self.y.max(0));
@@ -32,6 +33,13 @@ pub fn place(a: &Area, size: (u32, u32)) -> Rect {
     let (l, t) = (x.round() as i32, y.round() as i32);
     let (r, b) = ((x + a.w * u).round() as i32, (y + a.h * u).round() as i32);
     Rect { x: l, y: t, w: r.saturating_sub(l).max(1) as u32, h: b.saturating_sub(t).max(1) as u32 }
+}
+
+/// The same area where a phone's game keeps so far away from the left and right edge.
+pub fn inward(a: &Area, by: f32) -> Area {
+    use Corner::*;
+    let x = match a.origin { TopLeft | Left | BottomLeft => a.x + by, Top | Middle | Bottom => a.x, TopRight | Right | BottomRight => a.x - by };
+    Area { x, ..*a }
 }
 
 /// One moment of a part of the game's picture: blue, green, red and an unused byte for each pixel.

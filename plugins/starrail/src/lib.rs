@@ -46,9 +46,9 @@ impl minimap::Game for StarRail {
         metres: &[0.1556, 0.195, 0.163, 0.171, 0.179, 0.187], first: 2,
         sign: |[r, g, b]| r - g >= 60 || b - r >= 90,
         // In the way of what shines through only the lines are as bright in all three colours.
-        light: |[r, g, b]| r.min(g).min(b), lines: Some(4),
-        arrow: Arrow { is: |[r, g, b]| r <= 70 && g >= 180 && b >= 220, reach: 26.0, size: (100.0, 900.0) },
-        open: Open { part: [-900.0, -466.0, 1353.0, 986.0], metres: (0.07, 0.36), ground: Some((205, 45.0)) },
+        left: 0.0, light: |[r, g, b]| r.min(g).min(b), lines: Some(4),
+        arrow: Arrow { is: |[r, g, b]| r <= 70 && g >= 180 && b >= 220, reach: 26.0, size: (100.0, 900.0), within: None },
+        open: Open { part: [-900.0, -466.0, 1353.0, 986.0], beside: None, metres: (0.07, 0.36), ground: Some((205, 45.0)) },
     };
     const ICONS: Lists = &[];
     const SMALL: Lists = &[("small.txt", "https://act-upload.mihoyo.com/"), ("small-old.txt", "https://uploadstatic.mihoyo.com/")];

@@ -12,7 +12,7 @@ mod signs;
 use arrow::Arrow;
 use rim::Rim;
 use signs::Signs;
-use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer};
+use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer, touch};
 
 const WALKING: &str = "silver:walking";
 const MAP: &str = "silver:map";
@@ -23,15 +23,25 @@ const SCRIPTS: [&str; 3] = ["map/data.js", "map/indoor-data.js", "map/surface-ro
 /// Kept: of which kinds the game is known to show signs.
 const SHOWN: &str = "shown";
 
-/// A square around the disc of the minimap, measured in a picture 1440 high; the game draws it alike in every size.
+/// The minimap with all of its rim, in a picture 1440 high: its top left, and how large it is drawn. All other lengths are those of the
+/// PC, where it is as large as here in every size of the picture; the phone has the same one, only larger. Measured on ten places.
+#[derive(Clone, Copy)]
+struct Minimap { x: f32, y: f32, size: f32 }
+const ON_PC: Minimap = Minimap { x: 125.0, y: 60.0, size: 1.0 };
+const ON_PHONE: Minimap = Minimap { x: 221.6, y: 74.5, size: 1.25 };
+impl Minimap {
+    fn square(&self, inside: f32, side: f32) -> Area {
+        let [x, y, w] = [self.x + inside * self.size, self.y + inside * self.size, side * self.size].map(|v| v / 1440.0);
+        Area { origin: Corner::TopLeft, x, y, w, h: w }
+    }
+    fn around(&self) -> Area { self.square(0.0, rim::SIDE as f32) }
+    /// A square around the disc.
+    fn map(&self) -> Area { self.square(INSIDE, MINIMAP_PX) }
+    /// The disc without its rim, around the same middle.
+    fn disc(&self) -> Area { self.square(28.0, 204.0) }
+}
 const MINIMAP_PX: f32 = 212.0;
-const MINIMAP: Area = square(149.0, 84.0, MINIMAP_PX);
-/// With all of its rim; and how far in it the square above begins.
-const AROUND: Area = square(125.0, 60.0, rim::SIDE as f32);
 const INSIDE: f32 = 24.0;
-/// The disc without its rim, around the same middle.
-const DISC: Area = square(153.0, 88.0, 204.0);
-const fn square(x: f32, y: f32, side: f32) -> Area { Area { origin: Corner::TopLeft, x: x / 1440.0, y: y / 1440.0, w: side / 1440.0, h: side / 1440.0 } }
 /// From the middle of that square to the point that the arrow turns around, and the minimap too if it turns; in its pixels.
 const ASIDE: (f64, f64) = (-1.26, 0.48);
 /// Half of that square, for lengths as parts of the way from its middle to its edge.
@@ -122,6 +132,7 @@ enum Busy {
 struct Silver {
     /// As in KINDS.
     sheets: Vec<atlas::Sheets>,
+    minimap: Minimap,
     arrow: Arrow,
     rim: Rim,
     /// The game shows the screen with the minimap, and no window lies over the game.
@@ -158,7 +169,7 @@ buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
-        let mut s = Silver { sheets: vec![], arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
+        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
         // The page waits for the places, and nobody yet for the map.
         s.places();
         s.load();
@@ -195,7 +206,7 @@ impl Silver {
         match (self.seeing, self.open && !self.covered) {
             (false, true) => {
                 self.seeing = true;
-                if let Err(e) = capture::watch("minimap", MINIMAP, EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
+                if let Err(e) = capture::watch("minimap", self.minimap.map(), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
                 // Under a menu he stood still, or went elsewhere by it.
                 (self.stale, self.wait, self.fails, self.next, self.away) = (false, 0, 0, 0, false);
                 self.changed(now);
@@ -220,7 +231,7 @@ impl Silver {
     /// Starts the next search, unless one is under way or there is nothing new to see.
     fn go(&mut self, now: u64) {
         if !self.seeing || !self.stale || self.busy != Busy::No || now < self.wait || self.sheets.is_empty() { return }
-        let Some(frame) = capture::look(AROUND) else { timer::after("again", 200); return };
+        let Some(frame) = capture::look(self.minimap.around()) else { timer::after("again", 200); return };
         self.stale = false;
         // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.37 at most if not; of the
         // rim 0.85 and 0.42.
@@ -326,7 +337,7 @@ impl Silver {
         let fact = json::json!({ "chart": c.name, "floor": c.floor, "or": or_charts, "x": round(x), "y": round(y), "turn": round(turn as f64), "sure": round(h.score as f64) });
         if let Err(e) = facts::publish("position@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
         let (dx, dy) = c.aside(up);
-        overlay::view("minimap", c.name, DISC, true, Point { x: x - dx, y: y - dy }, c.sight * 1440.0, up);
+        overlay::view("minimap", c.name, self.minimap.disc(), true, Point { x: x - dx, y: y - dy }, c.sight * 1440.0 / self.minimap.size as f64, up);
     }
 
     fn signs(&mut self, now: u64, at: (f64, f64), up: f32, px: &[u8]) {
@@ -338,12 +349,13 @@ impl Silver {
     /// The list itself is a file; the fact changes with it.
     fn places(&mut self) {
         let scripts: Vec<_> = SCRIPTS.iter().map(|f| store::file(f)).collect();
-        let made = scripts.into_iter().collect::<Result<Vec<_>, _>>().and_then(|s| { let s = [&s[0], &s[1], &s[2]].map(|b| String::from_utf8_lossy(b)); places::make(&s[0], &s[1], &s[2]) });
+        let made = scripts.into_iter().collect::<Result<Vec<_>, _>>().and_then(|s| { let s = [&s[0], &s[1], &s[2]].map(|b| String::from_utf8_lossy(b)); places::make(&s[0], &s[1], &s[2], touch()) });
         let made = match made { Ok(m) => m, Err(e) => return log(&format!("{PLACES}: {e}")) };
         for (name, of) in [(PHOTOS, &made.photos), (PLACES, &made.places)] { if let Err(e) = store::set(name, Some(of.as_bytes())) { return log(&format!("{name}: {e}")) } }
         let list = made.places.into_bytes();
         let version = list.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
         let fact = json::json!({ "file": PLACES, "version": format!("{version:016x}") });
+        if let Err(e) = facts::publish("photos@1", (!made.photos.is_empty()).then_some("{}"), false) { log(&format!("publish: {e}")); }
         if let Err(e) = facts::publish("places@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
         let shown = store::get(SHOWN).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
         match json::from_slice(&list) { Ok(all) => self.signs = Signs::read(&all, &shown), Err(e) => log(&format!("{PLACES}: {e}")) }
@@ -367,7 +379,7 @@ fn places(id: &str, kind: usize) -> Vec<Hit> {
     }).collect()
 }
 
-/// The square of MINIMAP in a picture of AROUND.
+/// The square around the disc in a picture of all.
 fn inside(around: &capture::Frame) -> Cut {
     let (w, h) = around.size();
     let to = |pixels: f32| (pixels * w as f32 / rim::SIDE as f32).round() as u32;

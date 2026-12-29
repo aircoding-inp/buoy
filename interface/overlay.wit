@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.5;
+package overlay:plugin@0.3.8;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -23,6 +23,7 @@ interface types {
   enum corner { top-left, top, top-right, left, middle, right, bottom-left, bottom, bottom-right }
   /// A part of the game's picture; x and y lead from the corner to the part's top left:
   /// from a right corner x is negative, from a bottom one y. `top` is the middle of that edge, `middle` that of the picture.
+  /// On a phone the left and right edges are those of the game's interface, if its plugin gives an `inset`: see plugin.toml.
   /// 1 is the height of the largest 16:9 picture that fits into the game's: game interfaces scale that way.
   record area { origin: corner, x: f32, y: f32, w: f32, h: f32 }
   /// Pixels of a frame.
@@ -207,6 +208,10 @@ interface timer {
 world plugin {
   import capture; import atlas; import facts; import overlay; import page; import store; import timer;
   import log: func(text: string);
+  /// Whether the game is played on a phone: nobody has keys or a mouse there, the screen is small, and the player's thumbs lie
+  /// in both lower corners. It never changes.
+  @since(version = 0.3.7)
+  import touch: func() -> bool;
   record event { kind: string, id: string, value: string }
   /// `now-ms` is Unix time. Limits: 2 s for `start`, 0.5 s for `handle`, not counting the host's work, and a quarter
   /// of a core over 10 s; 64 MB. There are others, far above what can be meant: 64 watches or panels, 256 timers, 1000 pieces in
