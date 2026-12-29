@@ -28,8 +28,7 @@ struct Near(Https);
 #[cfg(feature = "near")]
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
-        let ours = url.split_once("aircoding-inp/buoy-shop").and_then(|t| t.1.trim_start_matches(['@', '/']).split_once('/'));
-        let Some((_, name)) = ours else { return self.0.get(url, so_far) };
+        let Some(name) = buoy::shop::name(url) else { return self.0.get(url, so_far) };
         std::fs::read(std::path::Path::new("/data/local/tmp/shop").join(name)).map_err(|e| format!("{name}: {e}"))
     }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.0.post(url, body) }

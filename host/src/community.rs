@@ -17,7 +17,7 @@ pub fn ours() -> Option<Address> { at(include_str!("community.key").trim()) }
 pub fn at(key: &str) -> Option<Address> {
     let key: Public = seal::unhex(key)?.try_into().ok()?;
     let at = |s: &str| format!("https://{s}{{}}/index.json");
-    Some(Address { urls: ["cdn.jsdelivr.net/gh/aircoding-inp/buoy-plugins@", "fastly.jsdelivr.net/gh/aircoding-inp/buoy-plugins@", "raw.githubusercontent.com/aircoding-inp/buoy-plugins/"].map(at).to_vec(), key })
+    Some(Address { urls: ["cdn.jsdelivr.net/gh/aircoding-inp/buoy-plugins@", "fastly.jsdelivr.net/gh/aircoding-inp/buoy-plugins@", "raw.githubusercontent.com/aircoding-inp/buoy-plugins/"].map(at).to_vec(), branch: "main", key })
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -134,7 +134,7 @@ mod tests {
         let c = Community::read(&Community::sealed(&list, &key).unwrap(), &public).unwrap();
         let p = c.plugin("a").unwrap();
         assert!(c.serial() == 4 && p.fits() && p.deeds.keys.len() == 1);
-        assert_eq!(c.from(&Address { urls: vec!["https://x/p@{}/index.json".into()], key: public }, &p.at), ["https://x/p@s4/packages/a/1.0/buoy-plugin.zip"]);
+        assert_eq!(c.from(&Address { urls: vec!["https://x/p@{}/index.json".into()], branch: "main", key: public }, &p.at), ["https://x/p@s4/packages/a/1.0/buoy-plugin.zip"]);
         let stops = |id: &str, print: &str| Stop::meets(&c.stopped, id, print);
         assert_eq!((stops("b", "x"), stops("c", "1"), stops("c", "2"), stops("a", "1")), (Some("w".into()), Some("v".into()), None, None));
         for (from, to) in [("packages/", "../"), ("packages/a/1.0/cover", "../cover"), ("0000", "../0"), ("\"a\"", "\"../a\"")] { assert!(Community::read(&Community::sealed(&serde_json::from_str(&list.to_string().replace(from, to)).unwrap(), &key).unwrap(), &public).is_err()); }

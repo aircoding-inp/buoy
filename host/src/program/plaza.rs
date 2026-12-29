@@ -64,10 +64,10 @@ impl Program {
     fn pictures(&self) -> PathBuf { self.world.data.join("pictures") }
     fn listed(&self, game: &str, which: &str) -> Option<&shop::Art> { self.shop.list.game(game)?.art.iter().find(|a| a.name() == which) }
     /// Each on a thread of its own: a slow server holds up neither the others nor a plugin. One that is there stays until the list has
-    /// others.
+    /// others. A phone fetches none of a game that it does not offer.
     fn fetch_art(&mut self) {
         let there = |g: &shop::Game| self.shop.art.get(&g.id).and_then(|f| self.listed(&g.id, f.rsplit_once('-')?.1)).is_some();
-        let lack: Vec<(String, Vec<shop::Art>)> = self.shop.list.games.iter().filter(|g| !g.art.is_empty() && !self.shop.paints.contains(&g.id) && !there(g)).map(|g| (g.id.clone(), g.art.clone())).collect();
+        let lack: Vec<(String, Vec<shop::Art>)> = self.shop.list.games.iter().filter(|g| (!self.world.phone || self.on_phones(&g.id)) && !g.art.is_empty() && !self.shop.paints.contains(&g.id) && !there(g)).map(|g| (g.id.clone(), g.art.clone())).collect();
         for (game, all) in lack {
             let Ok(net) = (self.world.net)() else { return };
             let (line, folder) = (self.line.clone(), self.pictures());

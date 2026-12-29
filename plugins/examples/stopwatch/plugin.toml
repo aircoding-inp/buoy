@@ -1,0 +1,16 @@
+id = "stopwatch"
+name = "计时器"
+version = "0.1.0"
+interface = "0.3.9"
+author = "aircoding-inp"
+home = "https://github.com/aircoding-inp/buoy/tree/main/plugins/examples/stopwatch"
+about = "按一下开始计时，再按一下停住"
+tags = ["timer"]
+
+needs = []
+gives = []
+
+[[key]]
+id = "go"
+name = "开始 / 停住"
+default = "Alt+U"

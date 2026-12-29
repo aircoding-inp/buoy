@@ -19,15 +19,27 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-/// Where the list is, the first choice first, with `{}` for the state of the shop that is asked for, and whose seal it has.
+/// Where the list is, the first choice first, with `{}` for the state that is asked for, the branch that has the newest, and whose seal it has.
 #[derive(Clone)]
-pub struct Address { pub urls: Vec<String>, pub key: Public }
+pub struct Address { pub urls: Vec<String>, pub branch: &'static str, pub key: Public }
+
+/// The branch beside the code: the list and our plugins, and nothing else. The program itself is too large for it, see `stock`.
+pub const REPO: &str = "aircoding-inp/buoy";
+pub const BRANCH: &str = "shop";
+/// Where the program comes from first.
+pub const SITE: &str = "https://buoy-shop.pages.dev";
+/// The name of a file of the shop, if this is the address of one: for trying out a shop that lies in a folder.
+pub fn name(url: &str) -> Option<&str> {
+    if let Some(t) = url.strip_prefix(SITE) { return t.strip_prefix('/'); }
+    if url.starts_with("https://github.com/") { return None; }
+    Some(url.split_once(REPO)?.1.strip_prefix(['@', '/'])?.split_once('/')?.1)
+}
 
 /// Ours. The secret half is with the maintainer alone.
 pub fn ours() -> Address {
-    let at = |s: &str| format!("https://{s}{{}}/index.json");
+    let at = |s: &str| format!("https://{}{{}}/index.json", s.replace("REPO", REPO));
     let key = seal::unhex(include_str!("shop.key").trim()).and_then(|k| k.try_into().ok()).unwrap_or([0; 64]);
-    Address { urls: vec![at("cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@"), at("fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@"), at("raw.githubusercontent.com/aircoding-inp/buoy-shop/")], key }
+    Address { urls: vec![at("cdn.jsdelivr.net/gh/REPO@"), at("fastly.jsdelivr.net/gh/REPO@"), at("raw.githubusercontent.com/REPO/")], branch: BRANCH, key }
 }
 
 /// Things that are not known here are passed over: a newer list has to be read by every older program, or that could not be renewed.
@@ -197,7 +209,7 @@ pub fn look<L: List>(at: &Address, net: &dyn Net) -> Result<(L, Vec<u8>), String
     let mut why = String::new();
     for url in &at.urls {
         let list = |of: &str| net.get(&url.replace("{}", of), &mut |_| ()).and_then(|b| Ok((L::read(&b, &at.key)?, b)));
-        match list("main") {
+        match list(at.branch) {
             Ok(mut last) => {
                 while let Ok(next) = list(&format!("s{}", last.0.serial() + 1)) && next.0.serial() > last.0.serial() { last = next; }
                 return Ok(last);
@@ -318,7 +330,7 @@ mod tests {
         }
         // Another server is asked, and a wrong list is none.
         let web = Web([("https://a/i".to_string(), b"<html>".to_vec()), ("https://b/i".to_string(), good)].into(), Mutex::default());
-        let at = |urls: &[&str]| Address { urls: urls.iter().map(|u| u.to_string()).collect(), key: public };
+        let at = |urls: &[&str]| Address { urls: urls.iter().map(|u| u.to_string()).collect(), branch: "main", key: public };
         assert_eq!(look::<Index>(&at(&["https://none/i", "https://a/i", "https://b/i"]), &web).unwrap().0.serial, 3);
         assert!(look::<Index>(&at(&["https://a/i"]), &web).is_err());
         assert!(ours().key != [0; 64], "shop.key is there");
@@ -328,7 +340,7 @@ mod tests {
     fn a_server_with_an_old_list_is_asked_for_the_next() {
         let key = seal::new().unwrap();
         let list = |n: u64| Index::sealed(&json!({ "serial": n }), &key).unwrap();
-        let at = Address { urls: vec!["https://none/{}/i".into(), "https://a/{}/i".into(), "https://b/{}/i".into()], key: key[..64].try_into().unwrap() };
+        let at = Address { urls: vec!["https://none/{}/i".into(), "https://a/{}/i".into(), "https://b/{}/i".into()], branch: "main", key: key[..64].try_into().unwrap() };
         let found = |has: &[(&str, Vec<u8>)]| {
             let web = Web(has.iter().map(|(u, b)| (format!("https://a/{u}/i"), b.clone())).collect(), Mutex::default());
             let serial = look::<Index>(&at, &web).unwrap().0.serial;
@@ -376,6 +388,13 @@ mod tests {
         clean(&d.join("home"));
         assert!(!d.join("home/a.old").exists() && d.join("home/mine.old").exists() && d.join("home/keep").exists());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn where_a_file_of_the_shop_is() {
+        for u in ours().urls { assert_eq!(name(&u.replace("{}", BRANCH)), Some("index.json"), "{u}"); }
+        assert_eq!((name("https://buoy-shop.pages.dev/buoy/1.0/buoy.exe.z"), name("https://cdn.jsdelivr.net/gh/aircoding-inp/buoy@s3/a/1.0/x")), (Some("buoy/1.0/buoy.exe.z"), Some("a/1.0/x")));
+        for u in ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-plugins@s1/index.json", "https://github.com/aircoding-inp/buoy/releases/latest", "https://example.org/x"] { assert_eq!(name(u), None, "{u}"); }
     }
 
     #[test]

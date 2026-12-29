@@ -14,6 +14,9 @@ minimap::game!(Wuwa);
 const TILE: f64 = 850.0;
 /// Which maps have places, as places.txt fetches them.
 const MAPS: [&str; 9] = ["8", "900", "902", "903", "905", "906", "909", "910", "912"];
+/// The picture of 泰缇斯之底 lies beside its own places, so many metres to the west and to the south: 76 readings of what the game prints there
+/// say 2.0 and 21.0, five icons on its own opened map 0.7 and 21.6. The open world and 906 were looked at in the same way and fit.
+const OFF: (&str, f64, f64) = ("900", 1.5, -21.3);
 /// The first is the open world: its areas are the countries, any other map is one of its own.
 const WORLD: &str = "8";
 /// The groups, by the number that the address of a kind's picture has. Of the puzzles those with a name for one of them only are left out.
@@ -38,7 +41,8 @@ struct Location { id: String, x: f64, y: f64, #[serde(rename = "countryId", defa
 impl minimap::Game for Wuwa {
     const LOOK: Look = Look {
         corner: Corner::TopLeft, at: &[(171.0, 160.0)], outer: 113.0, inner: 34.0,
-        metres: &[0.664], first: 1,
+        // On foot, and on the motorcycle, where it shows twice as much.
+        metres: &[0.664, 1.328], first: 2,
         // Halos and grey signs too. Hardly anything on the official map is as bright or as blue, and nothing as yellow or green.
         sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); (least >= 165 && most - least < 60) || r - b >= 60 || (b >= 150 && b - r >= 60) || (g >= 130 && g - r >= 60) },
         left: 0.74, light: minimap::light, lines: None,
@@ -108,9 +112,10 @@ impl minimap::Game for Wuwa {
 
 fn chart(map: &str, pictures: &str, tiles: &[String]) -> Option<Chart> {
     let of: Vec<(i32, i32)> = tiles.iter().filter_map(|t| { let mut n = t.split('_').skip(1).map(|n| n.parse().ok()); Some((n.next()??, n.next()??)) }).collect();
+    let off = if map == OFF.0 { (OFF.1, OFF.2) } else { (0.0, 0.0) };
     let grid = |size: &str, wide: u32, how: &str| {
         let tiles: Vec<_> = of.iter().map(|(i, j)| (*i, -*j, format!("{}-{map}_{i}_{j}-{size}.webp", &pictures[..6.min(pictures.len())]), format!("{pictures}/{map}/{map}_{i}_{j}.png?x-oss-process=image/{how}format,webp"))).collect();
-        Grid::of(&tiles, wide, TILE / wide as f64, -TILE, 0.0, 1.0)
+        Grid::of(&tiles, wide, TILE / wide as f64, off.0 - TILE, off.1, 1.0)
     };
     Some(Chart { id: map.into(), floor: String::new(), small: grid("s", 256, "resize,w_256/")?, large: grid("l", 1024, ""), ..Chart::default() })
 }

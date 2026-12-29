@@ -5,6 +5,33 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.3.2"
+on = "pc"
+title = "浮标 0.3.2"
+date = "2026-12-29"
+text = [
+    "更新和插件换了下载地址",
+]
+
+[[note]]
+program = "0.3.2"
+on = "phone"
+title = "浮标 0.3.2"
+date = "2026-12-29"
+text = [
+    "第一次打开时只下载手机上能用的游戏的封面",
+]
+
+[[note]]
+on = "pc"
+title = "定位修正"
+date = "2026-12-29"
+text = [
+    "鸣潮：「泰缇斯之底」的定位和标记偏了约 20 米，已改正",
+    "鸣潮：骑摩托时也能定位",
+]
+
+[[note]]
 program = "0.3.1"
 on = "pc"
 title = "浮标 0.3.1"

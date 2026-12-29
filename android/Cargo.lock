@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "buoy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "flate2",
  "image-webp",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "buoy-android"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "buoy",
  "jni-sys",

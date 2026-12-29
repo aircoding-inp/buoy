@@ -148,7 +148,7 @@ impl Near {
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         let below = |repo: &str| url.split_once(repo).and_then(|t| t.1.trim_start_matches(['@', '/']).split_once('/')).map(|t| t.1);
-        let all = [(&self.1.shop, below("aircoding-inp/buoy-shop")), (&self.1.community, below("aircoding-inp/buoy-plugins")), (&self.1.github, url.strip_prefix("https://release-assets.githubusercontent.com/"))];
+        let all = [(&self.1.shop, buoy::shop::name(url)), (&self.1.community, below("aircoding-inp/buoy-plugins")), (&self.1.github, url.strip_prefix("https://release-assets.githubusercontent.com/"))];
         let Some((folder, name)) = all.iter().find_map(|(f, n)| f.as_ref().zip(*n)) else { return self.0.get(url, so_far) };
         let b = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
         // Slow enough to be seen.

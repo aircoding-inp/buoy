@@ -1,0 +1,22 @@
+# The second place the program comes from: the files of the last two releases, as the shop's list names them (host/src/stock.rs).
+# Started when a release stands and before the list names it; a run for a tag may not deploy, so the release itself does not start it.
+name: pages
+on: workflow_dispatch
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: pages
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.out.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 2 --json tagName -q '.[].tagName'); do
+            gh release download "$tag" -p '*-windows-x64.zip' -p '*.apk' -D "releases/${tag#v}"
+          done
+          python3 .github/pages.py releases site
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: site }
+      - uses: actions/deploy-pages@v5
+        id: out

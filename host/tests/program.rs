@@ -26,7 +26,7 @@ struct Store { files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>, key: seal::Secret, 
     sent: Arc<Mutex<Vec<(String, String, Vec<u8>)>>>, answers: Arc<Mutex<Vec<(u16, &'static str)>>> }
 impl Store {
     fn new() -> Store { Store { files: Default::default(), key: seal::new().unwrap(), held: Default::default(), leads: Default::default(), community: seal::new().unwrap(), sent: Default::default(), answers: Default::default() } }
-    fn address(&self) -> shop::Address { shop::Address { urls: vec!["https://shop.test/index".into()], key: self.key[..64].try_into().unwrap() } }
+    fn address(&self) -> shop::Address { shop::Address { urls: vec!["https://shop.test/index".into()], branch: "main", key: self.key[..64].try_into().unwrap() } }
     fn put(&self, name: &str, b: &[u8]) -> Value {
         self.files.lock().unwrap().insert(format!("https://shop.test/{name}"), b.to_vec());
         json!({ "name": name.rsplit_once('@').map_or(name, |n| n.1), "at": name, "size": b.len(), "sha256": sha(b) })
@@ -78,7 +78,7 @@ fn open_all(home: &Folder, store: &Store, again: &Again, phone: bool, journal: J
             plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
             source: Box::new(move |_, _| Box::new(s.clone())),
             there: Box::new(move |all| all.iter().map(|w| there_too.lock().unwrap().iter().any(|t| w.title.contains(t))).collect()),
-            shop: store.address(), community: Some(shop::Address { urls: vec!["https://shop.test/others/index.json".into()], key: store.community[..64].try_into().unwrap() }), program, phone, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
+            shop: store.address(), community: Some(shop::Address { urls: vec!["https://shop.test/others/index.json".into()], branch: "main", key: store.community[..64].try_into().unwrap() }), program, phone, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
             net: Box::new(move || Ok(Box::new(store.clone()))),
             out: Box::new(move |t| { let _ = out.send(t); }),
         });
@@ -465,12 +465,15 @@ fn the_plaza_of_a_phone() {
     place["version"] = json!(text("place").lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap());
     let every = store.plugin("every", text("every").lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap(), &text("every"), &of("every", "plugin.wasm"));
     let program = |name: &str, version: &str| json!({ "version": version, "from": ["https://shop.test"], "files": [store.put(&format!("buoy/{version}@{name}"), name.as_bytes())] });
+    let art = json!([{ "url": "https://shop.test/art.png" }]);
+    store.put("art.png", &png(40, 20, &[120; 800]));
     store.list(json!({ "serial": 1, "program": program("buoy.exe", "99.0"), "phone": program("buoy.apk", "98.0"), "plugins": [place, store.plugin("other", "1.0", &other, &of("place", "plugin.wasm")), every],
-        "games": [{ "id": "gold", "name": "金", "by": "other", "plugins": [{ "id": "every" }] }, { "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }] }] }));
+        "games": [{ "id": "gold", "name": "金", "by": "other", "plugins": [{ "id": "every" }], "art": art }, { "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }], "art": art }] }));
     let (home, again) = (Folder::new("phone"), Again::default());
     let mut p = open_all(&home, &store, &again, true, Journal::default(), channel().0);
     let v = p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| !g.is_empty()));
     assert_eq!((v["shop"]["games"].as_array().unwrap().len(), &v["shop"]["games"][0]["id"], &v["shop"]["program"]["new"], &v["shop"]["known"]), (1, &json!("silver"), &json!("98.0"), &json!(true)));
+    p.until("its picture", |v| v["shop"]["games"][0]["picture"].is_string());
     p.tell(json!({ "do": "get", "game": "silver", "id": "every" }));
     p.until("there", |v| offer(v, "silver", "every")["there"] == true);
     p.tell(json!({ "do": "enter", "game": "silver" }));
@@ -479,6 +482,8 @@ fn the_plaza_of_a_phone() {
     p.tell(json!({ "do": "renew", "what": "program" }));
     let begin = Instant::now();
     while *again.lock().unwrap() == 0 { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    let pictures: Vec<String> = std::fs::read_dir(home.0.join("data/pictures")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    assert!(matches!(&pictures[..], [one] if one.starts_with("silver-")), "of a game that is not offered here none is fetched: {pictures:?}");
     assert!(home.0.join("buoy.apk").exists() && !home.0.join("buoy.exe").exists());
     p.end();
 }
