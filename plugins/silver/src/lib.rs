@@ -104,6 +104,13 @@ const SPEED: f64 = 12.0;
 const SLACK: f64 = 1.5;
 /// Who goes down comes out within so much of the same spot.
 const HATCH: f64 = 8.0;
+/// Something lies over the minimap now and then for a second or two. For so long he is looked for around the last place alone, every
+/// so often: to search everywhere takes a phone up to 5 s, in which it sees nothing new. After so long nothing more is said of him.
+const PATIENT_MS: u64 = 2000;
+const AROUND_MS: u64 = 200;
+/// Nor is it looked for farther than he gets in so long.
+const FAR_MS: u64 = 5000;
+const UNSURE_MS: u64 = 600;
 /// A place counts from this score on, in the city and in the sewers. Measured: the right one has 0.63 and more in the city,
 /// a wrong one 0.4 at most; in a sewer 0.94 and more, a wrong one up to 0.77, as its corridors look alike.
 const ENOUGH: [f32; 2] = [0.5, 0.85];
@@ -123,7 +130,7 @@ enum Busy {
     No,
     /// Where he can have got to.
     Near { at: u64, kind: usize },
-    /// Above and below the last place; `left` answers are still to come.
+    /// Around the last place, also above and below; `left` answers are still to come.
     Hatch { at: u64, left: usize },
     /// Everywhere, one kind of chart after the other.
     Whole { at: u64, kind: usize },
@@ -149,13 +156,20 @@ struct Silver {
     following: bool,
     /// Where the arrow points on the screen, in degrees clockwise from up.
     facing: f32,
-    /// He is not where he was last, neither above nor below: everything has to be searched. Which kind of chart is next,
-    /// how often all was in vain, and not before when it may be tried again.
+    /// He is not around the last place: everything has to be searched, in one picture and with these directions up. How often that was
+    /// in vain, and not before when it and any search may be tried again.
     away: bool,
-    next: usize,
+    what: Option<(atlas::Patch, Vec<f32>)>,
     fails: u32,
+    again: u64,
     wait: u64,
     blind: bool,
+    /// When he was not found any more where he had been followed to; 0 under a menu, for by it he can have gone anywhere.
+    lost: u64,
+    /// How well he was seen then, for the log; and how often he was looked for since, around and everywhere.
+    near: f32,
+    read: String,
+    tries: (u32, u32),
     /// Where he was, which way he looked, what pointed up in the minimap, and the other charts it may have been.
     told: Option<(Seen, f32, f32, Vec<usize>)>,
     signs: Signs,
@@ -169,7 +183,7 @@ buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
-        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, next: 0, fails: 0, wait: 0, blind: false, told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
+        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
         // The page waits for the places, and nobody yet for the map.
         s.places();
         s.load();
@@ -208,7 +222,7 @@ impl Silver {
                 self.seeing = true;
                 if let Err(e) = capture::watch("minimap", self.minimap.map(), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
                 // Under a menu he stood still, or went elsewhere by it.
-                (self.stale, self.wait, self.fails, self.next, self.away) = (false, 0, 0, 0, false);
+                (self.stale, self.wait, self.again, self.fails, self.following, self.away, self.lost, self.near, self.tries) = (false, 0, 0, 0, false, false, 0, 0.0, (0, 0));
                 self.changed(now);
                 self.go(now);
             }
@@ -245,6 +259,7 @@ impl Silver {
         self.facing = facing;
         capture::keep(&frame);
         let what = patch(&frame, up.turn);
+        if self.tries == (0, 0) { self.read = format!("arrow {sure:.2}, rim {:.2}, up {:.0}, {} % of the minimap read", up.sure, up.turn, what.mask.iter().filter(|m| **m > 0).count() * 100 / what.mask.len()); }
         // What looked like the north was something else if he is found nowhere with it.
         let turns: Vec<f32> = (0..if up.clear && self.fails == 0 { 1 } else { 4 }).map(|q| (up.turn + 90.0 * q as f32) % 360.0).collect();
         self.colours = (now >= self.looked + signs::EVERY_MS).then(|| frame.read(inside(&frame), (signs::SIDE, signs::SIDE), capture::Format::Rgba8));
@@ -255,11 +270,13 @@ impl Silver {
             self.locate("near", kind, &what, &turns, Some((l, SPEED * since + SLACK)));
             self.busy = Busy::Near { at: now, kind };
         } else if let Some(l) = self.last.filter(|_| !self.away) {
-            for (kind, (id, _)) in KINDS.iter().enumerate() { self.locate(id, kind, &what, &turns, Some((l, HATCH))); }
+            let since = now.saturating_sub(l.at.max(self.lost)).min(FAR_MS) as f64 / 1000.0;
+            for (k, (id, _)) in KINDS.iter().enumerate() { self.locate(id, k, &what, &turns, Some((l, HATCH + if k == kind(l.chart) { SPEED * since } else { 0.0 }))); }
             self.busy = Busy::Hatch { at: now, left: KINDS.len() };
         } else {
-            self.locate(KINDS[self.next].0, self.next, &what, &turns, None);
-            self.busy = Busy::Whole { at: now, kind: self.next };
+            self.locate(KINDS[0].0, 0, &what, &turns, None);
+            self.what = Some((what, turns));
+            self.busy = Busy::Whole { at: now, kind: 0 };
         }
     }
 
@@ -275,10 +292,12 @@ impl Silver {
     fn near(&mut self, now: u64) {
         let Busy::Near { at, kind } = self.busy else { return };
         self.busy = Busy::No;
-        match self.floor(places("near", kind)) {
+        let all = places("near", kind);
+        let best = all.iter().map(|h| h.score).fold(0.0, f32::max);
+        match self.floor(all) {
             Some((h, or)) => self.found(&h, or, at),
-            // Then above and below, on a new picture.
-            None => { self.following = false; self.changed(at) }
+            // Then farther around, above and below, on a new picture.
+            None => { self.following = false; (self.near, self.lost) = (best, at); self.changed(at) }
         }
         self.go(now);
     }
@@ -291,24 +310,44 @@ impl Silver {
             _ => return,
         };
         self.busy = Busy::No;
+        let then = kinds.end;
         let mut all: Vec<Hit> = kinds.flat_map(|kind| places(KINDS[kind].0, kind)).collect();
         all.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let best = all.first().map_or(0.0, |b| b.score);
         let next = all.first().map_or(0.0, |b| all.iter().filter(|h| buoy::far(h.x - b.x, h.y - b.y) > 5.0).map(|h| h.score).fold(b.runner_up, f32::max));
         all.retain(|h| h.score >= next + LEAD);
         match self.floor(all) {
             Some((h, or)) => self.found(&h, or, at),
-            None if !whole => { (self.away, self.next) = (true, 0); self.changed(at); self.unknown() }
-            None if self.next + 1 < KINDS.len() => { self.next += 1; self.changed(at) }
+            None if !whole => {
+                let gone = at.saturating_sub(self.lost);
+                if self.tries == (0, 0) { log(&format!("not found: {:.2} close to the last place, {best:.2} around it; {}", self.near, self.read)); }
+                self.tries.0 += 1;
+                if gone >= UNSURE_MS { self.unknown(); }
+                if gone >= PATIENT_MS && now >= self.again { self.away = true; } else { self.pause(now, AROUND_MS << self.fails.min(2)); }
+                // Once all was searched, the same picture says no more.
+                if self.away || self.fails == 0 { self.changed(at); }
+            }
+            // In the same picture: a newer one would not have been searched for the kinds before.
+            None if let (Some((what, turns)), [_, ..]) = (&self.what, &KINDS[then..]) => {
+                self.locate(KINDS[then].0, then, what, turns, None);
+                self.busy = Busy::Whole { at, kind: then };
+            }
             None => {
-                // Such a search is not for free, and there may be places that no sheet shows.
-                self.next = 0;
+                // Such a search is not for free, and there may be places that no sheet shows. Until the next he may turn up where he was.
+                self.away = false;
                 self.fails += 1;
+                self.tries.1 += 1;
                 let wait = 250 << self.fails.min(5);
-                self.wait = now + wait;
-                timer::after("again", wait as u32);
+                self.again = now + wait;
+                self.pause(now, if self.last.is_some() { AROUND_MS } else { wait });
             }
         }
         self.go(now);
+    }
+
+    fn pause(&mut self, now: u64, ms: u64) {
+        self.wait = now + ms;
+        timer::after("again", ms as u32);
     }
 
     /// The best place, and the charts that look the same there. Of those he is on the one next to where he was last: he
@@ -327,7 +366,10 @@ impl Silver {
         let (Hit { chart, x, y, turn: up, .. }, c) = (*h, &CHARTS[h.chart]);
         let turn = (up + self.facing) % 360.0;
         let here = Seen { chart, x, y, at };
-        (self.last, self.following, self.away, self.next, self.fails, self.wait) = (Some(here), true, false, 0, 0, 0);
+        if let ((around, everywhere), Some(l)) = (std::mem::take(&mut self.tries), self.last) && around > 0 {
+            log(&format!("found again after {:.1} s and {:.0} m, looked {around} times around and {everywhere} times everywhere", at.saturating_sub(l.at.max(self.lost)) as f64 / 1000.0, buoy::far(l.x - x, l.y - y)));
+        }
+        (self.last, self.following, self.away, self.fails, self.again, self.wait) = (Some(here), true, false, 0, 0, 0);
         if let Some(px) = self.colours.take().filter(|_| chart == 0) { self.looked = at; self.signs(at, (x, y), up, &px); }
         or.sort();
         if self.told.as_ref().is_some_and(|(t, was, top, o)| t.chart == chart && *o == or && buoy::far(t.x - x, t.y - y) < 0.05 && apart(*was, turn) < 0.5 && apart(*top, up) < 0.2) { return }

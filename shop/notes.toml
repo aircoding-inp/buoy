@@ -5,6 +5,14 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+title = "路线更稳"
+date = "2026-12-30"
+text = [
+    "白银之城：手机上背后画面一亮，路线就会闪一下，已改正",
+    "白银之城：丢了位置以后更快找回来",
+]
+
+[[note]]
 program = "0.3.2"
 on = "pc"
 title = "浮标 0.3.2"

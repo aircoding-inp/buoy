@@ -129,6 +129,42 @@ fn positions_told(by: f64) {
     assert!(part(&mut turns, 0.5) < 3.0 && known * 100 >= seen.len() * 96);
 }
 
+/// Something lies over the map in the minimap, not over its arrow and rim, between these moments of the recording.
+struct Covered { of: Recording, from: u64, to: u64 }
+impl Source for Covered {
+    fn game(&mut self, now: u64) -> (Game, (u32, u32)) { self.of.game(now) }
+    fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
+        let mut all = self.of.take(now, parts)?;
+        if !(self.from..self.to).contains(&(now - BEGIN)) { return Some(all) }
+        for p in &mut all {
+            for i in 0..p.at.w as usize * p.at.h as usize {
+                let (x, y) = (p.at.x + (i % p.at.w as usize) as i32, p.at.y + (i / p.at.w as usize) as i32);
+                if (34.0..88.0).contains(&(x as f64 - 253.7).hypot(y as f64 - 190.5)) { let v = 60 + ((x as u64 / 12 * 7 + y as u64 / 12 * 13 + now / 100 * 5) % 11 * 12) as u8; p.px[i * 4..i * 4 + 3].fill(v); }
+            }
+        }
+        Some(all)
+    }
+}
+/// He is found again as soon as he can be seen, and a phone, which needs seconds to look everywhere, does not do so for a short while.
+#[test]
+fn something_over_the_minimap() {
+    let Some((game, plugin)) = there() else { return };
+    for (long, everywhere) in [(500, false), (1500, false), (5000, true)] {
+        let state = Folder::new("silver");
+        let mut h = host(Covered { of: Recording::open(&game.join("recording")).unwrap().from(116_000), from: 5000, to: 5000 + long }, &plugin, &state);
+        let trace: Arc<Mutex<Vec<String>>> = Default::default();
+        let t = trace.clone();
+        h.hub().trace = Some(Box::new(move |l| t.lock().unwrap().push(l)));
+        h.step(5000 + long + 2000);
+        let trace: Vec<(u64, String)> = trace.lock().unwrap().iter().map(|l| ((l[..10].trim().parse::<f64>().unwrap() * 1000.0) as u64 - BEGIN % 100_000_000, l.clone())).filter(|l| l.0 >= 5000).collect();
+        let again = trace.iter().find(|l| l.1.contains("found again")).unwrap_or_else(|| panic!("covered for {long} ms, never found again; it logged {:?}", trace.iter().filter(|l| l.1.contains(" log ") || l.1.contains("position@1 taken")).collect::<Vec<_>>()));
+        println!("covered for {long} ms: {:?}", again);
+        assert!(again.0 <= 5000 + long + if everywhere { 1000 } else { 400 }, "covered for {long} ms, found again at {}", again.0);
+        assert_eq!(trace.iter().any(|l| l.1.contains("near 0 within 0")), everywhere);
+        assert_eq!(trace.iter().any(|l| l.1.contains("position@1 taken back")), long > 600);
+    }
+}
+
 /// The open map, standing still, then moved by hand.
 #[test]
 fn the_open_map() {

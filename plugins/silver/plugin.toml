@@ -1,6 +1,6 @@
 id = "silver"
 name = "白银之城"
-version = "0.1.9"
+version = "0.1.10"
 interface = "0.3.8"
 
 gives = ["position@1", "places@1", "taken@1", "photos@1"]
@@ -40,6 +40,15 @@ id = "walking"
 looks = [
     { at = ["top-left", 0.364815, 0.044907, 0.027778, 0.027778], file = "looks/handbook.png", score = 0.8 },
     { at = ["bottom-left", 0.120833, -0.059722, 0.02037, 0.013285], file = "looks/chat.png", score = 0.75 },
+]
+
+# The dots of the bubble are holes: over a bright street they are gone. The star of the handbook and the middle of the first icon
+# at the top right are painted, so what lies behind changes nothing. It is drawn soft, for a pixel aside.
+[[screen]]
+id = "walking"
+looks = [
+    { at = ["top-left", 0.364815, 0.044907, 0.027778, 0.027778], file = "looks/handbook.png", score = 0.8 },
+    { at = ["top-right", -0.617407, 0.055787, 0.012963, 0.012963], file = "looks/gear.png", score = 0.5 },
 ]
 
 [[screen]]
