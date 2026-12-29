@@ -82,6 +82,7 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 |---|---|
 | all | `rough`* (0.3.1): how many metres a length is was only guessed, so say "about" |
 | chart | `world`* (0.3.1): what is on charts of another one is nowhere near, whatever its x and y, and no way leads there · `area`*: the area it is all of. Charts of the same area are its floors, from the top; stairs join them, nobody says where |
+| `progress`* | `head`: what a file with the player's progress for these places has at its top, as the map writes it that they are from; a file without it is of other places (`collect` 0.2.5) · `same`: ids of that map that mean one of these places |
 | kind | `again`*: grows again, so it can never be complete. Switched off until the player wants it · `aside`* (`collect` 0.2.3): switched off until the player wants it, and not counted while it is off |
 | area | `shape`*: its edge on the charts that have no `area` · `in`*: the area above it |
 | entrance | from a spot on a chart into the area `to`; on which of its floors is not said. `way`*: where it is hidden · `tip`*: how it opens |
@@ -106,11 +107,14 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 
 `home@1` stands on the game's home, every other form is the plugin's page.
 
-`choice@1`: collected and total, areas and kinds to choose from. `got` and `all` count what is switched off too, but not kinds that grow `again`. `left` of a kind counts what is not collected in the areas that are on. An area does not count those in it. `left`* of an area (0.3.4): what is not collected of the kinds that are on, also those that grow `again`. Any list may be empty, and so may `image`. In a panel say which it is: nothing there at all, nothing switched on, nothing left on this chart, nothing left anywhere. Events, each for one area or kind; the page shows a change after the next `show`: `area` and `kind`, value `{"id":"…","on":true}`. `recent`* are the last ones collected, the newest first and at most 100, `at` in Unix milliseconds or 0 if that is not known; event `back`, value `{"id":"…"}`: this one is not collected after all. Event `import`: the value is the text of a file with the progress of another program, which the player has picked; add what is new in it.
+`choice@1`: collected and total, areas and kinds to choose from. `got` and `all` count what is switched off too, but not kinds that grow `again`. `left` of a kind counts what is not collected in the areas that are on. An area does not count those in it. `left`* of an area (0.3.4): what is not collected of the kinds that are on, also those that grow `again`. Any list may be empty, and so may `image`. In a panel say which it is: nothing there at all, nothing switched on, nothing left on this chart, nothing left anywhere. Events, each for one area or kind; the page shows a change after the next `show`: `area` and `kind`, value `{"id":"…","on":true}`. `recent`* are the last ones collected, the newest first and at most 1000 (100 before 0.3.5), `at` in Unix milliseconds or 0 if that is not known; event `back`, value `{"ids":["…"]}`, or `{"id":"…"}` for a plugin that names an interface before 0.3.5: these are not collected after all; answer with `said@1`. Event `restore` (0.3.5): what the last `back` took is collected all the same. Event `import`: the value is the text of a file with the player's progress, by another program or `export`, which he has picked; add what is new in it, and answer with `said@1`. `export`* (0.3.5): the name of such a file with all that is collected, as for `store.file`; the player may save it, so leave it out while there is nothing in it.
 ```json
 {"number":[19,1056],"areas":[{"id":"tower","name":"中心环塔","in":"","got":0,"all":98,"left":108,"on":true}],
  "groups":[{"name":"宝箱","kinds":[{"id":"chest_safe","name":"保险箱","image":"icons/chest_safe.png","left":66,"on":true}]}],
- "recent":[{"id":"T017","name":"邮筒","area":"临河区","image":"icons/mail.png","at":1766480000000}]}
+ "recent":[{"id":"T017","name":"邮筒","area":"临河区","image":"icons/mail.png","at":1766480000000}],
+ "export":"progress.json"}
 ```
+
+`said@1` (0.3.5): the answer to what the player has just done on the page, in a few words. It is shown once. `{"text":"加入了 128 处"}`
 
 `home@1`: what the game's home shows for this plugin: the one number the player wants to know, without what is switched off, and what it counts. `{"number":812,"note":"未收集"}`

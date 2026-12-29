@@ -29,8 +29,10 @@ const DONE_MS: u64 = 6000;
 /// Stops drawn while walking; on the open map all of the district.
 const STOPS: usize = 4;
 const PHOTOS: usize = 3;
-/// Of so many the page can take back one by itself.
-const RECENT: usize = 100;
+/// So many the page lists, for the player to take back those that he has not collected after all.
+const RECENT: usize = 1000;
+/// All that is collected, for the player to save.
+const PROGRESS: &str = "progress.json";
 
 /// The bar over the game, as it was drawn last.
 #[derive(Default, PartialEq)]
@@ -46,6 +48,8 @@ struct Collect {
     /// When the latest of them were collected, in Unix milliseconds.
     when: BTreeMap<String, u64>,
     later: BTreeSet<String>,
+    /// What was taken back last on the page: where it stood in `got`, its id, and when it was collected.
+    out: Vec<(usize, String, Option<u64>)>,
     /// The player said that they are not collected; that holds against the game until it shows them itself.
     doubt: BTreeSet<String>,
     /// What the player has switched on or off, of areas and kinds.
@@ -74,6 +78,7 @@ fn stored(key: &str) -> Value {
     store::get(key).map_or(Value::Null, |b| json::from_slice(&b).unwrap_or_else(|e| { log(&format!("store {key}: {e}")); Value::Null }))
 }
 fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string().as_bytes())) { log(&format!("store {key}: {e}")); } }
+fn show(form: &str, v: &Value) { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
 fn words(v: &Value) -> impl Iterator<Item = String> { v.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)) }
 fn switches(v: Value) -> BTreeMap<String, bool> { v.as_object().into_iter().flatten().filter_map(|(k, on)| Some((k.clone(), on.as_bool()?))).collect() }
 
@@ -81,7 +86,7 @@ impl buoy::Plugin for Collect {
     fn start(now: u64, s: Settings) -> Collect {
         let data = Rc::new(Data::default());
         let mut c = Collect {
-            payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), doubt: words(&stored("doubt")).collect(),
+            payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
             areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(),
         };
@@ -109,6 +114,7 @@ impl buoy::Plugin for Collect {
                 ("page", what @ ("area" | "kind"), v) => self.choose(what, v),
                 ("page", "import", v) => self.take_over(v),
                 ("page", "back", v) => self.back(v),
+                ("page", "restore", _) => self.restore(),
                 ("key", "guide", _) => self.hidden = !self.hidden,
                 ("key", key, _) if !self.hidden => self.key(now, key),
                 _ => {}
@@ -119,26 +125,46 @@ impl buoy::Plugin for Collect {
 }
 
 impl Collect {
-    /// The progress that another program has written: what is new in it is added.
+    /// The progress in a file: what is new in it is added, and nothing taken away.
     fn take_over(&mut self, text: &str) {
-        match json::from_str::<Value>(text) {
-            Ok(v) if v["collectedIds"].is_array() => {
-                let had: BTreeSet<String> = self.got.iter().cloned().collect();
-                self.got.extend(words(&v["collectedIds"]).filter(|i| !had.contains(i)));
-                self.later.extend(words(&v["laterIds"]).filter(|i| !self.got.contains(i)));
+        let read = json::from_str::<Value>(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()).and_then(|v| Ok((self.data.collected(&v)?, v)));
+        let said = match read {
+            Ok((all, v)) => {
+                let (before, mut had) = (self.marked.got.iter().filter(|g| **g).count(), self.got.iter().cloned().collect::<BTreeSet<_>>());
+                for id in all { self.later.remove(&id); self.doubt.remove(&id); if had.insert(id.clone()) { self.got.push(id); } }
+                self.later.extend(words(&v["laterIds"]).filter(|i| !had.contains(i)));
                 self.keep();
                 self.marked();
+                match self.marked.got.iter().filter(|g| **g).count() - before { 0 => "里面的都已经收集过了".into(), n => format!("加入了 {n} 处") }
             }
-            Ok(_) => log("import: no `collectedIds`"),
-            Err(e) => log(&format!("import: {e}")),
-        }
+            Err(e) => { log(&format!("import: {e}")); "这不是这个游戏的收集进度".into() }
+        };
+        show("said@1", &json!({ "text": said }));
     }
-    /// One that the player has not collected after all.
+    /// Those that the player has not collected after all.
     fn back(&mut self, value: &str) {
         let v: Value = json::from_str(value).unwrap_or_default();
-        let Some(id) = v["id"].as_str() else { return log(&format!("page back: {value}")) };
-        self.got.retain(|g| g != id);
-        self.doubt.insert(id.to_string());
+        let ids: BTreeSet<String> = words(&v["ids"]).chain(v["id"].as_str().map(str::to_string)).collect();
+        self.out = self.got.iter().enumerate().filter(|g| ids.contains(g.1)).map(|(i, g)| (i, g.clone(), self.when.get(g).copied())).collect();
+        if self.out.is_empty() { return log(&format!("page back: {value}")) }
+        self.got.retain(|g| !ids.contains(g));
+        self.doubt.extend(self.out.iter().map(|o| o.1.clone()));
+        self.keep();
+        self.marked();
+        show("said@1", &json!({ "text": format!("移除了 {} 处", self.out.len()) }));
+    }
+    /// And they are collected all the same.
+    fn restore(&mut self) {
+        let had: BTreeSet<String> = self.got.iter().cloned().collect();
+        let out: Vec<_> = std::mem::take(&mut self.out).into_iter().filter(|o| !had.contains(&o.1)).collect();
+        if out.is_empty() { return }
+        show("said@1", &json!({ "text": format!("恢复了 {} 处", out.len()) }));
+        for (at, id, when) in out {
+            self.doubt.remove(&id);
+            self.later.remove(&id);
+            if let Some(t) = when { self.when.insert(id.clone(), t); }
+            self.got.insert(at.min(self.got.len()), id);
+        }
         self.keep();
         self.marked();
     }
@@ -192,7 +218,7 @@ impl Collect {
         self.pages();
     }
     fn keep(&mut self) {
-        let last = &self.got[self.got.len().saturating_sub(RECENT)..];
+        let last: BTreeSet<&String> = self.got.iter().rev().take(RECENT).collect();
         self.when.retain(|id, _| last.contains(id));
         save("got", json!(self.got)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt));
     }
@@ -248,9 +274,11 @@ impl Collect {
             let p = &d.places[i];
             json!({ "id": id, "name": &*p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
         }).collect();
-        let choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
+        let mut choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
+        if !self.got.is_empty() && !d.places.is_empty() { save(PROGRESS, d.file(&self.got)); choice["export"] = PROGRESS.into(); }
         let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).count(), "note": "未收集" });
-        for (form, v) in [("choice@1", choice), ("home@1", home)] { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
+        show("choice@1", &choice);
+        show("home@1", &home);
     }
 
     fn pose(&self) -> Option<(Spot, f64)> {

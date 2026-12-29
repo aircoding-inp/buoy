@@ -6,7 +6,8 @@ use buoy::{Area, Corner, Cut, Event, Plugin, Point, Settings, atlas, capture, fa
 
 const AREA: Area = Area { origin: Corner::TopLeft, x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
 const HOME: &str = r#"{"number":1,"note":"n"}"#;
-const CHOICE: &str = r#"{"number":[0,1],"areas":[{"id":"a","name":"a","in":"","got":0,"all":1,"left":1,"on":true}],"groups":[]}"#;
+const CHOICE: &str = r#"{"number":[0,1],"areas":[{"id":"a","name":"a","in":"","got":0,"all":1,"left":1,"on":true}],"groups":[],"export":"n"}"#;
+const SAID: &str = r#"{"text":"s"}"#;
 
 struct Every { sheets: Option<atlas::Sheets> }
 
@@ -15,7 +16,7 @@ impl Plugin for Every {
         log(&format!("start {now} {:?} {:?}", settings.0, capture::size()));
         log(&format!("watch {:?}", capture::watch("w", AREA, 100, 0.05, 0)));
         log(&format!("position {:?}", facts::read("position@1").map(|f| (f.payload, f.at_ms))));
-        log(&format!("pages {:?} {:?}", page::show("home@1", HOME), page::show("choice@1", CHOICE)));
+        log(&format!("pages {:?} {:?} {:?}", page::show("home@1", HOME), page::show("choice@1", CHOICE), page::show("said@1", SAID)));
         timer::after("t", 500);
         timer::after("never", 500);
         timer::cancel("never");

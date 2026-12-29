@@ -1,7 +1,7 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3.4"
+interface = "0.3.5"
 
 needs = ["position@1"]
 gives = ["items@1"]

@@ -290,6 +290,49 @@ fn a_kind_that_is_kept_aside() {
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
 }
 
+/// Out into a file and in again, as the map's own page writes and reads it.
+#[test]
+fn progress_as_a_file() {
+    let (one, two) = (Folder::new("state-out"), Folder::new("state-in"));
+    let at = Player { x: 38.0, y: 34.0, turn: 0.0, below: false };
+    let said = |l: &mut Life, text: &str| { l.b.host.hub().page("collect", "import", text).unwrap(); l.b.host.step(200); l.b.host.hub().slots.get_mut("collect").unwrap().pages.remove("said@1").map(|p| serde_json::from_str::<Value>(&p).unwrap()["text"].as_str().unwrap().to_string()).unwrap() };
+    let file = |l: &Life| -> Option<String> { let name = l.b.page("collect", "choice@1")["export"].as_str()?.to_string(); Some(String::from_utf8(l.b.host.hub().file("collect", &name).ok()?.read().unwrap()).unwrap()) };
+    let has = |l: &mut Life, progress: Value| {
+        { let mut hub = l.b.host.hub(); let slot = hub.slots.get_mut("city").unwrap(); let mut f: Value = serde_json::from_slice(&slot.store.get("places.json").unwrap()).unwrap(); f["progress"] = progress; slot.store.set("places.json", Some(f.to_string().as_bytes())).unwrap(); }
+        l.b.fact("city", "places@1", Some(json!({ "file": "places.json", "version": "2" })));
+        l.b.host.step(200);
+    };
+    let numbers = json!({ "head": { "__scheme": "v1" }, "same": { "P091": "P002" } });
+
+    let mut l = life(&one, at);
+    has(&mut l, numbers.clone());
+    assert_eq!(file(&l), None, "nothing is collected yet");
+    // Another way to number them, none at all, another game, another file: nothing of it is taken.
+    for bad in [r#"{"__scheme":"v2","P001":true}"#, r#"{"P001":true}"#, r#"{"__scheme":"v1","1":true,"2":true,"P001":true}"#, r#"{"__scheme":"v1"}"#, "[1]", "no"] { assert_eq!(said(&mut l, bad), "这不是这个游戏的收集进度", "{bad}"); }
+    assert_eq!(l.number(), json!([0, 30]));
+    // One of them has two ids there, one is not on our map, and what is not collected there may well be here.
+    assert_eq!(said(&mut l, "\u{feff}{\"P001\":true,\"P003\":false,\"P004\":true,\"P091\":true,\"XX99\":true,\"__notes\":{\"P004\":\"n\"},\"__scheme\":\"v1\"}"), "加入了 3 处");
+    assert_eq!(said(&mut l, r#"{"__scheme":"v1","P001":false,"P004":true}"#), "里面的都已经收集过了");
+    assert_eq!(l.number(), json!([3, 30]));
+    let out = file(&l).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({ "__scheme": "v1", "P001": true, "P002": true, "P004": true, "P091": true, "XX99": true }));
+
+    // Several are taken out at once, and put back as they were.
+    let recent = |l: &Life| l.b.page("collect", "choice@1")["recent"].clone();
+    let page = |l: &mut Life, id: &str, value: &str| { l.b.host.hub().page("collect", id, value).unwrap(); l.b.host.step(200); l.b.host.hub().slots.get_mut("collect").unwrap().pages.remove("said@1").map(|p| serde_json::from_str::<Value>(&p).unwrap()["text"].as_str().unwrap().to_string()) };
+    let before = recent(&l);
+    assert_eq!(page(&mut l, "back", r#"{"ids":["P001","P004","P020"]}"#).unwrap(), "移除了 2 处");
+    assert_eq!((l.number(), recent(&l).as_array().unwrap().len()), (json!([1, 30]), 1));
+    assert_eq!(page(&mut l, "restore", "{}").unwrap(), "恢复了 2 处");
+    assert_eq!((l.number(), recent(&l)), (json!([3, 30]), before));
+    assert_eq!((page(&mut l, "restore", "{}"), file(&l).unwrap()), (None, out.clone()));
+
+    let mut l = life(&two, at);
+    has(&mut l, numbers);
+    assert_eq!(said(&mut l, &out), "加入了 3 处");
+    assert_eq!((l.number(), file(&l).unwrap()), (json!([3, 30]), out));
+}
+
 /// It is added to what is known, and nothing in it is lost, not even what the map does not know. One of them can be taken back.
 #[test]
 fn progress_of_another_program() {

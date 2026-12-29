@@ -346,6 +346,8 @@ impl Program {
     /// Looks at everything once, and tells the page.
     fn tick(&mut self, mut open: Option<(&Host, &mut Open)>) {
         if let Some((h, o)) = &mut open {
+            let said: Vec<String> = h.hub().slots.values_mut().filter_map(|s| s.pages.remove("said@1")).collect();
+            for text in said.iter().filter_map(|p| serde_json::from_str::<Value>(p).ok()?["text"].as_str().map(str::to_string)) { self.say(text); }
             let (state, size, walks) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking"))) };
             if state != o.state {
                 o.state = state;
@@ -533,6 +535,16 @@ impl Program {
                 if !on { self.left(host, o); }
             }
             // To its page, which has events of its own.
+            // A file that it offers there: `file` is the plugin's name for it, `to` where the player wants it.
+            "export" => {
+                let at = host.hub().file(plugin, t("file")).map_err(|_| "没有可以导出的")?;
+                at.read().and_then(|b| files::put(Path::new(t("to")), &b)).map_err(|e| format!("没能保存：{e}"))?;
+                self.say("已导出".into());
+            }
+            // Before 0.3.5 they are taken back one by one.
+            "page" if id == "back" && v["value"]["ids"].is_array() && self.plugins.get(plugin).and_then(|f| f.is.as_ref().ok()).and_then(|m| crate::contract::parts(&m.interface)).is_some_and(|i| i < (0, 3, 5)) => {
+                for i in v["value"]["ids"].as_array().into_iter().flatten() { host.hub().page(plugin, id, &json!({ "id": i }).to_string())?; }
+            }
             "page" => { let value = match &v["value"] { Value::String(s) => s.clone(), v => v.to_string() }; host.hub().page(plugin, id, &value)?; }
             "set" => {
                 host.hub().set_setting(plugin, id, t("value"))?;

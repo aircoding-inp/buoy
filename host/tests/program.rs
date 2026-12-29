@@ -149,6 +149,14 @@ fn a_game_is_chosen_set_up_and_guided() {
     let v = p.until("told", |v| v["says"][0] == 1);
     assert_eq!(press(&v, "every", "go"), "F9");
 
+    // A file that a plugin offers, where he wants it; and one that is not there.
+    let to = home.0.join("进度.json");
+    p.tell(json!({ "do": "export", "plugin": "every", "file": "red.png", "to": to }));
+    p.until("saved", |v| v["says"][1] == "已导出");
+    assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(home.0.join("plugins/every/red.png")).unwrap());
+    p.tell(json!({ "do": "export", "plugin": "every", "file": "nothing.json", "to": to }));
+    p.until("told", |v| v["says"][1] == "没有可以导出的");
+
     // The panels as they will look, larger when the player wants it so.
     p.tell(json!({ "do": "panels", "on": true }));
     let v = p.until("shown", |v| v["open"]["panels"].as_array().is_some_and(|a| !a.is_empty()));

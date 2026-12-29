@@ -15,7 +15,7 @@ const SHOW = ':show';
 
 /** What the host knows, and what only the window does. */
 let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} } };
-const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false };
+const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, out: new Set(), where: '', last: '', back: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false };
 
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
@@ -48,6 +48,7 @@ function when(at) {
 const svg = (w, h, d, more = '') => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="currentColor" ${more}><path d="${d}"/></svg>`;
 const TICK = svg(12, 10, 'M1 5l3.4 3.5L11 1', 'stroke-width="2.2"'), ARROW = '<svg width="17" height="19" viewBox="0 0 17 19"><path d="M16.6.4 9.6 18.6 7 11 .3 6.800z"/></svg>';
 const CROSS = svg(13, 13, 'M1 1l11 11m0-11L1 12', 'stroke-width="1.6"'), DOTS = '<svg width="18" height="4" fill="currentColor"><circle cx="2" cy="2" r="2"/><circle cx="9" cy="2" r="2"/><circle cx="16" cy="2" r="2"/></svg>';
+const LIST = svg(18, 14, 'M1 2l1.500 1.500L5 1M1 10l1.500 1.500L5 9M8.500 2.500H17M8.500 10.500H17', 'stroke-width="1.7"');
 const lever = (attrs, name, on) => `<button class="sw ${on ? 'on' : ''}" ${attrs} role="switch" aria-checked="${!!on}" aria-label="${esc(name)}"></button>`;
 const seg = (attrs, all, now) => `<span class="seg">${all.map(([v, t]) => `<button class="${v === now ? 'on' : ''}" aria-pressed="${v === now}" ${attrs} data-value="${esc(v)}">${esc(t)}</button>`).join('')}</span>`;
 const row = (name, what, tip = '') => `<div class="row"><span title="${esc(tip)}">${esc(name)}</span>${what}</div>`;
@@ -75,13 +76,13 @@ function settings() {
     : s.looks ? '<span class="dim">正在检查</span>' : `<button class="btn" data-do="look" title="${esc(s.why)}">${s.why ? '连不上，重试' : '检查更新'}</button>`;
   return `<div class="sheet look" role="dialog" aria-modal="true" aria-label="设置" style="${look(S.view === 'game' ? game() : null)}"><header><h2>设置</h2><button class="icon" data-settings aria-label="关闭">${CROSS}</button></header><div class="scroll fill own" data-of="own">
    <h3>更新</h3>${row(`浮标 ${p.version}`, how)}${row('自动检查', lever('data-quiet', '自动检查更新', !s.quiet))}
-   <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}${row('反馈问题', '<button class="btn" data-do="feedback">打包日志</button>')}</div>${S.note ? `<p class="say" role="status">${esc(S.note)}</p>` : ''}</div>`;
+   <h3>帮助</h3>${row('QQ 群', `<span class="dim num">${GROUP}</span><button class="btn" data-copy="${GROUP}">${S.copied ? '已复制' : '复制'}</button>`)}${row('反馈问题', '<button class="btn" data-do="feedback">打包日志</button>')}</div>${noted()}</div>`;
 }
 
 /* ---- one game ---- */
 function page() {
   const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示']];
-  return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}</div></div>
+  return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}${now !== SHOW && open() && !lacking() && fn()?.choice ? sums(fn().choice) : ''}</div></div>
    <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
 }
 function body(p) {
@@ -92,16 +93,16 @@ function body(p) {
   return p.choice ? choice(p.choice) : p.stage === 'starts' ? wait('<p class="dim">正在启动</p>') : '';
 }
 function foot() {
-  const o = open(), c = fn()?.choice, f = lacking(), run = running(), n = c && left(c), stopped = plugins().find(p => p.stage === 'stopped');
-  let says = '';
-  if (c) {
-    const { chosen } = areas(c), where = !chosen.length ? '' : chosen.length < 3 ? chosen.map(a => clear(a.name)).join('、') : `${chosen.length} 个区域`, none = !c.groups.some(g => g.kinds.some(k => k.on));
-    says = `<div class="sum">${n ? `<b class="num">${n}</b><span>处待收集${where && ` · ${esc(where)}`}</span>` : `<b class="word">${none ? '没有选种类' : '这里收完了'}</b>${where && !none ? `<span>${esc(where)}</span>` : ''}`}</div>${c.recent?.length ? '<button class="lnk" data-recent>最近收集</button>' : ''}`;
-  }
+  const o = open(), c = fn()?.choice, f = lacking(), run = running(), stopped = plugins().find(p => p.stage === 'stopped');
   const starts = plugins().some(p => p.stage === 'starts');
   const state = !run ? '' : stopped ? `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
-  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载${esc(f.whole)}</button>` : `<button class="go" id="go" ${!o || f || (c ? !n : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
-  return `<div class="foot">${says}${state || '<span class="to"></span>'}${button}</div>`;
+  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载${esc(f.whole)}</button>` : `<button class="go" id="go" ${!o || f || (c ? !left(c) : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
+  return `<div class="foot">${c && !f ? `<button class="btn big" data-recent>${LIST}收集记录</button>` : ''}${state || '<span class="to"></span>'}${button}</div>`;
+}
+/** What is left of all that is chosen, and where. */
+function sums(c) {
+  const n = left(c), { chosen } = areas(c), where = chosen.length < 3 ? chosen.map(a => clear(a.name)).join('、') : `${chosen.length} 个区域`, none = !c.groups.some(g => g.kinds.some(k => k.on));
+  return `<div class="sum">${none ? '没有选种类' : `${where && `<span>${esc(where)}</span>`}${n ? `<span><b class="num">${n}</b> 处待收集</span>` : '<span>收完了</span>'}`}</div>`;
 }
 
 /* ---- what to collect ---- */
@@ -132,7 +133,18 @@ function choice(c) {
   const kinds = c.groups.map((g, i) => `<div class="gh"><h3>${esc(g.name)}</h3><button class="lnk" data-group="${i}">${g.kinds.every(k => k.on) ? '全不选' : '全选'}</button></div><div class="grid">${g.kinds.map(k => `<button class="k ${k.on ? 'on' : ''} ${k.left ? '' : 'zero'}" data-kind="${esc(k.id)}" aria-pressed="${k.on}">${icons ? image(k.image) : ''}<span>${esc(k.name)}</span><b class="num">${k.left}</b></button>`).join('')}</div>`).join('');
   return `<div class="choice ${c.areas.length > 1 ? '' : 'whole'} ${icons ? '' : 'bare'}">${c.areas.length > 1 ? `<div class="areas scroll ${many ? 'many' : ''}" data-of="areas">${line('', '全部区域', sum(c.areas, rest), `all ${all ? 'on' : 'some'}`)}${list}</div>` : ''}<div class="kinds scroll" data-of="kinds">${kinds}</div></div>`;
 }
-const sheet = c => `<div class="sheet look" role="dialog" aria-modal="true" aria-label="最近收集" style="${look(game())}"><header><h2>最近收集</h2><button class="icon" data-recent aria-label="关闭">${CROSS}</button></header><div class="scroll fill" data-of="recent">${(c.recent || []).map(r => `<div class="rc">${image(r.image)}<span>${esc(r.name)}<small>${esc([clear(r.area), when(r.at)].filter(Boolean).join(' · '))}</small></span><button class="btn" data-back="${esc(r.id)}">撤回</button></div>`).join('')}</div><footer><button class="btn" data-do="import">导入进度</button></footer></div>`;
+/** Those collected in the area that the player looks at. */
+const listed = c => (c.recent || []).filter(r => !S.where || r.area === S.where);
+/** What is collected: how much, the last ones, which can be taken out, and all of it as a file. */
+function sheet(c) {
+  const all = c.recent || [], shown = listed(c), out = shown.filter(r => S.out.has(r.id)).length, zones = [...new Set(all.map(r => r.area))].sort((a, b) => a.localeCompare(b, 'zh'));
+  const rows = shown.map(r => `<button class="rc tick ${S.out.has(r.id) ? 'on' : ''}" data-out="${esc(r.id)}" role="checkbox" aria-checked="${S.out.has(r.id)}"><span class="box">${TICK}</span>${image(r.image)}<span>${esc(r.name)}<small>${esc([!S.where && clear(r.area), when(r.at)].filter(Boolean).join(' · '))}</small></span></button>`).join('');
+  return `<div class="sheet look" role="dialog" aria-modal="true" aria-label="收集记录" style="${look(game())}"><header><h2>收集记录 <span class="dim num">${c.number.join(' / ')}</span></h2><button class="icon" data-recent aria-label="关闭">${CROSS}</button></header>
+   ${all.length ? `<div class="picks"><button class="tick ${out && (out === shown.length ? 'on' : 'some')}" data-every role="checkbox" aria-checked="${out ? out === shown.length || 'mixed' : false}"><span class="box">${TICK}</span>全选</button>${zones.length > 1 ? `<select id="where" aria-label="区域"><option value="">全部区域</option>${zones.map(z => `<option value="${esc(z)}" ${z === S.where ? 'selected' : ''}>${esc(clear(z))}</option>`).join('')}</select>` : ''}</div><div class="scroll fill" data-of="recent">${rows}</div>` : '<div class="fill wait"><p class="dim">还没有收集</p></div>'}
+   ${noted()}<footer>${out ? `<button class="btn main" data-takeout>移除 ${out} 处</button><button class="btn" data-none>取消</button>` : `<button class="btn" data-do="import">导入</button><button class="btn" data-export ${c.export ? '' : 'disabled'}>导出</button>`}</footer></div>`;
+}
+/** An answer, in the sheet that it belongs to. */
+const noted = () => S.note ? `<p class="say" role="status">${esc(S.note)}${S.back ? '<button class="lnk" data-restore>恢复</button>' : ''}</p>` : '';
 
 /* ---- how it looks in the game ---- */
 /** The keys of the program itself. */
@@ -193,8 +205,8 @@ function above() {
   if (S.sure) return ['ask', box(`<h2>${esc(S.sure.text)}</h2><p>${esc(S.sure.small)}</p><div><button class="btn" data-sure="0">取消</button><button class="btn main" data-sure="1">${esc(S.sure.word)}</button></div>`, 'dialog')];
   if (S.ask) return ['ask', box(`<h2>要下载${S.ask.map(f => `「${esc(f.name)}」`).join('、')}吗？</h2><p>来自 ${[...new Set(S.ask.map(f => esc(f.from)))].join('、')}</p><div><button class="btn" data-let="0">不用</button><button class="btn main" data-let="1">下载</button></div>`, 'dialog')];
   if (S.set) return ['', settings()];
-  if (S.note) return ['note', box(esc(S.note), 'status')];
   if (S.recent && c) return ['', sheet(c)];
+  if (S.note) return ['note', box(esc(S.note), 'status')];
   if (M.crashed) return ['note', box(`上次意外退出<button class="btn" data-do="feedback">反馈问题</button><button class="lnk" data-do="calm">忽略</button>`, 'status')];
   return ['', ''];
 }
@@ -234,7 +246,7 @@ function mine(change) { change?.(); wait = performance.now() + 400; render(); se
 function take(m) {
   if (began && (performance.now() < wait || S.drag)) { next = m; if (S.drag && m.open) { M = m; const e = $('#panels'); if (e) e.innerHTML = panels(); } return; }
   next = null; M = m;
-  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
+  if (m.says[0] > S.said) { S.said = m.says[0]; S.note = m.says[1]; clearTimeout(take.note); take.note = setTimeout(() => { S.note = ''; render(); }, S.back ? 12000 : 6000); if (S.view === 'game' && !open()) { if (only()) S.stuck = S.note; else S.view = 'pick'; } }
   if (!began) {
     began = true; S.first = foremost();
     // A game that is open is guided: the window was closed meanwhile.
@@ -280,8 +292,14 @@ const DO = {
   kind: d => mine(() => { const g = fn().choice.groups.find(g => g.kinds.some(k => k.id === d.kind)); change('kind', g.kinds, k => k.id === d.kind ? !k.on : k.on); }),
   settings: () => { S.set = !S.set; S.copied = false; render(); },
   copy: d => { navigator.clipboard?.writeText(d.copy).catch(() => {}); S.copied = true; render(); },
-  recent: () => { S.recent = !S.recent; render(); },
-  back: d => mine(() => { const p = fn(); p.choice.recent = p.choice.recent.filter(r => r.id !== d.back); tell({ do: 'page', plugin: p.id, id: 'back', value: { id: d.back } }); }),
+  recent: () => { Object.assign(S, { recent: !S.recent, where: '', back: false, note: '' }); S.out.clear(); render(); },
+  /** With Shift all from the one before. */
+  out: (d, e) => { const l = listed(fn().choice).map(r => r.id), on = !S.out.has(d.out), a = l.indexOf(d.out), b = e.shiftKey ? l.indexOf(S.last) : -1; for (const id of b < 0 ? [d.out] : l.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? S.out.add(id) : S.out.delete(id); S.last = d.out; render(); },
+  every: () => { const l = listed(fn().choice), on = !l.every(r => S.out.has(r.id)); S.out = new Set(on ? l.map(r => r.id) : []); render(); },
+  none: () => { S.out.clear(); render(); },
+  takeout: () => mine(() => { const p = fn(), ids = listed(p.choice).filter(r => S.out.has(r.id)).map(r => r.id); p.choice.recent = p.choice.recent.filter(r => !S.out.has(r.id)); S.out.clear(); Object.assign(S, { back: true, note: '' }); if (!listed(p.choice).length) S.where = ''; tell({ do: 'page', plugin: p.id, id: 'back', value: { ids } }); }),
+  restore: () => { Object.assign(S, { back: false, note: '' }); tell({ do: 'page', plugin: fn().id, id: 'restore', value: {} }); render(); },
+  export: () => { S.back = false; const p = fn(), t = new Date(); tell({ do: 'export', plugin: p.id, file: p.choice.export, name: `${game().name}收集进度 ${t.getFullYear()}-${t.getMonth() + 1}-${t.getDate()}` }); },
   panel: d => { S.panel = d.panel; render(); },
   reset: () => { const p = chosenPanel(); tell({ do: 'put', plugin: p.plugin, id: p.id }); },
   key: d => { S.key = S.key?.id === d.key && S.key.plugin === d.plugin ? null : { id: d.key, plugin: d.plugin }; render(); },
@@ -296,7 +314,7 @@ const DO = {
   remove: d => { const g = M.shop.games.find(g => g.id === d.game), q = g.plugins.find(q => q.id === d.id); S.menu = ''; S.sure = { text: `删除${g.name}的「${q.name}」插件？`, small: '记录会留着，重新下载后还在', word: '删除', tell: { do: 'remove', game: g.id, id: q.id } }; render(); },
   sure: d => { const s = S.sure; S.sure = null; if (d.sure === '1') tell(s.tell); render(); },
   let: d => { for (const f of S.ask) { f.on = d.let === '1'; tell({ do: 'fetch', plugin: f.plugin, on: f.on }); } S.ask = null; render(); tell({ do: 'start', on: true }); },
-  do: d => tell({ do: d.do, plugin: fn()?.id }),
+  do: d => { S.back = false; tell({ do: d.do, plugin: fn()?.id }); },
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('button'), d = b?.dataset;
@@ -310,9 +328,9 @@ document.addEventListener('click', e => {
   if (b.id === 'go') return e.detail < 2 && run();
   if (e.detail > 1 && (d.do || d.renew)) return;
   // Some have `game`, `id`, `plugin` and `value` besides what they do.
-  const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d);
+  const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d, e);
 });
-document.addEventListener('change', e => { const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
+document.addEventListener('change', e => { if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
 /** Every change of a slider is painted anew by the host, so not more than it can keep up with. */
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; send.timer ||= setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {
@@ -337,7 +355,8 @@ addEventListener('keydown', e => {
     tell({ do: 'key', plugin: S.key.plugin, id: S.key.id, press }); S.key = null; return render();
   }
   if (e.key !== 'Escape') return;
-  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false], ['recent', false]]) if (S[k]) { S[k] = none; return render(); }
+  for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; return render(); }
+  if (S.recent) return S.out.size ? DO.none() : DO.recent();
   back();
 });
 // He may have put a plugin into the folder.

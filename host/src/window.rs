@@ -401,6 +401,7 @@ impl App {
                 "folder" => { ShellExecuteW(Some(h), w!("open"), &HSTRING::from(self.plugins.as_path()), None, None, SW_SHOWNORMAL); }
                 // A dialog waits for messages itself, and the browser allows that only outside of its own.
                 "import" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
+                "export" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 "ground" if v["how"] == "own" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 _ => self.line.tell(Msg::Do(v)),
             }
@@ -409,19 +410,22 @@ impl App {
     fn ask(&self) {
         let Some(mut v) = self.asked.borrow_mut().take() else { return };
         let import = v["do"] == "import";
-        let kinds = if import { (w!("进度"), w!("*.json")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
-        let Some(file) = self.pick(kinds) else { return };
+        let as_name = (v["do"] == "export").then(|| v["name"].as_str().unwrap_or_default().replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], ""));
+        let kinds = if import || as_name.is_some() { (w!("进度"), w!("*.json")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
+        let Some(file) = self.pick(kinds, as_name.as_deref()) else { return };
         if import {
             // The page would only pass it on.
             let text = std::fs::metadata(&file).map_err(|e| e.to_string()).and_then(|m| if m.len() > 4 << 20 { Err("文件太大".into()) } else { std::fs::read_to_string(&file).map_err(|e| e.to_string()) });
             match text { Ok(t) => v = json!({ "do": "page", "plugin": v["plugin"], "id": "import", "value": t }), Err(e) => v = json!({ "do": "say", "text": format!("读不出来：{e}") }) }
-        } else { v["file"] = json!(file); }
+        } else { v[if as_name.is_some() { "to" } else { "file" }] = json!(file); }
         self.line.tell(Msg::Do(v));
     }
-    fn pick(&self, (name, what): (PCWSTR, PCWSTR)) -> Option<PathBuf> {
+    /// A file of the player's, or with `as_name` where to save one that is called so at first.
+    fn pick(&self, (name, what): (PCWSTR, PCWSTR), as_name: Option<&str>) -> Option<PathBuf> {
         // SAFETY: plain calls; the list of kinds outlives the dialog.
         unsafe {
-            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let d: IFileDialog = CoCreateInstance(if as_name.is_some() { &FileSaveDialog } else { &FileOpenDialog }, None, CLSCTX_INPROC_SERVER).ok()?;
+            if let Some(n) = as_name { d.SetFileName(&HSTRING::from(n)).ok()?; d.SetDefaultExtension(w!("json")).ok()?; }
             let kinds = [COMDLG_FILTERSPEC { pszName: name, pszSpec: what }];
             d.SetFileTypes(&kinds).ok()?;
             d.Show(Some(self.window.get())).ok()?;

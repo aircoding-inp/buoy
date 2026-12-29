@@ -15,6 +15,8 @@ const UNITS: f64 = 100.0;
 const SAME: f64 = 60.0;
 /// The map leaves this kind switched off. It counts for a district like the others, but the map knows only the area of each.
 const RUMOUR: &str = "explore_rumor";
+/// How the map numbers its points. It reads only files with progress that say so.
+const NUMBERS: (&str, &str) = ("__idScheme", "region-blocks-v1");
 
 /// The value that a script gives to a name.
 fn assigned(script: &str, name: &str) -> Result<Value, String> {
@@ -109,7 +111,9 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
     let (indoor, routes) = (assigned(indoor, "window.INDOOR")?, assigned(routes, "const SURFACE_ROUTES")?);
     let heights = heights(&routes);
     let Value::Array(mut points) = assigned(data, "const markersData")? else { return Err("markersData is no list".into()) };
-    correct(&mut points, &table(include_str!("tables/corrections.json"))?);
+    let corrections = table(include_str!("tables/corrections.json"))?;
+    correct(&mut points, &corrections);
+    let same: Map<String, Value> = list(&corrections, "hide").iter().filter(|h| h["same"].is_string()).map(|h| (text(h, "id").to_string(), h["same"].clone())).collect();
 
     // Every sewer is an area of its own.
     let regions: Vec<(String, String, Vec<(f64, f64)>)> = assigned(data, "const DEFAULT_REGIONS")?.as_array().ok_or("DEFAULT_REGIONS is no list")?.iter()
@@ -214,7 +218,7 @@ pub fn make(data: &str, indoor: &str, routes: &str) -> Result<Made, String> {
     }
     if places.is_empty() { return Err("no places".into()); }
     Ok(Made {
-        places: json!({ "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances, "places": places }).to_string(),
+        places: json!({ "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances, "places": places, "progress": { "head": { NUMBERS.0: NUMBERS.1 }, "same": same } }).to_string(),
         photos: photos.iter().map(|(n, a)| format!("{n}\t{a}\n")).collect(),
     })
 }
@@ -243,6 +247,7 @@ const DEFAULT_REGIONS = [{"id":"a","name":"甲区","points":[[4096,0],[4096,9],[
         assert_eq!((&at("RM2")["name"], &at("RM2")["at"], &at("RM2")["within"]), (&json!("流言"), &Value::Null, &Value::Null));
         assert!(v["kinds"][1]["aside"] == true && v["kinds"][0]["aside"] == Value::Null);
         assert!(!m.places.contains("T1") && v["areas"][1]["in"] == "a" && v["charts"][1]["floor"] == "B2" && v["entrances"][0]["to"] == "tower");
+        assert_eq!(v["progress"], json!({ "head": { "__idScheme": "region-blocks-v1" }, "same": { "EG0901": "EG0902", "DZ0601": "DZ0602" } }));
         assert_eq!(m.photos, "photos/SF9901.webp\tassets/%E5%9B%BE%201.webp\n");
         assert!(make("", INDOOR, "").is_err());
     }

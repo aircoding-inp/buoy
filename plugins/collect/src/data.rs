@@ -1,7 +1,7 @@
 //! What there is to collect, as `places@1` gives it, and how far it is from one spot to another. All lengths in metres.
 use buoy::far;
 use buoy::json::{self, Value, json, value::RawValue};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// A metre up or down costs as much as this many more on the way.
@@ -58,11 +58,17 @@ impl Spot {
 
 #[derive(Default)]
 pub struct Data { /// How many metres a length is was only guessed.
-    pub rough: bool, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place> }
+    pub rough: bool, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place>, pub progress: Progress }
+
+/// A file with the player's progress, as the map writes it that the places are from: `{"S7":true,"C3":false}`.
+/// `head`: what else has to be in it. `same`: ids of that map that mean one of these places.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Progress { head: json::Map<String, Value>, same: BTreeMap<String, String> }
 
 /// The places are looked at one by one: all at once some ten thousand take many times what is kept of them.
 #[derive(serde::Deserialize)]
-struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(borrow)] places: Vec<&'a RawValue> }
+struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(default)] progress: Progress, #[serde(borrow)] places: Vec<&'a RawValue> }
 #[derive(serde::Deserialize)]
 struct Named { id: String }
 
@@ -74,9 +80,9 @@ fn number(v: &Value, key: &str, of: &str) -> Result<f64, String> { v[key].as_f64
 impl Data {
     pub fn read(b: &[u8]) -> Result<Data, String> {
         let e = |e: json::Error| e.to_string();
-        let Parts { rough, charts, kinds, areas, skills, entrances, places: all } = json::from_slice(b).map_err(e)?;
+        let Parts { rough, charts, kinds, areas, skills, entrances, progress, places: all } = json::from_slice(b).map_err(e)?;
         let v = &json!({ "rough": rough, "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances });
-        let mut d = Data::default();
+        let mut d = Data { progress, ..Data::default() };
         let ids = |key: &str| -> HashMap<String, usize> { list(v, key).iter().enumerate().map(|(i, o)| (text(o, "id"), i)).collect() };
         let (charts, kinds, areas, entrances) = (ids("charts"), ids("kinds"), ids("areas"), ids("entrances"));
         let places = all.iter().enumerate().map(|(i, p)| Ok((json::from_str::<Named>(p.get()).map_err(e)?.id, i))).collect::<Result<HashMap<_, _>, String>>()?;
@@ -119,6 +125,28 @@ impl Data {
         if places.len() != d.places.len() { return Err("two places have the same id".into()); }
         for i in 0..d.places.len() { for o in d.places[i].opens.clone() { d.places[o].opened_by = Some(i); } }
         Ok(d)
+    }
+
+    /// Those that a file says are collected. The route program that came before this one wrote them as `collectedIds`. Of ids that are
+    /// not on the map there may be some: it changes with the game. A file with mostly such is of another game.
+    pub fn collected(&self, file: &Value) -> Result<Vec<String>, String> {
+        let p = &self.progress;
+        let (all, got) = if let Some(l) = file["collectedIds"].as_array() { let l: Vec<&str> = l.iter().filter_map(Value::as_str).collect(); (l.clone(), l) } else {
+            if let Some((k, v)) = p.head.iter().find(|(k, v)| file.get(k) != Some(v)) { return Err(format!("`{k}` is not {v}")); }
+            let marks = || file.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_bool()?)));
+            (marks().map(|m| m.0).collect(), marks().filter(|m| m.1).map(|m| m.0).collect())
+        };
+        let known: HashSet<&str> = self.places.iter().map(|p| p.id.as_str()).chain(p.same.keys().map(String::as_str)).collect();
+        let on_map = all.iter().filter(|i| known.contains(*i)).count();
+        if all.is_empty() || !known.is_empty() && on_map * 2 < all.len() { return Err(format!("{on_map} of its {} ids are on the map", all.len())); }
+        Ok(got.into_iter().map(|i| p.same.get(i).map_or(i, String::as_str).to_string()).collect())
+    }
+    /// The file for these.
+    pub fn file(&self, got: &[String]) -> Value {
+        let p = &self.progress;
+        let there: HashSet<&str> = got.iter().map(String::as_str).collect();
+        let same = p.same.iter().filter(|s| there.contains(s.1.as_str())).map(|s| s.0);
+        p.head.clone().into_iter().chain(got.iter().chain(same).map(|i| (i.clone(), true.into()))).collect::<json::Map<_, _>>().into()
     }
 
     pub fn chart(&self, id: &str) -> Option<usize> { self.charts.iter().position(|c| c.id == id) }

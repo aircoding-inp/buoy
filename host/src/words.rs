@@ -9,7 +9,7 @@ pub const ARROWS: &[&str] = &["arrow"];
 pub const OUTLINES: &[&str] = &["pick", "drop"];
 pub const MARKS: &[&str] = &["stop", "next", "way"];
 pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "items@1", "map@1"];
-pub const FORMS: &[&str] = &["choice@1", "home@1"];
+pub const FORMS: &[&str] = &["choice@1", "home@1", "said@1"];
 
 /// Who the host is for. A plugin's author wants to be stopped at a mistake, a player does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +46,9 @@ pub fn page(name: &str, payload: &str) -> Result<(), String> {
     let v: Value = serde_json::from_str(payload).map_err(|e| format!("{name}: {e}"))?;
     match name {
         "home@1" => form(&v, name, "number:n note:t"),
+        "said@1" => form(&v, name, "text:t"),
         "choice@1" => {
-            form(&v, name, "number:l areas:l groups:l recent:l?")?;
+            form(&v, name, "number:l areas:l groups:l recent:l? export:t?")?;
             each(&v, name, "recent", "id:t name:t area:t image:t at:n")?;
             if v["number"].as_array().is_none_or(|n| n.len() != 2 || n.iter().any(|n| !n.is_number())) { return Err(format!("{name}: `number` is [collected, total]")); }
             each(&v, name, "areas", "id:t name:t in:t got:n all:n left:n? on:b")?;
@@ -105,6 +106,7 @@ mod tests {
         let choice = text.rfind("```json").map(|i| text[i + 7..].split("```").next().unwrap()).unwrap();
         page("choice@1", choice).unwrap();
         page("home@1", r#"{"number":1037,"note":"未收集"}"#).unwrap();
+        page("said@1", &example("said@1")).unwrap();
     }
 
     #[test]
