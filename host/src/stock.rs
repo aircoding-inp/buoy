@@ -15,10 +15,11 @@ type Res<T> = Result<T, String>;
 
 /// What only the author of a plugin needs.
 pub const OWN: [&str; 5] = ["src", "target", "Cargo.toml", "Cargo.lock", "README.md"];
-/// Plugins come over a network for files. That one takes no programs, so ours comes from the repository itself.
+/// Plugins come over a network for files. That one takes no programs, so ours comes from the pages of the repository, and from the
+/// repository itself, which few in China reach. The pages know no tag: what is published has to be there before the list.
 /// `gcore`: the others may send a player in China who asks for a picture on to GitHub, where nobody follows.
-const PLUGINS: [&str; 4] = ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://gcore.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/"];
-const PROGRAM: [&str; 1] = ["https://raw.githubusercontent.com/aircoding-inp/buoy-shop/"];
+const PLUGINS: [&str; 4] = ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://gcore.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/TAG"];
+const PROGRAM: [&str; 2] = ["https://aircoding-inp.github.io/buoy-shop", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/TAG"];
 
 fn read(p: &Path) -> Res<Vec<u8>> { std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())) }
 fn text(p: &Path) -> Res<String> { std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display())) }
@@ -61,7 +62,7 @@ pub fn fill(list: &Path, built: &Path, shop: &Path, secret: &Path) -> Res<u64> {
     let secret: seal::Secret = seal::unhex(text(secret)?.trim()).and_then(|k| k.try_into().ok()).ok_or("the secret is 192 hex digits")?;
     let old = std::fs::read(shop.join("index.json")).ok().map(|b| Index::read(&b, &secret[..64].try_into().unwrap_or([0; 64]))).transpose()?.unwrap_or_default();
     let serial = old.serial + 1;
-    let from = |all: &[&str]| all.iter().map(|a| format!("{a}s{serial}")).collect::<Vec<_>>();
+    let from = |all: &[&str]| all.iter().map(|a| a.replace("TAG", &format!("s{serial}"))).collect::<Vec<_>>();
     let mut plugins = vec![];
     for f in std::fs::read_dir(built.join("plugins")).map_err(|e| format!("{}: {e}", built.display()))?.flatten() {
         let m = Manifest::read(&text(&f.path().join("plugin.toml"))?, For::Developer)?;
