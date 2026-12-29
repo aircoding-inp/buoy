@@ -15,11 +15,11 @@ type Res<T> = Result<T, String>;
 
 /// What only the author of a plugin needs.
 pub const OWN: [&str; 5] = ["src", "target", "Cargo.toml", "Cargo.lock", "README.md"];
-/// Plugins come over a network for files. That one takes no programs, so ours comes from the pages of the repository, and from the
+/// Plugins come over a network for files. That one takes no programs, so ours comes from two servers of pages that follow it, and from the
 /// repository itself, which few in China reach. The pages know no tag: what is published has to be there before the list.
 /// `gcore`: the others may send a player in China who asks for a picture on to GitHub, where nobody follows.
 const PLUGINS: [&str; 4] = ["https://cdn.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://gcore.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://fastly.jsdelivr.net/gh/aircoding-inp/buoy-shop@TAG", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/TAG"];
-const PROGRAM: [&str; 2] = ["https://aircoding-inp.github.io/buoy-shop", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/TAG"];
+const PROGRAM: [&str; 3] = ["https://buoy-shop.pages.dev", "https://aircoding-inp.github.io/buoy-shop", "https://raw.githubusercontent.com/aircoding-inp/buoy-shop/TAG"];
 
 fn read(p: &Path) -> Res<Vec<u8>> { std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())) }
 fn text(p: &Path) -> Res<String> { std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display())) }
