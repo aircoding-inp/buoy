@@ -70,6 +70,8 @@ pub fn plugin(name: &str) -> Folder {
     let wasm = buoy::make::build(&from).unwrap_or_else(|e| panic!("{name}: {e}"));
     std::fs::copy(wasm, to.0.join("plugin.wasm")).unwrap();
     std::fs::copy(from.join("plugin.toml"), to.0.join("plugin.toml")).unwrap();
+    // Its own pictures too: one that is missing is reported.
+    for f in std::fs::read_dir(&from).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "png")) { std::fs::copy(f.path(), to.0.join(f.file_name())).unwrap(); }
     to
 }
 

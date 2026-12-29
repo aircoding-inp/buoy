@@ -9,7 +9,9 @@ const ARRIVE: f64 = 8.0;
 const LEAVE: f64 = 13.0;
 const NEAR: f64 = 20.0;
 const NO_LONGER_NEAR: f64 = 28.0;
-/// A new order takes the place of the one that leads to the present target only if it saves so much.
+/// Who is so much further away from the target than he has been, and by such a part of that, has turned away from it.
+const TURNED: (f64, f64) = (30.0, 0.25);
+/// Then a new order takes the place of the one that leads to it if it saves so much.
 const SAVES: f64 = 15.6;
 const MOVED: f64 = 4.7;
 const PLAN_MS: u64 = 1000;
@@ -97,6 +99,10 @@ pub struct Route {
     chase: Option<(u64, Spot)>,
     /// The player wants no other target until this one is done.
     pub locked: bool,
+    /// He wants that of every target.
+    always: bool,
+    /// He is on the way to the target; before that a better one may still take its place.
+    begun: bool,
     /// The way leads through an entrance; then `near` and `photo` are about that.
     through: bool,
     near: Option<u64>,
@@ -112,7 +118,7 @@ pub struct Route {
 
 impl Route {
     pub fn new(d: Rc<Data>) -> Route {
-        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, always: false, begun: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
     /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
@@ -122,11 +128,15 @@ impl Route {
 
     fn begin_leg(&mut self) {
         (self.arrived, self.through, self.near, self.photo, self.meant, self.closest, self.planned) = (false, false, None, None, None, f64::INFINITY, None);
-        (self.chase, self.locked) = (None, false);
+        (self.chase, self.locked, self.begun) = (None, false, false);
     }
     /// Nothing but the player changes the target.
     fn held(&self) -> bool { self.locked || self.chase.is_some() }
     pub fn turn_lock(&mut self) { self.locked = !self.locked && self.target().is_some(); }
+    /// Whether every target is held on to from the start, also the present one.
+    pub fn always_lock(&mut self, on: bool) { (self.always, self.locked) = (on, on && self.target().is_some()); }
+    /// The player has chosen anew what he collects: something else may be better now. Only what he has locked himself stays.
+    pub fn chosen(&mut self) { (self.begun, self.locked, self.planned) = (false, self.locked && !self.always, None); }
 
     /// Takes in where the player is, if that is known, and what is open; plans anew if that changes the best order.
     pub fn tick(&mut self, now: u64, pose: Option<(Spot, f64)>, m: &Marked) {
@@ -163,7 +173,10 @@ impl Route {
             self.planned = Some((now, here));
             self.arrive(&here, now);
         }
-        if let Some(t) = self.target() { self.closest = self.closest.min(d.walk_to(&here, t)); }
+        if let Some(t) = self.target() {
+            self.closest = self.closest.min(d.walk_to(&here, t));
+            if !self.begun { (self.begun, self.locked) = (true, self.locked || self.always); }
+        }
     }
 
     fn nearest(&self, here: &Spot, pool: &[usize]) -> Vec<usize> {
@@ -211,6 +224,11 @@ impl Route {
         order.iter().map(|&i| { let c = self.d.walk_to(&at, i); at = *self.at(i); c }).sum()
     }
 
+    /// The target stays while he is on the way to it. The orders of so many places are only nearly the best: where these lie far apart, what
+    /// one seems to save over the other comes and goes with every step.
+    fn may_change(&self, here: &Spot, t: usize) -> bool {
+        !self.arrived && !self.held() && (!self.begun || self.d.walk_to(here, t) > self.closest + TURNED.0.max(self.closest * TURNED.1))
+    }
     fn plan(&mut self, here: &Spot, pool: &[usize], kicks: usize) {
         let new = self.short(here, pool, kicks);
         let Some(t) = self.target() else { self.order = new; return };
@@ -219,7 +237,7 @@ impl Route {
         let others: Vec<usize> = pool.iter().copied().filter(|&i| i != t).collect();
         let mut keep = vec![t];
         keep.extend(self.short(self.at(t), &others, kicks));
-        if !self.arrived && !self.held() && self.long(here, &keep) - self.long(here, &new) > SAVES { self.order = new; self.begin_leg(); } else { self.order = keep; }
+        if self.may_change(here, t) && self.long(here, &keep) - self.long(here, &new) > SAVES { self.order = new; self.begin_leg(); } else { self.order = keep; }
     }
 
     fn arrive(&mut self, here: &Spot, now: u64) {
@@ -527,6 +545,29 @@ mod tests {
         assert_eq!(p.target(), other.0);
     }
 
+    /// Far apart, as in the open lands of a large game: he walks to the target, straight or around hills, and it is the same all the way.
+    /// With these two it once changed though he walked straight.
+    #[test]
+    fn it_stays_until_he_is_there() {
+        for seed in [3, 5u64] { for bends in [0.0, 60.0f64] {
+            let mut s = seed * 7919;
+            let mut any = || { s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (s >> 33) as f64 / (1u64 << 31) as f64 * 3000.0 };
+            let mut p = town(&(0..40).map(|i| at(&format!("p{i}"), any(), any())).collect::<Vec<_>>());
+            p.at(1500.0, 1500.0);
+            for _ in 0..3 {
+                let (first, mut t) = (p.target().to_string(), 0.0f64);
+                while !p.view().arrived {
+                    let (h, to) = (p.r.here.unwrap(), *p.r.at(p.r.target().unwrap()));
+                    let a = (to.y - h.y).atan2(to.x - h.x) + if h.flat(&to) > 30.0 { (t / 3.0).sin() * bends.to_radians() } else { 0.0 };
+                    p.at(h.x + a.cos() * 15.0, h.y + a.sin() * 15.0);
+                    t += 1.0;
+                    assert_eq!(p.target(), first, "seed {seed}, {bends} degrees, after {t} steps");
+                }
+                assert_eq!(p.collect(), [first]);
+            }
+        } }
+    }
+
     #[test]
     fn one_district_after_the_other() {
         let mut p = town(&[at("a", 380.0, 200.0), at("b", 40.0, 200.0), with(at("n", 410.0, 200.0), json!({ "area": "B" }))]);
@@ -655,6 +696,54 @@ mod tests {
         p.r.turn_lock();
         p.at(598.0, 200.0);
         assert_eq!((p.target(), p.view().locked), ("n", false));
+    }
+
+    #[test]
+    fn every_target_locked() {
+        let mut p = town(&[at("a", 100.0, 200.0), at("b", 200.0, 200.0), at("c", 380.0, 200.0)]);
+        p.at(90.0, 200.0);
+        assert!(!p.view().locked);
+        p.r.always_lock(true);
+        assert!(p.view().locked, "the present one too");
+        p.at(380.0, 20.0);
+        assert_eq!(p.target(), "a");
+        p.at(100.0, 200.0);
+        assert_eq!(p.collect(), ["a"]);
+        assert!(p.target() == "b" && p.view().locked);
+        p.put_off();
+        assert!(p.target() == "c" && p.view().locked);
+        assert!(p.undo() && p.target() == "b" && p.view().locked);
+        // This one is let go, the next is held again.
+        p.r.turn_lock();
+        p.at(372.0, 200.0);
+        assert!(p.target() == "c" && p.view().locked);
+        p.r.always_lock(false);
+        assert!(!p.view().locked);
+    }
+
+    /// He switches on what is right in front of him.
+    #[test]
+    fn what_is_chosen_anew_counts_at_once() {
+        let mut p = town(&[at("a", 390.0, 200.0), at("b", 40.0, 200.0)]);
+        p.m.off[1] = true;
+        p.at(30.0, 200.0);
+        assert_eq!(p.target(), "a");
+        p.m.off[1] = false;
+        p.r.chosen();
+        p.stay();
+        assert_eq!(p.target(), "b");
+        // Also where every target is locked, but not if he has locked this one.
+        for (always, then) in [(true, "b"), (false, "a")] {
+            let mut p = town(&[at("a", 390.0, 200.0), at("b", 40.0, 200.0)]);
+            p.m.off[1] = true;
+            p.r.always_lock(always);
+            p.at(30.0, 200.0);
+            if !always { p.r.turn_lock(); }
+            p.m.off[1] = false;
+            p.r.chosen();
+            p.stay();
+            assert_eq!((p.target(), p.view().locked), (then, true));
+        }
     }
 
     #[test]

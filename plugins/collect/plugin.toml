@@ -1,6 +1,6 @@
 id = "collect"
 name = "收集助手"
-version = "0.2.8"
+version = "0.2.9"
 interface = "0.3.8"
 
 needs = ["position@1", "places@1"]
@@ -47,6 +47,11 @@ name = "信息条"
 id = "photo"
 name = "照片"
 with = "photos@1"
+
+[[setting]]
+id = "lock"
+name = "自动锁定目标"
+default = true
 
 [[setting]]
 id = "photo"

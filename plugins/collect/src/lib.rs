@@ -60,6 +60,8 @@ struct Collect {
     areas: BTreeMap<String, bool>,
     kinds: BTreeMap<String, bool>,
     mode: Photo,
+    /// Every target is held on to.
+    always: bool,
     hidden: bool,
     walking: bool,
     on_map: bool,
@@ -91,7 +93,7 @@ impl buoy::Plugin for Collect {
         let data = Rc::new(Data::default());
         let mut c = Collect {
             payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
-            areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
+            areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), always: s.on("lock"), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(),
         };
         c.load();
@@ -115,6 +117,7 @@ impl buoy::Plugin for Collect {
                     if id.ends_with(":walking") { self.walking = v == "open"; self.seen = now; }
                 }
                 ("setting", "photo", v) => self.mode = mode(v),
+                ("setting", "lock", v) => { self.always = v == "true"; self.route.always_lock(self.always); }
                 ("page", what @ ("area" | "kind"), v) => self.choose(what, v),
                 ("page", "import", v) => self.take_over(v),
                 ("page", "back", v) => self.back(v),
@@ -202,6 +205,7 @@ impl Collect {
         self.mark(vec![]);
         (self.payload, self.data) = (payload, Rc::new(d));
         self.route = Route::new(self.data.clone());
+        self.route.always_lock(self.always);
         self.marked();
     }
 
@@ -234,6 +238,7 @@ impl Collect {
         all.insert(id.to_string(), on);
         save(key, json!(all));
         self.marked();
+        self.route.chosen();
     }
 
     fn key(&mut self, now: u64, key: &str) {
