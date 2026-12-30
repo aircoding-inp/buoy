@@ -1,3 +1,0 @@
-pictures.json	config/getMapResource	post
-tiles.json	config/getMapIdList	post
-maps.json	position/getMapStateSelection
