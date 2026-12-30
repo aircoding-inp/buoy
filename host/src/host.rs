@@ -26,6 +26,9 @@ pub trait Source: Send {
     fn game(&mut self, now: u64) -> (Game, (u32, u32));
     /// Parts of the picture, all inside it and all of one moment, in the order asked for. None if it cannot be read now.
     fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>>;
+    /// Whether nothing of our own has to be left out of a picture of this part first: what is left out is so for the player's own
+    /// recordings too.
+    fn free(&self, _: &Rect) -> bool { true }
 }
 
 /// The source, and what it gave last.
@@ -198,9 +201,10 @@ impl Host {
     fn turn(&self) {
         let now = self.hub().now;
         let (game, size) = self.shared.eye().game(now);
-        let wants = { let mut h = self.hub(); h.advance(now); h.set_game(game, size); h.wants() };
+        let mut wants = { let mut h = self.hub(); h.advance(now); h.set_game(game, size); h.wants() };
+        wants.retain(|w| !w.is_extra() || self.shared.eye().source.free(&w.at));
         if !wants.is_empty() { self.look(now, size, wants); }
-        if self.journal.on() { self.keep(now); self.sum_up(now, false); }
+        if self.journal.on() { self.keep(now); self.sum_up(now, false); self.hub().follow(); }
         let pages = self.hub().writes(false);
         self.write(pages);
     }
@@ -395,7 +399,7 @@ impl Drop for Host {
         let pages = self.hub().writes(true);
         self.write(pages);
         let now = self.hub().now;
-        if self.journal.on() { self.sum_up(now, true); }
+        if self.journal.on() { self.sum_up(now, true); self.hub().leave(); }
         self.shared.over.store(true, Relaxed);
         self.shared.searches.ring();
         self.shared.fetches.ring();

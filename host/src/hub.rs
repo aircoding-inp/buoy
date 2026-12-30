@@ -12,6 +12,7 @@ use crate::moments::{Moments, Said};
 use crate::package;
 use crate::overlay::{Marks, Own, Panel, Pictures, Piece, Scene, View};
 use crate::picture::{self, Image, Rect, Shot};
+use crate::route::{self, Is, Trail};
 use crate::store::{Page, Store};
 use crate::words::{self, For};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -103,6 +104,7 @@ pub struct Slot {
     looks: Vec<(Rect, u64)>,
     gave: Option<(u64, Shot)>,
     logged: (u64, Vec<u8>),
+    strayed: (u64, Vec<u8>),
     /// Since when, and how much of its own time it has used since then.
     lately: (u64, f64),
 }
@@ -155,11 +157,14 @@ pub struct Job { pub me: Me, pub id: String, pub near: bool, pub name: &'static 
 /// A look that is due.
 pub struct Want { pub at: Rect, of: Of }
 enum Of { Watch { me: Me, id: String, serial: u64 }, Screen { of: u64, look: usize }, /// Everywhere that this look can be.
-    Aside { of: u64, look: usize } }
+    Aside { of: u64, look: usize }, /// What he sees near a place that he goes to: for the log alone, taken along with others.
+    Scene }
 
 impl Want {
     /// The size of the grey copy by which it is judged.
-    fn cells(&self) -> (u32, u32) { match self.of { Of::Screen { .. } => (CELLS, CELLS), Of::Aside { .. } => (1, 1), Of::Watch { .. } => (self.at.w.min(64), self.at.h.min(64)) } }
+    fn cells(&self) -> (u32, u32) { match self.of { Of::Screen { .. } => (CELLS, CELLS), Of::Aside { .. } => (1, 1), Of::Watch { .. } => (self.at.w.min(64), self.at.h.min(64)), Of::Scene => (0, 0) } }
+    /// Not worth anything by itself: left out where something of our own lies there.
+    pub fn is_extra(&self) -> bool { matches!(self.of, Of::Scene) }
 }
 /// What was taken for a look.
 pub struct Taken { shot: Shot, gray: Arc<[u8]> }
@@ -171,7 +176,7 @@ impl Copies {
         let to = want.cells();
         let known = self.0.iter().find(|c| c.0 == want.at && c.1 == to).map(|c| c.2.clone());
         let gray = known.unwrap_or_else(|| {
-            let g: Arc<[u8]> = shot.read(shot.whole(), to, crate::contract::Format::Gray8).into();
+            let g: Arc<[u8]> = if to.0 == 0 { [].into() } else { shot.read(shot.whole(), to, crate::contract::Format::Gray8).into() };
             self.0.push((want.at, to, g.clone()));
             g
         });
@@ -201,6 +206,9 @@ const OWN: [(&str, &str); 2] = [("moves", "Alt+Shift+M"), ("note", "Alt+Shift+J"
 /// How often a picture for the log is taken, at most; what a plugin gives for it may not be larger than this share of the game's, and what
 /// is kept because the player says so not larger than that one: never the whole.
 const LOG_MS: u64 = 3000;
+/// How often the minimap is kept while he is lost, once that has lasted so long; and what he sees near a place that he goes to.
+const STRAY_MS: u64 = 1000;
+const SCENE_MS: u64 = 2000;
 const SMALL: u64 = 8;
 const LARGE: f32 = 0.75;
 /// How long ago a plugin may have looked somewhere for that to count as what it reads now.
@@ -260,6 +268,11 @@ pub struct Hub {
     /// The log, what is judged for it, a moment that is to be kept, how often that was tried, and until when it is shown that it was.
     journal: Journal,
     moments: Moments,
+    /// The player's way for the log; the place he is about, who says so, and when it is looked at next.
+    trail: Trail,
+    visits: Option<(Me, String, u64)>,
+    /// Whether pictures show the whole screen, not the game alone: something else may be on them.
+    pub whole: bool,
     moment: Option<(Why, u32)>,
     sign: Option<u64>,
     /// When a fact was written down last, and how many files have come since the last summary.
@@ -306,7 +319,7 @@ impl Hub {
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let mut hub = Hub {
             now, game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], beaten: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
-            jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), moment: None, sign: None, said: BTreeMap::new(), came: 0,
+            jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), trail: Trail::default(), visits: None, whole: false, moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
         for t in [told, told_too].into_iter().flatten() { hub.report("", &t); }
@@ -359,6 +372,7 @@ impl Hub {
             "map@1" => self.moments.map(self.now, v().as_ref()),
             "taken@1" => self.moments.taken(self.now, v().as_ref()),
             _ => {
+                if name == "places@1" && let Some(t) = v().and_then(|v| Some(v["version"].as_str()?.to_string())) { self.trail.places(&t); }
                 if payload.is_some() && self.said.get(name).is_some_and(|t| self.now < t + WHILE_MS) { return; }
                 self.said.insert(name.into(), self.now);
                 (Some(format!("{name} {}", payload.map_or("gone".into(), |p| p.chars().take(200).collect::<String>()))), None)
@@ -373,9 +387,14 @@ impl Hub {
         let (now, all) = (self.now, self.size.0 as u64 * self.size.1 as u64);
         if shot.at.w as u64 * shot.at.h as u64 * SMALL > all { return Err(format!("a frame of {} x {} is more than an eighth of the picture", shot.at.w, shot.at.h)); }
         if !self.logs() { return Ok(()); }
-        let size = self.size;
+        let (size, lost, journal) = (self.size, self.trail.lost(), self.journal.clone());
         let Some(s) = self.slot(me) else { return Ok(()) };
         s.gave = Some((now, shot.clone()));
+        // He is lost: from the beginning on, for as long as there is hope to find out later where that was.
+        if lost.is_some_and(|t| now >= t + STRAY_MS && now < t + route::STRAY_MS) && now >= s.strayed.0 + STRAY_MS {
+            let gray = shot.read(shot.whole(), (32, 32), crate::contract::Format::Gray8);
+            if s.strayed.1.len() != gray.len() || picture::differs(&s.strayed.1, &gray) >= 0.02 { s.strayed = (now, gray); journal.stray(now, shot.clone()); }
+        }
         if now < s.logged.0 + LOG_MS { return Ok(()); }
         let gray = shot.read(shot.whole(), (32, 32), crate::contract::Format::Gray8);
         s.logged.0 = now;
@@ -386,6 +405,33 @@ impl Hub {
         self.judged_by((None, why));
         Ok(())
     }
+    /// A plugin says how the player's visit to a place goes.
+    pub fn visit(&mut self, me: &Me, place: &str, how: &'static str) {
+        if !self.logs() || self.slot(me).is_none() { return; }
+        let place: String = place.chars().take(80).collect();
+        if how == "near" && let Some((old_me, old_place, _)) = &self.visits && (&*old_me.id != &*me.id || old_place != &place) {
+            self.journal.visit(self.now, old_place, "missed");
+        }
+        self.visits = (how == "near").then(|| (me.clone(), place.clone(), self.now));
+        self.journal.visit(self.now, &place, how);
+    }
+    /// Once a second: where the player is, or why that is not known.
+    pub fn follow(&mut self) {
+        if !self.trail.due(self.now) { return; }
+        let open = |n: &str| self.open.iter().any(|o| o.ends_with(n));
+        // While its plugin sleeps, the place is an old one.
+        let here = self.facts.get("position@1").filter(|f| self.slots.get(&f.by).is_some_and(|s| s.awake));
+        let is = match (self.game, here) {
+            (Game::Gone, _) => Is::Not("gone"),
+            (Game::Covered, _) => Is::Not("away"),
+            (_, Some(f)) => Is::Here(&f.payload),
+            _ => Is::Not(if open(":map") { "map" } else if open(":walking") { "lost" } else { "menu" }),
+        };
+        if let Some(s) = self.slots.values().find(|s| s.manifest.game.is_some()) { self.trail.game(&s.me.id, &s.manifest.version); }
+        for l in self.trail.look(self.now, is) { self.journal.way(self.now, l); }
+    }
+    /// The game is no longer guided.
+    pub fn leave(&mut self) { if let Some(l) = self.trail.end() { self.journal.way(self.now, l); } }
     /// A plugin has looked there.
     pub fn looked_at(&mut self, me: &Me, at: Rect) {
         let now = self.now;
@@ -490,7 +536,7 @@ impl Hub {
         self.slots.insert(id, Slot {
             me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole(None).1.is_empty(), made: Default::default(), orders, busy: None, awake: false,
             queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
-            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), looks: vec![], gave: None, logged: (0, vec![]), lately: (self.now, 0.0),
+            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), looks: vec![], gave: None, logged: (0, vec![]), strayed: (0, vec![]), lately: (self.now, 0.0),
         });
         // What another plugin said before the one came that is to say it.
         let old: Vec<String> = self.facts.iter().filter(|(n, f)| !f.keep && self.giver(n).is_some_and(|g| g != f.by)).map(|(n, _)| n.clone()).collect();
@@ -569,6 +615,7 @@ impl Hub {
     /// Takes back all that lives only as long as its plugin.
     fn end(&mut self, id: &str) {
         if let Some(s) = self.slots.get_mut(id) { s.clear(); }
+        if let Some((_, place, _)) = self.visits.take_if(|v| &*v.0.id == id) { self.journal.visit(self.now, &place, "left"); }
         self.jobs.retain(|j| &*j.me.id != id);
         self.awaited.retain(|a, _| a.0 != id);
         Arc::make_mut(&mut self.pictures).retain(|p, _| p.0 != id);
@@ -900,6 +947,11 @@ impl Hub {
                 } }
             }
         }
+        // Only when the picture is taken anyway: every time costs the game something.
+        if !all.is_empty() && !self.whole && let Some((me, _, next)) = &self.visits && *next <= self.now
+            && self.slots.get(&*me.id).is_some_and(|s| s.me == *me && s.awake) && self.open.iter().any(|o| o.ends_with(":walking")) {
+            all.push(Want { at: route::middle(self.size), of: Of::Scene });
+        }
         if !all.is_empty() { self.looked_on = Some(tick); }
         all
     }
@@ -954,6 +1006,7 @@ impl Hub {
         for (name, open) in screens { other |= !self.fixed.contains(&name) && self.change(&name, open); }
         if other { self.spread(); }
         for (want, taken) in all {
+            if let (Of::Scene, Some(t), Some(v)) = (&want.of, &taken, &mut self.visits) { v.2 = now + SCENE_MS; self.journal.scene(now, t.shot.clone()); }
             let Of::Watch { me, id, serial } = want.of else { continue };
             let Some(s) = self.slots.get_mut(&*me.id).filter(|s| s.me == me && s.awake) else { continue };
             let Some(w) = s.watches.get_mut(&id).filter(|w| w.serial == serial) else { continue };

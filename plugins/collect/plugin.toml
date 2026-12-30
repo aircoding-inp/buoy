@@ -1,7 +1,7 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.13"
-interface = "0.3.11"
+version = "0.2.14"
+interface = "0.3.12"
 
 needs = ["position@1", "places@1"]
 uses = ["taken@1", "known@1", "count@1", "map@1", "photos@1"]

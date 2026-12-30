@@ -13,6 +13,8 @@ pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "known@1", "co
 pub const OF_THE_GAME: &[&str] = &["position@1", "places@1", "taken@1", "known@1", "count@1", "map@1", "walking@1", "photos@1"];
 /// What a plugin is for: the player chooses by these in the plaza, where app.js has their Chinese names.
 pub const TAGS: &[&str] = &["collect", "fight", "puzzle", "build", "timer", "count", "tool"];
+/// How a visit to a place goes: `capture.visit`.
+pub const VISITS: &[&str] = &["near", "taken", "missed", "left"];
 pub const FORMS: &[&str] = &["choice@1", "home@1", "said@1", "map@1"];
 
 /// Who the host is for. A plugin's author wants to be stopped at a mistake, a player does not.

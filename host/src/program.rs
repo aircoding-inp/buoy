@@ -153,6 +153,7 @@ impl Source for Gate {
         (Game::Gone, (0, 0))
     }
     fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<crate::picture::Picture>> { if self.on.load(Relaxed) { self.of.take(now, parts) } else { None } }
+    fn free(&self, at: &crate::picture::Rect) -> bool { self.of.free(at) }
 }
 
 /// The rate of captures until the one that disturbs the game least is known, see docs/interface-notes.md.
@@ -394,7 +395,7 @@ impl Program {
         self.close(open);
         let m = self.bringer(game).ok_or(format!("没有这个游戏：{game}"))?.clone();
         let window = m.game.as_ref().map(|g| g.window.clone()).ok_or("")?;
-        let (on, sight) = (Arc::new(AtomicBool::new(false)), Arc::new(Sight::default()));
+        let (on, sight) = (Arc::new(AtomicBool::new(false)), Arc::new(Sight::new(self.world.journal.clone())));
         let gate = Gate { on: on.clone(), sight: sight.clone(), of: (self.world.source)(&window, sight.clone()) };
         let agreed = self.of(game).fetch.iter().filter(|f| *f.1).map(|f| f.0.clone()).collect();
         let options = Options { who: For::Player, state: self.state(game), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(game.into()), phone: self.world.phone, ours: Some(self.plugins.iter().filter(|p| p.1.is.is_ok() && p.1.origin.from == Via::Ours).map(|p| p.0.clone()).collect()) };
@@ -640,7 +641,7 @@ impl Program {
             "add" | "accept" | "refuse" | "use" | "delete" => return self.guest_order(open, v),
             "plaza" => { self.scan(); self.ask_later(); return self.plaza_opened() }
             "look" => return self.look(),
-            "draft" | "shot" | "unshot" | "send" | "seen" | "pack" | "logs" => return self.feedback_order(v),
+            "draft" | "shot" | "unshot" | "send" | "seen" | "pack" => return self.feedback_order(v),
             "calm" => { self.crashed = false; return Ok(()) }
             "quiet" => { self.kept.quiet = on; self.keep(); return Ok(()) }
             "read" => { self.quiet_notes(on); return Ok(()) }

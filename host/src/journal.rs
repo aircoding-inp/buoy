@@ -5,17 +5,20 @@
 //! kept: small pictures of what the plugins read, `kept.csv` that says when and where each was, and `play.txt`, so that
 //! `buoy-dev run <moment> <plugin> --play <moment>/play.txt` shows a plugin the same again.
 //!
+//! Beside it, in `data/routes`, each run has the way that the player went, with pictures of its own: route.rs.
+//!
 //! Never in it: a picture of the whole screen, the name of the player's account in Windows, where the program lies.
 //! Old runs go away by themselves.
 
 use crate::machine;
 use crate::picture::{Image, Rect, Shot};
+use crate::route::{self, Route};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, atomic::{AtomicIsize, Ordering::SeqCst}};
 use std::time::Duration;
 
@@ -55,12 +58,12 @@ impl Why {
 /// `text`: how everything stood; `open`: the screens that were open; `now`: pictures of this very moment.
 pub struct Moment { pub why: Why, pub text: String, pub open: Vec<String>, pub size: (u32, u32), pub now: Vec<Shot> }
 
-enum Line { Note { at: u64, who: String, text: String }, Piece { at: u64, size: (u32, u32), shot: Shot }, Moment(u64, Moment), Flush(Sender<()>), End(Sender<()>) }
+enum Line { Note { at: u64, who: String, text: String }, Piece { at: u64, size: (u32, u32), shot: Shot }, Moment(u64, Moment), Way { at: u64, text: String }, Stray { at: u64, shot: Shot }, Scene { at: u64, shot: Shot }, Visit { at: u64, place: String, how: &'static str }, Flush(Sender<()>), End(Sender<()>) }
 
 /// The way there, from any thread; the default leads nowhere. Nothing here waits for the disk.
 #[derive(Clone, Default)]
 pub struct Journal(Option<Arc<Desk>>);
-struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, clean: Clean, crashed: bool }
+struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, routes: PathBuf, clean: Clean, crashed: bool }
 
 impl Journal {
     /// Begins the log of this run in `<data>/logs`. `home`: the folder of the program.
@@ -70,15 +73,18 @@ impl Journal {
         let crashed = runs(&all).last().is_some_and(|r| broke_off(r)) && machine::fell();
         sweep(&all);
         let clock = Clock::new();
-        let name = clock.name(now_ms());
+        let begun = now_ms();
+        let name = clock.name(begun);
         let own = (0..100).map(|i| all.join(if i == 0 { name.clone() } else { format!("{name}-{i}") })).find(|p| std::fs::create_dir(p).is_ok()).ok_or(format!("{}: no folder for this run", all.display()))?;
         let clean = Clean::new(home);
-        let mut w = Writer { own: own.clone(), clean: clean.clone(), clock, head: head(), file: None, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, recent: VecDeque::new(), kept: vec![] };
+        let routes = data.join("routes");
+        let mut w = Writer { route: Route::new(routes.join(self::name(&own)), begun, clock.0), own: own.clone(), clean: clean.clone(), clock, head: head(), file: None, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, recent: VecDeque::new(), kept: vec![] };
         w.open()?;
         if crashed { w.line(now_ms(), "", "the run before this one ended by itself"); }
         let (send, inbox) = channel();
-        std::thread::Builder::new().name(WRITER.into()).spawn(move || w.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Journal(Some(Arc::new(Desk { send: Mutex::new(send), all, own, clean, crashed }))))
+        let old = routes.clone();
+        std::thread::Builder::new().name(WRITER.into()).spawn(move || { route::sweep(&runs(&old)); w.run(inbox) }).map_err(|e| e.to_string())?;
+        Ok(Journal(Some(Arc::new(Desk { send: Mutex::new(send), all, own, routes, clean, crashed }))))
     }
     pub fn on(&self) -> bool { self.0.is_some() }
     /// Whether the run before this one ended by itself.
@@ -94,24 +100,34 @@ impl Journal {
     /// What a plugin has read just now. It goes to the disk only with a moment.
     pub fn piece(&self, at: u64, size: (u32, u32), shot: Shot) { self.send(Line::Piece { at, size, shot }); }
     pub fn moment(&self, at: u64, m: Moment) { self.send(Line::Moment(at, m)); }
+    /// A line of the player's way, see route.rs; the minimap while he is not found; what he sees near a place, and which place that is.
+    pub fn way(&self, at: u64, text: String) { self.send(Line::Way { at, text }); }
+    pub fn stray(&self, at: u64, shot: Shot) { self.send(Line::Stray { at, shot }); }
+    pub fn scene(&self, at: u64, shot: Shot) { self.send(Line::Scene { at, shot }); }
+    pub fn visit(&self, at: u64, place: &str, how: &'static str) { self.send(Line::Visit { at, place: place.into(), how }); }
     fn wait(&self, l: impl FnOnce(Sender<()>) -> Line) { if self.on() { let (done, heard) = channel(); self.send(l(done)); let _ = heard.recv_timeout(Duration::from_secs(2)); } }
     /// All that was said until now is on the disk when this returns.
     pub fn flush(&self) { self.wait(Line::Flush); }
     /// The run ends as it should. Nothing after this is written.
     pub fn end(&self) { self.wait(Line::End); }
 
-    /// The runs of which there is a log, this one first, as many as are not larger than this in all; this one in any case.
+    /// The runs of which there is a log, this one first, as many as are not larger than this in all; this one in any case. Of the pictures
+    /// from their ways the newest, as many as are not larger than that together.
     pub fn runs(&self, most: u64) -> Vec<Run> {
         let Some(d) = &self.0 else { return vec![] };
         self.flush();
-        let mut sum = 0;
+        let (mut sum, mut seen) = (0, 0);
         runs(&d.all).into_iter().rev().map(|r| {
             let mut files: Vec<(String, PathBuf)> = vec![];
             for f in std::fs::read_dir(&r).into_iter().flatten().flatten().map(|f| f.path()) {
                 if f.is_dir() { files.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|g| (format!("{}/{}", name(&f), g.file_name().to_string_lossy()), g.path()))); } else { files.push((name(&f), f)); }
             }
+            let way = d.routes.join(name(&r));
+            files.extend(Some(way.join(route::FILE)).filter(|f| f.is_file()).map(|f| (name(&f), f)));
+            let mut scenes: Vec<_> = route::pictures(&way).into_iter().rev().take_while(|p| { seen += p.metadata().map_or(0, |m| m.len()); seen <= most }).map(|p| (name(&p), p)).collect();
+            scenes.reverse();
             files.sort();
-            Run { size: size(&r), name: name(&r), files }
+            Run { size: files.iter().map(|f| f.1.metadata().map_or(0, |m| m.len())).sum(), name: name(&r), files, scenes }
         }).enumerate().take_while(|(i, r)| { sum += r.size; *i == 0 || sum <= most }).map(|r| r.1).collect()
     }
 
@@ -131,8 +147,8 @@ impl Journal {
     pub fn clean(&self, text: &str) -> String { self.0.as_ref().map_or_else(|| text.into(), |d| d.clean.of(text)) }
 }
 
-/// Its name is its beginning; each file with its name in it.
-pub struct Run { pub name: String, pub files: Vec<(String, PathBuf)>, pub size: u64 }
+/// Its name is its beginning; each log file, and the route pictures apart, the oldest first.
+pub struct Run { pub name: String, pub files: Vec<(String, PathBuf)>, pub size: u64, pub scenes: Vec<(String, PathBuf)> }
 /// This moment, as folders and files are named.
 pub fn name_now() -> String { Clock::new().name(now_ms()) }
 
@@ -222,6 +238,7 @@ impl Clock {
 
 struct Held { at: u64, on: Rect, size: (u32, u32), png: Arc<[u8]> }
 struct Writer {
+    route: Route,
     own: PathBuf, clean: Clean, clock: Clock,
     /// The first lines of every file of the log.
     head: String,
@@ -236,12 +253,19 @@ struct Writer {
 
 impl Writer {
     fn run(mut self, inbox: Receiver<Line>) {
-        for l in inbox {
+        loop {
+            // What waits to be written of the way goes to the disk also when nothing more is said.
+            let l = match self.route.rests() { Some(t) => inbox.recv_timeout(t), None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let l = match l { Ok(l) => l, Err(RecvTimeoutError::Timeout) => { self.route.write(); continue; } Err(RecvTimeoutError::Disconnected) => return };
             match l {
                 Line::Note { at, who, text } => self.note(at, &who, &text),
                 Line::Piece { at, size, shot } => self.piece(at, size, &shot),
                 Line::Moment(at, m) => { let word = m.why.word(); if let Err(e) = self.moment(at, m) { self.line(at, "", &format!("{word}: the pictures could not be kept: {e}")); } }
-                Line::Flush(done) => { let _ = done.send(()); }
+                Line::Way { at, text } => self.route.line(at, &text),
+                Line::Stray { at, shot } => self.route.stray(at, &shot),
+                Line::Scene { at, shot } => self.route.scene(at, &shot),
+                Line::Visit { at, place, how } => self.route.visit(at, &place, how),
+                Line::Flush(done) => { self.route.write(); let _ = done.send(()); }
                 Line::End(done) => { self.line(now_ms(), "", END); CRASH.store(0, SeqCst); drop(self); let _ = done.send(()); return; }
             }
         }
@@ -337,6 +361,7 @@ fn png(s: &Shot) -> Result<Vec<u8>, String> {
 #[derive(Default)]
 pub struct Zip { out: Vec<u8>, list: Vec<u8>, count: u16 }
 impl Zip {
+    pub fn size(&self) -> usize { self.out.len() + self.list.len() }
     pub fn add(&mut self, name: &str, b: &[u8]) -> Result<(), String> {
         let mut crc = flate2::Crc::new();
         crc.update(b);
@@ -500,6 +525,11 @@ mod tests {
         let (next, old) = (Journal::begin(&f, Path::new("D:\\Buoy")).unwrap(), all[0].size);
         let names = |most: u64| next.runs(most).into_iter().map(|r| r.name).collect::<Vec<_>>();
         assert!(names(100 << 20).len() == 2 && names(100 << 20)[1] == run && names(old).len() == 1, "the newest first, as many as fit");
+        let way = f.join("routes").join(&run);
+        std::fs::create_dir_all(&way).unwrap();
+        for n in ["near-1.jpg", "lost-2.jpg", "near-10.jpg"] { File::create(way.join(n)).unwrap().set_len(40 << 20).unwrap(); }
+        let scenes = next.runs(100 << 20).into_iter().flat_map(|r| r.scenes).map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(scenes, ["lost-2.jpg", "near-10.jpg"], "of the pictures too the newest that fit, and no run is left out for them");
         next.end();
         std::fs::remove_dir_all(f).unwrap();
     }

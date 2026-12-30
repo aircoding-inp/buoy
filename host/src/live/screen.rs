@@ -102,6 +102,7 @@ impl Source for Screen {
         let front = self.always || unsafe { GetForegroundWindow() } == hwnd(w);
         (if front { Game::Front } else { Game::Covered }, self.size)
     }
+    fn free(&self, at: &Rect) -> bool { self.sight.game().is_some_and(|(_, game)| self.sight.is_free(&Rect { x: at.x + game.x, y: at.y + game.y, ..*at })) }
     fn take(&mut self, _: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
         let (_, game) = self.sight.game()?;
         if (game.w, game.h) != self.size { return None; }

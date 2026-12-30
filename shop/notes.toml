@@ -5,6 +5,23 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.3.5"
+title = "浮标 0.3.5"
+date = "2026-12-30"
+text = [
+    "更新和下载插件：断开自动重试，没下完的下次接着下，多了一条线路",
+    "运行日志会记下走过的路线，拿到或放弃一个目标时留一张附近的画面，点位不准更好查",
+]
+
+[[note]]
+title = "进出建筑"
+date = "2026-12-30"
+text = [
+    "白银之城：走进建筑以后，更不容易把你认到别处",
+    "白银之城：从建筑里出来，或者手机上丢了位置，找回来更快",
+]
+
+[[note]]
 title = "安卓版鸣潮修好了"
 date = "2026-12-30"
 text = [

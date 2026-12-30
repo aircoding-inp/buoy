@@ -17,8 +17,9 @@ type Res<T> = Result<T, String>;
 pub const OWN: [&str; 5] = ["src", "target", "Cargo.toml", "Cargo.lock", "README.md"];
 /// Plugins come over a network for files. That one takes no programs, so ours comes from two servers of pages: one that it is sent to, and
 /// GitHub's, which .github/workflows/pages.yml fills from the release. They know no tag: what is published has to be there before the list.
+/// Plugins lie on the first of the two as well: where jsDelivr does not get through, GitHub mostly does not either.
 /// `gcore`: the others may send a player in China who asks for a picture on to GitHub, where nobody follows.
-const PLUGINS: [&str; 4] = ["https://cdn.jsdelivr.net/gh/REPO@TAG", "https://gcore.jsdelivr.net/gh/REPO@TAG", "https://fastly.jsdelivr.net/gh/REPO@TAG", "https://raw.githubusercontent.com/REPO/TAG"];
+const PLUGINS: [&str; 5] = ["https://cdn.jsdelivr.net/gh/REPO@TAG", SITE, "https://gcore.jsdelivr.net/gh/REPO@TAG", "https://fastly.jsdelivr.net/gh/REPO@TAG", "https://raw.githubusercontent.com/REPO/TAG"];
 const PROGRAM: [&str; 2] = [SITE, "https://aircoding-inp.github.io/buoy"];
 
 fn read(p: &Path) -> Res<Vec<u8>> { std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())) }

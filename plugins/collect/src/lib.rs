@@ -6,7 +6,7 @@ mod route;
 
 use buoy::json::{self, Value, json};
 use buoy::overlay::{self, Panel};
-use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer, touch};
+use buoy::{Area, Corner, Event, Point, Settings, capture, facts, log, page, store, timer, touch};
 use data::{Few, Data, Spot};
 use ground::Ground;
 use route::{Mark, Marked, Photo, Route, Undone, View, What};
@@ -103,6 +103,7 @@ struct Collect {
     veiled: Option<bool>,
     /// What he chose or marked on the page is not counted yet. Many of these come at once, and some games have 70000 places.
     stale: bool,
+    visit: Option<(usize, bool)>,
 }
 
 buoy::plugin!(Collect);
@@ -135,7 +136,7 @@ impl buoy::Plugin for Collect {
             payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
             returned: words(&stored("returned")).collect(), recent: BTreeSet::new(), left: BTreeSet::new(), signs: BTreeMap::new(),
             areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), always: s.on("lock"), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
-            marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), veil: stored(VEIL) != json!(false), veiled: None, stale: false,
+            marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), veil: stored(VEIL) != json!(false), veiled: None, stale: false, visit: None,
         };
         c.load();
         c.ground();
@@ -219,7 +220,7 @@ impl Collect {
         let v: Value = json::from_str(value).unwrap_or_default();
         let (Some(id), Some(got)) = (v["id"].as_str().map(str::to_string), v["got"].as_bool()) else { return log(&format!("page mark: {value}")) };
         if !self.data.places.iter().any(|p| p.id == id) || self.got.contains(&id) == got { return }
-        if got { self.later.remove(&id); self.doubt.remove(&id); self.recent.insert(id.clone()); self.when.insert(id.clone(), now); self.got.push(id); }
+        if got { if self.visit.as_ref().is_some_and(|v| self.data.places[v.0].id == id) { self.finish_visit("taken"); } self.later.remove(&id); self.doubt.remove(&id); self.recent.insert(id.clone()); self.when.insert(id.clone(), now); self.got.push(id); }
         else { self.got.retain(|g| *g != id); self.doubt.insert(id); }
         self.keep();
         self.stale = true;
@@ -265,7 +266,9 @@ impl Collect {
         self.left = left;
         self.high = [("above", true), ("below", false)].into_iter().flat_map(|(key, up)| words(&v[key]).map(move |i| (i, up))).collect();
         if taken.is_empty() && self.doubt.len() == doubts { return }
-        self.route.seen_taken(now, &(0..self.data.places.len()).filter(|&i| taken.contains(&self.data.places[i].id)).collect::<Vec<_>>());
+        let places: Vec<usize> = (0..self.data.places.len()).filter(|&i| taken.contains(&self.data.places[i].id)).collect();
+        self.finish_if_taken(&places);
+        self.route.seen_taken(now, &places);
         for id in taken { self.recent.insert(id.clone()); self.later.remove(&id); self.when.insert(id.clone(), now); self.got.push(id); }
         self.keep();
         self.marked();
@@ -298,6 +301,7 @@ impl Collect {
         self.differs = differs;
         if new.is_empty() { if !same { self.pages(); } return }
         log(&format!("the game says that these are collected: {}", new.len()));
+        self.finish_if_taken(&new);
         self.route.seen_taken(now, &new);
         for id in new.into_iter().map(|i| d.places[i].id.clone()) { self.later.remove(&id); self.doubt.remove(&id); self.recent.insert(id.clone()); self.when.insert(id.clone(), now); self.got.push(id); }
         self.keep();
@@ -385,12 +389,27 @@ impl Collect {
     }
     fn count(&mut self) { if std::mem::take(&mut self.stale) { self.marked(); self.route.chosen(); } }
 
+    fn finish_visit(&mut self, how: &str) { let Some((i, _)) = self.visit.take() else { return }; capture::visit(&self.data.places[i].id, how); }
+    fn finish_if_taken(&mut self, places: &[usize]) { if self.visit.as_ref().is_some_and(|v| places.contains(&v.0)) { self.finish_visit("taken"); } }
+
+    fn trail(&mut self) {
+        let target = self.route.target();
+        if target != self.visit.as_ref().map(|v| v.0) {
+            if self.visit.is_some() { self.finish_visit("missed"); }
+            self.visit = target.map(|i| (i, false));
+        }
+        if let Some((i, near)) = &mut self.visit && !*near && self.route.near() {
+            capture::visit(&self.data.places[*i].id, "near");
+            *near = true;
+        }
+    }
+
     fn key(&mut self, now: u64, key: &str) {
         let d = self.data.clone();
         let id = |i: usize| d.places[i].id.clone();
         match key {
-            "collect" => for i in self.route.collect(now, &self.marked) { log(&format!("collected {}", id(i))); self.recent.insert(id(i)); self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
-            "later" => if let Some(i) = self.route.put_off() { log(&format!("later {}", id(i))); self.later.insert(id(i)); },
+            "collect" => { let target = self.route.target(); let places = self.route.collect(now, &self.marked); if target.is_some_and(|i| places.contains(&i)) { self.finish_visit("taken"); } for i in places { log(&format!("collected {}", id(i))); self.recent.insert(id(i)); self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); } },
+            "later" => if let Some(i) = self.route.put_off() { self.finish_visit("missed"); log(&format!("later {}", id(i))); self.later.insert(id(i)); },
             "undo" => match self.route.undo(now) {
                 Some(Undone::Collected { places, later }) => { log(&format!("not collected {}", places.iter().map(|&i| id(i)).collect::<Vec<_>>().join(", "))); self.got.retain(|g| !places.iter().any(|&i| d.places[i].id == *g)); self.doubt.extend(places.into_iter().map(id)); self.later.extend(later.into_iter().map(id)); }
                 Some(Undone::PutOff(i)) => { self.later.remove(&id(i)); }
@@ -453,6 +472,7 @@ impl Collect {
         if pose.is_some() { self.seen = now; }
         self.put_back(now, pose.as_ref().map(|p| &p.0));
         self.route.tick(now, pose, &self.marked);
+        self.trail();
         let mut again = self.route.next_change(now);
         let mut wake = |at: u64| again = Some(again.map_or(at, |a| a.min(at)));
         if let Some(since) = self.signs.values().min().filter(|s| *s + STAYS_MS > now) { wake(since + STAYS_MS); }

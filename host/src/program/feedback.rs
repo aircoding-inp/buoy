@@ -12,17 +12,18 @@ const TO: &str = "https://buoy-shop.pages.dev/feedback";
 /// Pictures, and the size of one: the page makes them smaller.
 const PICTURES: usize = 3;
 const PICTURE: usize = 5 << 20;
-/// Of the runs, the newest.
+/// Of the runs, the newest; and as much again of the pictures from their ways.
 const RUNS: u64 = 10 << 20;
 /// What the place where it goes takes at once.
 const MOST: usize = 32 << 20;
+/// For the list of files at its end.
+const ROOM: usize = 1 << 20;
 const LETTERS: usize = 4000;
 
 /// `draft.json`; the pictures lie beside it, numbered. `salt` is made anew for each.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Draft { text: String, contact: String, /// Without the log.
-    bare: bool, salt: String }
+struct Draft { text: String, contact: String, salt: String }
 
 #[derive(Default)]
 pub(super) struct Feedback {
@@ -34,8 +35,6 @@ pub(super) struct Feedback {
     why: Option<&'static str>,
     /// Its number, until the player has seen it.
     code: Option<String>,
-    /// The runs that the player is looking at.
-    shown: Vec<Run>,
 }
 
 /// From the thread that sends or packs.
@@ -51,14 +50,15 @@ impl Report {
         let contact = if self.draft.contact.is_empty() { String::new() } else { format!("联系方式 {}\n", self.draft.contact) };
         z.add("反馈.txt", format!("{}\n{contact}\n{}\n", self.about, self.draft.text).as_bytes())?;
         for (n, p) in &self.pictures { z.add(n, &std::fs::read(p).map_err(|e| format!("{n}: {e}"))?)?; }
-        // One that has just gone away is no reason to send nothing.
         for (n, f) in self.runs.iter().flat_map(|r| r.files.iter().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = std::fs::read(f) { z.add(&n, &b)?; } }
+        // The newest first, as many as go in with all the rest: he could not make it smaller himself.
+        for (n, f) in self.runs.iter().flat_map(|r| r.scenes.iter().rev().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = std::fs::read(f) { if z.size() + b.len() > MOST - ROOM { break; } z.add(&n, &b)?; } }
         Ok(z.end())
     }
     /// The same for the same words and pictures: if only the answer was lost, sending it again gives the number it has.
     fn ticket(&self) -> Result<String, String> {
         let mut h = Sha256::new();
-        for t in [&self.draft.salt, &self.draft.text, &self.draft.contact, &self.draft.bare.to_string()] { h.update((t.len() as u64).to_le_bytes()); h.update(t); }
+        for t in [&self.draft.salt, &self.draft.text, &self.draft.contact] { h.update((t.len() as u64).to_le_bytes()); h.update(t); }
         for (n, p) in &self.pictures { h.update(Sha256::digest(std::fs::read(p).map_err(|e| format!("{n}: {e}"))?)); }
         Ok(crate::seal::hex(&h.finalize()[..16]))
     }
@@ -112,21 +112,12 @@ impl Program {
 
     pub(super) fn feedback_order(&mut self, v: &Value) -> Result<(), String> {
         let t = |k: &str| v[k].as_str().unwrap_or_default();
-        let on = v["on"].as_bool().unwrap_or_default();
-        match t("do") {
-            "logs" => {
-                self.off_the_shelf("log/");
-                self.feedback.shown = if on { self.world.journal.runs(RUNS) } else { vec![] };
-                return Ok(());
-            }
-            // Its number was seen, or that it did not go.
-            "seen" => { (self.feedback.code, self.feedback.why) = (None, None); return Ok(()); }
-            _ => {}
-        }
+        // Its number was seen, or that it did not go.
+        if t("do") == "seen" { (self.feedback.code, self.feedback.why) = (None, None); return Ok(()); }
         // What goes is what the player saw when he sent it, and goes once.
         if self.feedback.sends.is_some() { return Ok(()); }
         match t("do") {
-            "draft" => { (self.feedback.draft.text, self.feedback.draft.contact, self.feedback.draft.bare) = (short(t("text")), short(t("contact")), !on); self.keep_draft() }
+            "draft" => { (self.feedback.draft.text, self.feedback.draft.contact) = (short(t("text")), short(t("contact"))); self.keep_draft() }
             "shot" => {
                 if self.feedback.pictures.len() >= PICTURES { return Ok(()); }
                 let b = unpack(t("data")).filter(|b| b.len() <= PICTURE && b.starts_with(&[0xff, 0xd8])).ok_or("这张图打不开")?;
@@ -179,7 +170,7 @@ impl Program {
         Report {
             draft: f.draft.clone(), about: format!("浮标 {} · {}{game}", env!("CARGO_PKG_VERSION"), if self.world.phone { "安卓" } else { "Windows" }),
             pictures: f.pictures.iter().enumerate().map(|(i, p)| (format!("截图-{}.jpg", i + 1), self.draft().join(p))).collect(),
-            runs: if f.draft.bare { vec![] } else { self.world.journal.runs(RUNS) },
+            runs: self.world.journal.runs(RUNS),
         }
     }
     pub(super) fn sent(&mut self, s: Sent) {
@@ -210,22 +201,51 @@ impl Program {
     pub(super) fn feedback_state(&self) -> Value {
         let f = &self.feedback;
         let pictures: Vec<Value> = f.pictures.iter().map(|p| { let name = format!("draft/{p}"); self.shelve(&name, self.draft().join(p)); json!({ "id": p, "image": name }) }).collect();
-        let runs: Vec<Value> = f.shown.iter().map(|r| {
-            let on = |n: &str| format!("log/{}/{n}", r.name);
-            for (n, p) in &r.files { self.shelve(&on(n), p.clone()); }
-            let of = |end: &str| r.files.iter().filter(|f| f.0.ends_with(end)).map(|f| on(&f.0)).collect::<Vec<_>>();
-            json!({ "id": r.name, "size": r.size, "texts": of(".txt").into_iter().filter(|t| t.matches('/').count() == 2).collect::<Vec<_>>(), "images": of(".png") })
-        }).collect();
-        json!({ "text": f.draft.text, "contact": f.draft.contact, "log": self.world.journal.on().then_some(!f.draft.bare), "pictures": pictures, "sends": f.sends, "why": f.why, "code": f.code, "runs": runs })
+        json!({ "text": f.draft.text, "contact": f.draft.contact, "pictures": pictures, "sends": f.sends, "why": f.why, "code": f.code })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::journal::Run;
     #[test]
     fn what_the_page_packs_is_unpacked() {
         let u = super::unpack;
         assert_eq!((u("/9j/"), u("TQ=="), u("TWE="), u("TWFu"), u("")), (Some(vec![0xff, 0xd8, 0xff]), Some(b"M".to_vec()), Some(b"Ma".to_vec()), Some(b"Man".to_vec()), Some(vec![])));
         assert_eq!(u("a b"), None);
+    }
+
+    #[test]
+    fn the_way_and_its_pictures_go_along() {
+        let root = std::env::temp_dir().join(format!("buoy-feedback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let route = root.join("route.txt");
+        let scene = root.join("near-1.jpg");
+        std::fs::write(&route, b"route").unwrap();
+        std::fs::write(&scene, b"scene").unwrap();
+        let run = Run { name: "20261230-010203".into(), files: vec![("route.txt".into(), route)], size: 5, scenes: vec![("near-1.jpg".into(), scene)] };
+        let with = Report { draft: Draft::default(), about: "about".into(), pictures: vec![], runs: vec![run] }.zip().unwrap();
+        assert!(with.windows("20261230-010203/route.txt".len()).any(|w| w == b"20261230-010203/route.txt"));
+        assert!(with.windows("20261230-010203/near-1.jpg".len()).any(|w| w == b"20261230-010203/near-1.jpg"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn too_many_pictures_never_keep_it_from_going() {
+        let root = std::env::temp_dir().join(format!("buoy-feedback-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // What cannot be packed any smaller.
+        let mut x = 1u64;
+        let b: Vec<u8> = (0..(12 << 20) / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect();
+        let scenes = (1..4).map(|i| { let (n, f) = (format!("near-{i}.jpg"), root.join(format!("near-{i}.jpg"))); std::fs::write(&f, &b).unwrap(); (n, f) }).collect();
+        let run = Run { name: "20261230-010203".into(), files: vec![], size: 0, scenes };
+        let z = Report { draft: Draft::default(), about: "about".into(), pictures: vec![], runs: vec![run] }.zip().unwrap();
+        assert!(z.len() <= MOST, "{}", z.len());
+        let has = |n: &str| z.windows(n.len()).any(|w| w == n.as_bytes());
+        assert_eq!((has("near-1.jpg"), has("near-2.jpg"), has("near-3.jpg")), (false, true, true), "the oldest stays here");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

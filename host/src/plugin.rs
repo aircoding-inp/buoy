@@ -384,6 +384,13 @@ impl capture::Host for Ctx {
         let r = self.call("capture.keep", || format!("{} x {}", shot.at.w, shot.at.h)).keep(&self.me, shot);
         self.noted("capture.keep", r).map(|_| ())
     }
+    fn visit(&mut self, place: String, how: String) -> Res<()> {
+        let mut h = self.call("capture.visit", || format!("{place} {how}"));
+        let known = words::VISITS.iter().find(|v| **v == how);
+        if known.is_none() && h.options.who == words::For::Developer { drop(h); return stop(words::unknown("visit", &how, words::VISITS)); }
+        h.visit(&self.me, &place, known.unwrap_or(&"left"));
+        Ok(())
+    }
 }
 
 impl capture::HostFrame for Ctx {

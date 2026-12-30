@@ -11,6 +11,7 @@ pub mod host;
 pub mod hub;
 #[cfg(target_os = "android")]
 pub mod java;
+pub mod jpeg;
 pub mod journal;
 pub mod keys;
 #[cfg(windows)]
@@ -34,6 +35,7 @@ pub mod picture;
 pub mod plugin;
 pub mod program;
 pub mod recording;
+pub mod route;
 pub mod seal;
 pub mod sheets;
 pub mod shop;

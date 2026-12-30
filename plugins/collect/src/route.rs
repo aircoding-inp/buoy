@@ -137,6 +137,7 @@ impl Route {
     /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
     fn reach(&self, i: usize) -> f64 { ARRIVE.max(self.d.places[i].within) }
     pub fn target(&self) -> Option<usize> { self.order.first().copied() }
+    pub fn near(&self) -> bool { self.near.is_some() }
     fn gate(&self) -> Option<usize> { self.d.gate_to(self.here.as_ref()?, self.target()?) }
 
     fn begin_leg(&mut self) {

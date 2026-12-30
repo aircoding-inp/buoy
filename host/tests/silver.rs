@@ -129,40 +129,69 @@ fn positions_told(by: f64) {
     assert!(part(&mut turns, 0.5) < 3.0 && known * 100 >= seen.len() * 96);
 }
 
-/// Something lies over the map in the minimap, not over its arrow and rim, between these moments of the recording.
-struct Covered { of: Recording, from: u64, to: u64 }
+/// Something lies over the map in the minimap, not over its arrow and rim, between these moments of the recording: something in colours on
+/// most of it, or the grey plan of a building, which takes the place of all of the map. All the time the wings of the north can be hidden too, as on a small screen.
+struct Covered { of: Recording, from: u64, to: u64, grey: bool, wingless: bool }
 impl Source for Covered {
     fn game(&mut self, now: u64) -> (Game, (u32, u32)) { self.of.game(now) }
     fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
         let mut all = self.of.take(now, parts)?;
-        if !(self.from..self.to).contains(&(now - BEGIN)) { return Some(all) }
+        let covered = (self.from..self.to).contains(&(now - BEGIN));
         for p in &mut all {
             for i in 0..p.at.w as usize * p.at.h as usize {
                 let (x, y) = (p.at.x + (i % p.at.w as usize) as i32, p.at.y + (i / p.at.w as usize) as i32);
-                if (34.0..88.0).contains(&(x as f64 - 253.7).hypot(y as f64 - 190.5)) { let v = 60 + ((x as u64 / 12 * 7 + y as u64 / 12 * 13 + now / 100 * 5) % 11 * 12) as u8; p.px[i * 4..i * 4 + 3].fill(v); }
+                // Beside the ring around the letter, on both sides.
+                let (a, b) = ((x as f64 - 254.8).abs(), y as f64 - 83.5);
+                if self.wingless && a.hypot(b) > 14.5 && a < 24.0 && b.abs() < 9.0 { let v = 40 + ((x * 7 + y * 13) % 5 * 30) as u8; p.px[i * 4..i * 4 + 3].fill(v); }
+                let (dx, dy) = (x as f64 - 253.7, y as f64 - 190.5);
+                // The four letters on the rim reach into the map.
+                let letter = (dx.abs().max(dy.abs()) - 107.0).hypot(dx.abs().min(dy.abs())) < 17.0;
+                if covered && !letter && (if self.grey { 22.0..100.0 } else { 34.0..88.0 }).contains(&dx.hypot(dy)) { let v = 60 + ((x as u64 / 12 * 7 + y as u64 / 12 * 13 + now / 100 * 5) % 11 * 12) as u8; p.px[i * 4..i * 4 + 3].copy_from_slice(&if self.grey { [v, v, v] } else { [v / 2, v, v] }); }
             }
         }
         Some(all)
     }
 }
+/// So long with that source, and what the plugin did: milliseconds and line.
+fn traced(source: Covered, plugin: &Path, long: u64) -> Vec<(u64, String)> {
+    let state = Folder::new("silver");
+    let mut h = host(source, plugin, &state);
+    let trace: Arc<Mutex<Vec<String>>> = Default::default();
+    let t = trace.clone();
+    h.hub().trace = Some(Box::new(move |l| t.lock().unwrap().push(l)));
+    h.step(long);
+    let all = trace.lock().unwrap();
+    all.iter().map(|l| ((l[..10].trim().parse::<f64>().unwrap() * 1000.0) as u64 - BEGIN % 100_000_000, l.clone())).collect()
+}
 /// He is found again as soon as he can be seen, and a phone, which needs seconds to look everywhere, does not do so for a short while.
+/// In a building, whose plan is grey, the city is not searched at all.
 #[test]
 fn something_over_the_minimap() {
     let Some((game, plugin)) = there() else { return };
-    for (long, everywhere) in [(500, false), (1500, false), (5000, true)] {
-        let state = Folder::new("silver");
-        let mut h = host(Covered { of: Recording::open(&game.join("recording")).unwrap().from(116_000), from: 5000, to: 5000 + long }, &plugin, &state);
-        let trace: Arc<Mutex<Vec<String>>> = Default::default();
-        let t = trace.clone();
-        h.hub().trace = Some(Box::new(move |l| t.lock().unwrap().push(l)));
-        h.step(5000 + long + 2000);
-        let trace: Vec<(u64, String)> = trace.lock().unwrap().iter().map(|l| ((l[..10].trim().parse::<f64>().unwrap() * 1000.0) as u64 - BEGIN % 100_000_000, l.clone())).filter(|l| l.0 >= 5000).collect();
+    std::thread::scope(|s| for (long, grey) in [(500, false), (1500, false), (5000, false), (5000, true)] { let (game, plugin) = (&game, &plugin); s.spawn(move || {
+        let of = Recording::open(&game.join("recording")).unwrap().from(116_000);
+        let trace: Vec<_> = traced(Covered { of, from: 5000, to: 5000 + long, grey, wingless: false }, plugin, 5000 + long + 2000).into_iter().filter(|l| l.0 >= 5000).collect();
+        let everywhere = long > 2000;
         let again = trace.iter().find(|l| l.1.contains("found again")).unwrap_or_else(|| panic!("covered for {long} ms, never found again; it logged {:?}", trace.iter().filter(|l| l.1.contains(" log ") || l.1.contains("position@1 taken")).collect::<Vec<_>>()));
-        println!("covered for {long} ms: {:?}", again);
+        println!("covered for {long} ms, grey {grey}: {:?}", again);
         assert!(again.0 <= 5000 + long + if everywhere { 1000 } else { 400 }, "covered for {long} ms, found again at {}", again.0);
         assert_eq!(trace.iter().any(|l| l.1.contains("near 0 within 0")), everywhere);
+        // The first pictures may be from just before.
+        if grey { assert!(!trace.iter().any(|l| (5300..5000 + long).contains(&l.0) && l.1.contains("atlas.locate city")), "{trace:?}"); }
         assert_eq!(trace.iter().any(|l| l.1.contains("position@1 taken back")), long > 600);
-    }
+    }); });
+}
+/// Where the wings of the north cannot be made out, only that letter is taken for it which is where the north always was.
+#[test]
+fn a_north_without_wings() {
+    let Some((game, plugin)) = there() else { return };
+    let of = Recording::open(&game.join("recording")).unwrap().from(116_000);
+    let trace = traced(Covered { of, from: 0, to: 0, grey: false, wingless: true }, &plugin, 10_000);
+    let places = trace.iter().filter(|l| l.1.contains("facts.publish position@1 {")).count();
+    let turns: Vec<usize> = trace.iter().filter(|l| l.1.contains("atlas.locate")).map(|l| l.1.split_once("turns [").unwrap_or_else(|| panic!("{}", l.1)).1.split(']').next().unwrap().split(',').count()).collect();
+    println!("{places} places; directions tried {turns:?}");
+    let first = turns.iter().position(|n| *n == 1).expect("never sure of the north");
+    assert!(places > 30 && (20..=25).contains(&first) && turns[..first].iter().all(|n| *n == 4) && turns[first..].iter().all(|n| *n == 1), "{turns:?}");
 }
 
 /// The open map, standing still, then moved by hand.

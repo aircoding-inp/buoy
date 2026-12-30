@@ -18,10 +18,10 @@ const SHOW = ':show';
 const MAP = ':map';
 
 /** What the host knows, and what only the window does. */
-let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null }, notes: { all: [], quiet: true }, guests: { all: [], now: null } };
+let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], sends: null, why: null, code: null }, notes: { all: [], quiet: true }, guests: { all: [], now: null } };
 const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', panel: '', more: new Set(), menu: '', recent: false, out: new Set(), where: '', last: '', back: false, ask: null, sure: null, key: null, set: false, said: 0, note: '', drag: false,
-  /** What the player writes to us: whether he does now, his words, and the run whose log he looks at. */
-  fb: false, words: '', contact: '', log: null, text: '',
+  /** What the player writes to us: whether he does now, and his words. */
+  fb: false, words: '', contact: '',
   /** A plugin by somebody else is to come in, and the address that the player writes for it. */
   add: false, repo: '',
   /** Of what is in the plaza, only what is for this game and for this. */
@@ -122,39 +122,28 @@ function notes() {
 
 /* ---- what the player tells us ---- */
 const PICTURES = 3;
-/** Words are put in by `fill`: what is drawn anew takes the caret away, and half a word from whoever writes Chinese. It is called when this
-    text is another: so the log says whose it is, though that is not seen. */
+/** Words are put in by `fill`: what is drawn anew takes the caret away, and half a word from whoever writes Chinese. */
 function feedback() {
   const f = M.feedback, busy = f.sends !== null, shut = `<button class="icon" data-feedback aria-label="关闭">${CROSS}</button>`;
   const box = (head, body, foot = '') => `<div class="dlg box2 look" role="dialog" aria-modal="true" aria-label="反馈" style="${look(S.view === 'game' ? game() : null)}"><header>${head}${shut}</header>${body}${foot && `<footer>${foot}</footer>`}</div>`;
   if (f.code) return box('<h2>反馈</h2>', `<div class="fill got">${svg(12, 10, 'M1 5l3.4 3.5L11 1', 'stroke-width="1.5"')}<h2>已收到</h2><p class="dim">编号 <span class="num">${esc(f.code)}</span></p></div>`, '<button class="btn big" data-feedback>完成</button>');
-  if (S.log !== null) {
-    const r = shownRun(), name = r => `${when(began_at(r.id))} · ${mb(r.size)}`;
-    return box(`<button class="icon" data-logs="" aria-label="返回">${LEFT}</button><h2>运行日志</h2>${f.runs.length > 1 ? `<select id="run" aria-label="运行日志">${f.runs.map(o => `<option value="${esc(o.id)}" ${o === r ? 'selected' : ''}>${name(o)}</option>`).join('')}</select>` : ''}`,
-      `<div class="fill scroll log" data-of="log">${r?.images.length ? `<div>${r.images.map(i => `<img src="shelf/${esc(i)}" alt="">`).join('')}</div>` : ''}<pre id="text" data-run="${esc(r?.id)}"></pre></div>`);
-  }
   const pics = f.pictures.map(p => `<span><img src="shelf/${esc(p.image)}" decoding="sync" alt="">${busy ? '' : `<button data-unshot="${esc(p.id)}" aria-label="移除">${SMALL}</button>`}</span>`).join('');
   return box('<h2>反馈</h2>', `<div class="fill scroll fb" data-of="fb"><textarea id="words" aria-label="反馈" maxlength="4000" placeholder="哪里不对，或者想要什么功能" ${busy ? 'readonly' : ''}></textarea>
    <div class="pics">${pics}${f.pictures.length < PICTURES && !busy ? `<button class="add" data-shot>${PLUS}添加截图</button>` : ''}</div>
-   <div class="row"><label for="contact">联系方式</label><input id="contact" maxlength="100" placeholder="QQ 号，选填" ${busy ? 'readonly' : ''}></div>
-   ${f.log === null ? '' : `<div class="row"><span>附上运行日志<button class="lnk" data-logs="1">查看</button></span>${lever(`data-log ${busy ? 'disabled' : ''}`, '附上运行日志', f.log)}</div>`}</div>`,
+   <div class="row"><label for="contact">联系方式</label><input id="contact" maxlength="100" placeholder="QQ 号，选填" ${busy ? 'readonly' : ''}></div></div>`,
     (noted() || (f.why && !busy ? `<p class="say bad" role="alert">${esc(f.why)}</p>` : '')) + (busy ? progress(f.sends, `发送中 ${percent(f.sends)}`) : f.why ? '<button class="btn big" data-do="pack">存成文件</button><button class="btn main big" id="post" data-post>重试</button>' : '<button class="btn main big" id="post" data-post>发送</button>'));
 }
-const shownRun = () => M.feedback.runs.find(r => r.id === S.log) || M.feedback.runs[0];
-/** A run is called after its beginning, as in 20261229-103000. */
-const began_at = id => { const n = id.match(/\d\d/g).map(Number); return new Date(n[0] * 100 + n[1], n[2] - 1, n[3], n[4], n[5], n[6]).getTime(); };
 function fill() {
-  const w = $('#words'), t = $('#text'), r = S.log !== null && shownRun();
+  const w = $('#words');
   if ($('#repo')) $('#repo').value = S.repo;
   if (w) { w.value = S.words; $('#contact').value = S.contact; }
   sendable();
-  if (t && r) { if (fill.of === r.id) t.textContent = S.text; else if (fill.asks !== r.id) { fill.asks = r.id; Promise.all(r.texts.map(u => fetch('shelf/' + u).then(a => a.text()))).then(all => { fill.asks = ''; S.text = all.join('\n'); fill.of = r.id; const t = $('#text'); if (t) t.textContent = S.text; }, () => { fill.asks = ''; }); } }
 }
 const sendable = () => { const b = $('#post'), f = $('#fetch'); if (b) b.disabled = !S.words.trim(); if (f) f.disabled = !S.repo.trim(); };
 /** Kept by the host, so that nothing is lost; not at every letter. */
 function keep(now) {
   clearTimeout(keep.timer); keep.timer = 0;
-  if (now) tell({ do: 'draft', text: S.words, contact: S.contact, on: M.feedback.log !== false }); else keep.timer = setTimeout(() => keep(true), 400);
+  if (now) tell({ do: 'draft', text: S.words, contact: S.contact }); else keep.timer = setTimeout(() => keep(true), 400);
 }
 const kept = () => { if (keep.timer) keep(true); };
 /** Drawn anew: smaller, and without what a camera writes into its files, such as the place. */
@@ -171,7 +160,7 @@ async function shots(files) {
 const file = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true });
 file.addEventListener('change', () => { shots([...file.files]); file.value = ''; });
 document.body.append(file);
-document.addEventListener('paste', e => { const all = [...e.clipboardData?.files || []].filter(f => f.type.startsWith('image/')); if (!S.fb || S.log !== null || M.feedback.sends !== null || M.feedback.code || !all.length) return; e.preventDefault(); shots(all); });
+document.addEventListener('paste', e => { const all = [...e.clipboardData?.files || []].filter(f => f.type.startsWith('image/')); if (!S.fb || M.feedback.sends !== null || M.feedback.code || !all.length) return; e.preventDefault(); shots(all); });
 
 /* ---- one game ---- */
 function page() {
@@ -323,7 +312,7 @@ function adding() {
 /** All there is, ours first, and by which game and which tag the player finds it. */
 function stock(act) {
   const s = M.shop, word = g => [...g.name.split(/[：:]/).pop()][0], small = l => l.filter(Boolean).map(esc).join(' · ');
-  const ours = s.games.flatMap(g => { const own = M.games.find(m => m.id === g.id) || g; return g.plugins.map(q => ({ games: [g.id], tags: q.tags, card: () => cover(own, word(g), g.picture || own.picture, S.ofgame ? q.name : g.name, small([S.ofgame ? '官方' : q.name, q.trial && '测试版']) + (q.why ? ' · <span class="bad">下载失败</span>' : ''), `<div class="do">${act(g, q)}</div>`, { title: q.versions }) })); });
+  const ours = s.games.flatMap(g => { const own = M.games.find(m => m.id === g.id) || g; return g.plugins.map(q => ({ games: [g.id], tags: q.tags, card: () => cover(own, word(g), g.picture || own.picture, S.ofgame ? q.name : g.name, small([S.ofgame ? '官方' : q.name, q.trial && '测试版']) + (q.why ? ' · <span class="bad">没下载完</span>' : ''), `<div class="do">${act(g, q)}</div>`, { title: q.versions }) })); });
   const others = [...M.guests.all].sort((a, b) => b.there - a.there).map(q => ({ games: q.games, tags: q.tags, card: () => theirs(q) }));
   // What cannot be used has no game and no tag.
   const bad = known => s.bad.filter(b => !!b.known === known).map(b => ({ games: [], tags: [], card: () => cover({ id: b.id }, known ? [...b.name][0] : '?', '', b.name, `<span class="bad">${known ? esc(b.why) : '读不出来'}</span>`, known ? `<button class="btn" data-delete="${esc(b.id)}">删除</button>` : '', { title: b.why }) }));
@@ -334,7 +323,7 @@ function plaza() {
   const act = (g, q) => {
     const at = `data-game="${esc(g.id)}" data-id="${esc(q.id)}"`, menu = `${g.id}/${q.id}`, more = q.there && q.listed ? `<button class="icon" data-menu="${esc(menu)}" aria-label="更多" aria-expanded="${S.menu === menu}">${DOTS}</button>${S.menu === menu ? `<div class="menu"><button data-remove ${at}>删除</button></div>` : ''}` : '';
     if (q.done !== null) return progress(q.done);
-    const get = q.there && !q.new ? '' : q.early ? '<span class="dim">先更新浮标</span>' : `<button class="btn main" data-get ${at} title="${esc(q.why || mb(q.size))}">${q.why ? '重试' : q.there ? '更新' : '下载'}</button>`;
+    const get = q.there && !q.new ? '' : q.early ? '<span class="dim">先更新浮标</span>' : `<button class="btn main" data-get ${at} title="${esc(q.why || mb(q.size))}">${q.why ? '继续下载' : q.there ? '更新' : '下载'}</button>`;
     return (get || `<button class="btn" data-enter="${esc(g.id)}">进入</button>`) + more;
   };
   const [ours, others] = stock(act), all = [...ours, ...others], games = [...new Set(all.flatMap(x => x.games))];
@@ -440,7 +429,7 @@ function back() {
 function leave() {
   if (S.add || M.guests.now || S.info) { DO.shut(); return true; }
   if (S.notes) { DO.notes(); return true; }
-  if (S.fb && !S.ask && !S.sure) { S.log !== null ? DO.logs({ logs: '' }) : DO.feedback(); return true; }
+  if (S.fb && !S.ask && !S.sure) { DO.feedback(); return true; }
   for (const [k, none] of [['ask', null], ['sure', null], ['menu', ''], ['set', false]]) if (S[k]) { S[k] = none; render(); return true; }
   if (S.recent) { S.out.size ? DO.none() : DO.recent(); return true; }
   return back();
@@ -481,7 +470,6 @@ const DO = {
   feedback: () => {
     kept(); S.fb = !S.fb; S.note = '';
     if (M.crashed) { M.crashed = false; tell({ do: 'calm' }); }
-    if (S.log !== null) { S.log = null; tell({ do: 'logs', on: false }); }
     // Once seen it is over: next time the page is for something new.
     if (!S.fb && (M.feedback.code || M.feedback.why)) mine(() => { M.feedback.code = M.feedback.why = null; tell({ do: 'seen' }); });
     render();
@@ -491,8 +479,6 @@ const DO = {
   read: () => mine(() => { M.notes.quiet = !M.notes.quiet; tell({ do: 'read', on: M.notes.quiet }); }),
   shot: () => file.click(),
   unshot: d => mine(() => { M.feedback.pictures = M.feedback.pictures.filter(p => p.id !== d.unshot); tell({ do: 'unshot', id: d.unshot }); }),
-  log: () => mine(() => { M.feedback.log = !M.feedback.log; keep(true); }),
-  logs: d => { kept(); S.log = d.logs ? '' : null; fill.of = null; tell({ do: 'logs', on: !!d.logs }); if (!d.logs) M.feedback.runs = []; render(); },
   post: () => { keep(true); S.note = ''; mine(() => { M.feedback.sends = 0; M.feedback.why = null; tell({ do: 'send' }); }); },
   settings: () => { S.set = !S.set; S.copied = false; render(); },
   copy: d => { navigator.clipboard?.writeText(d.copy).catch(() => {}); S.copied = true; render(); },
@@ -549,7 +535,7 @@ document.addEventListener('click', e => {
   // Some have `game`, `id`, `plugin` and `value` besides what they do.
   const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d, e);
 });
-document.addEventListener('change', e => { if (e.target.id === 'run') { S.log = e.target.value; return render(); } if (e.target.id === 'chart') return map.see(e.target.value); if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
+document.addEventListener('change', e => { if (e.target.id === 'chart') return map.see(e.target.value); if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
 /** Every change of a slider is painted anew by the host, so not more than it can keep up with. */
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; if (!send.timer) send.timer = setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {

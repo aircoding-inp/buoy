@@ -3,8 +3,8 @@
 //! The list names every file with its size and SHA-256, so it does not matter which server hands one over. The list itself is
 //! sealed with the maker's key: plugins run, and so does the program.
 //!
-//! A thread of its own fetches. Everything is put together in a folder beside the real one and moved there by `program.rs`, when
-//! all of it is there and right.
+//! A thread of its own fetches, several files at a time. Everything is put together in a folder beside the real one and moved there by
+//! `program.rs`, when all of it is there and right. Until then what has come waits in that folder, also over the end of the program.
 
 use crate::contract;
 use crate::files::{self, Far, Net};
@@ -16,6 +16,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -152,7 +155,7 @@ pub enum News {
 }
 pub enum Task {
     Look,
-    /// `have`: the folder with what is there now; files that stay the same are not fetched again.
+    /// `have`: the folder with what is there now; files that stay the same are not fetched again. `to` may have some from the last time.
     Get { what: String, package: Package, have: PathBuf, to: PathBuf },
     Data { what: String, all: Vec<Far>, to: PathBuf },
 }
@@ -171,8 +174,8 @@ pub fn worker(at: Address, net: Box<dyn Net>, tell: impl Fn(News) + Send + 'stat
             Task::Data { what, all, to } => { let new = crate::host::safely(|| again(&*net, &all, &to)).unwrap_or_else(|| Err("a mistake of the program".into())); tell(News::Data { what, new }); }
             Task::Get { what, package, have, to } => {
                 let mut told = Instant::now();
-                let got = crate::host::safely(|| get(&*net, &package, &have, &to, &mut |bytes| if told.elapsed() >= TELL { told = Instant::now(); tell(News::Coming { what: what.clone(), bytes }); })).unwrap_or_else(|| Err("a mistake of the program".into()));
-                tell(match got { Ok(()) => News::Here { what, version: package.version, folder: to }, Err(why) => { let _ = std::fs::remove_dir_all(&to); News::Failed { what, why } } });
+                let got = crate::host::safely(|| get(&*net, &package, &have, &to, PAUSE, &mut |bytes| if told.elapsed() >= TELL { told = Instant::now(); tell(News::Coming { what: what.clone(), bytes }); })).unwrap_or_else(|| Err("a mistake of the program".into()));
+                tell(match got { Ok(()) => News::Here { what, version: package.version, folder: to }, Err(why) => News::Failed { what, why } });
             }
         }
     });
@@ -222,28 +225,96 @@ pub fn look<L: List>(at: &Address, net: &dyn Net) -> Result<(L, Vec<u8>), String
 
 fn right(b: &[u8], f: &File) -> bool { seal::hex(&Sha256::digest(b)) == f.sha256 }
 
-fn get(net: &dyn Net, p: &Package, have: &Path, to: &Path, so_far: &mut dyn FnMut(u64)) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(to);
+/// How many files come at the same time.
+const AT_ONCE: usize = 4;
+/// How often every address is asked for a file; before it asks again it waits, the second time twice as long. No round begins after `LONG`:
+/// where nobody answers, each address takes its 15 seconds.
+const ROUNDS: u32 = 3;
+const PAUSE: Duration = Duration::from_secs(1);
+const LONG: Duration = Duration::from_secs(30);
+
+/// Fetches into `to` what is missing there. What has come and is right stays there, also if the rest does not come: the next time goes on
+/// from it. It is well only when every file of the package is there and right, and nothing else.
+fn get(net: &dyn Net, p: &Package, have: &Path, to: &Path, pause: Duration, so_far: &mut dyn FnMut(u64)) -> Result<(), String> {
     if p.files.is_empty() || p.size() > MOST { return Err("the list says nothing sensible".into()); }
-    let mut done = 0;
-    for f in &p.files {
-        let old = std::fs::read(have.join(&f.name)).ok().filter(|b| right(b, f));
-        let bytes = match old {
-            Some(b) => b,
-            None => {
-                let mut got = Err("no address".to_string());
-                for from in &p.from {
-                    got = net.get(&format!("{}/{}", from.trim_end_matches('/'), f.at), &mut |n| so_far(done + n)).and_then(|b| unpacked(b, f)).and_then(|b| if right(&b, f) { Ok(b) } else { Err("it is another file than the list says".into()) }).map_err(|e| format!("{}: {e}", f.name));
-                    if got.is_ok() { break; }
-                }
-                got?
-            }
-        };
-        files::put(&to.join(&f.name), &bytes)?;
-        done += f.size;
-        so_far(done);
+    only(to, Path::new(""), &p.files);
+    let mut there = vec![0; p.files.len()];
+    let mut lack = vec![];
+    for (i, f) in p.files.iter().enumerate() {
+        let old = |d: &Path| std::fs::read(d.join(&f.name)).ok().filter(|b| right(b, f));
+        if old(to).is_none() {
+            let Some(b) = old(have) else { lack.push(i); continue };
+            files::put(&to.join(&f.name), &b)?;
+        }
+        there[i] = f.size;
     }
-    Ok(())
+    so_far(there.iter().sum());
+    enum Step { Bytes(u64), Here, Not(String) }
+    let (next, failed, over) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+    // How often each address has failed since it last gave something: the one that fails least is asked first.
+    let fails = Mutex::new(vec![0u32; p.from.len()]);
+    let (tell, told) = channel();
+    let (mut left, mut why) = (lack.len(), vec![]);
+    let initial = AT_ONCE.min(lack.len());
+    let first = Arc::new(std::sync::Barrier::new(initial));
+    std::thread::scope(|s| {
+        for _ in 0..initial {
+            let tell = tell.clone();
+            let (lack, next, failed, over, fails, first) = (&lack, &next, &failed, &over, &fails, &first);
+            s.spawn(move || loop {
+                let task = next.fetch_add(1, Relaxed);
+                if task >= initial && over.load(Relaxed) { break; }
+                let Some(&i) = lack.get(task) else { break };
+                let f = &p.files[i];
+                let got = one(net, p, f, fails, over, pause, &mut |n| { let _ = tell.send((i, Step::Bytes(n))); });
+                // That nothing can be written is no fault of a server, and would be so for the next file too.
+                let put = got.map(|b| files::put(&to.join(&f.name), &b).inspect_err(|_| over.store(true, Relaxed)));
+                let step = match put {
+                    Ok(Ok(())) => Step::Here,
+                    // A missing file must not cancel files that have another usable address. Stop early only when the initial batch
+                    // found nothing at all, which avoids spending minutes retrying a package while every source is unavailable.
+                    Err(e) => { if task < initial { failed.fetch_add(1, Relaxed); } Step::Not(format!("{}: {e}", f.name)) }
+                    Ok(Err(e)) => Step::Not(e),
+                };
+                let _ = tell.send((i, step));
+                if task < initial {
+                    first.wait();
+                    if failed.load(Relaxed) >= initial || over.load(Relaxed) { over.store(true, Relaxed); break; }
+                }
+            });
+        }
+        drop(tell);
+        for (i, step) in told {
+            match step { Step::Bytes(n) => there[i] = there[i].max(n.min(p.files[i].size)), Step::Here => { there[i] = p.files[i].size; left -= 1; } Step::Not(e) => why.push(e) }
+            so_far(there.iter().sum());
+        }
+    });
+    if left == 0 { return Ok(()); }
+    Err(format!("{left} of {} files are missing; {}", p.files.len(), why.first().map_or("", |w| w)))
+}
+/// One file, from the first address that has it as the list says.
+fn one(net: &dyn Net, p: &Package, f: &File, fails: &Mutex<Vec<u32>>, over: &AtomicBool, pause: Duration, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+    let begun = Instant::now();
+    let fails = || fails.lock().unwrap_or_else(|e| e.into_inner());
+    let mut why = vec![String::from("not asked"); p.from.len()];
+    for round in 0..ROUNDS {
+        if round > 0 { if over.load(Relaxed) || begun.elapsed() > LONG { break; } std::thread::sleep(pause * round); }
+        let mut asked = vec![false; p.from.len()];
+        while let Some(i) = { let n = fails(); (0..asked.len()).filter(|i| !asked[*i]).min_by_key(|i| (n[*i], *i)) } {
+            asked[i] = true;
+            let got = net.get(&format!("{}/{}", p.from[i].trim_end_matches('/'), f.at), so_far).and_then(|b| unpacked(b, f)).and_then(|b| if right(&b, f) { Ok(b) } else { Err("it is another file than the list says".into()) });
+            match got { Ok(b) => { fails()[i] = 0; return Ok(b); } Err(e) => { fails()[i] += 1; why[i] = e; } }
+        }
+    }
+    Err(p.from.iter().zip(why).map(|(a, w)| format!("{}: {w}", a.split('/').nth(2).unwrap_or(a))).collect::<Vec<_>>().join(", "))
+}
+/// Takes out of a folder what is none of these files, such as what an earlier list had.
+fn only(folder: &Path, below: &Path, files: &[File]) {
+    for f in std::fs::read_dir(folder.join(below)).into_iter().flatten().flatten() {
+        let (at, name) = (f.path(), below.join(f.file_name()));
+        if at.is_dir() { only(folder, &name, files); let _ = std::fs::remove_dir(at); }
+        else if !files.iter().any(|f| Path::new(&f.name) == name) { let _ = std::fs::remove_file(at); }
+    }
 }
 fn unpacked(b: Vec<u8>, f: &File) -> Result<Vec<u8>, String> {
     if !f.at.ends_with(".z") { return Ok(b); }
@@ -299,8 +370,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
-
     struct Web(BTreeMap<String, Vec<u8>>, Mutex<Vec<String>>);
     impl Net for Web {
         fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
@@ -364,13 +433,117 @@ mod tests {
         let mut p = Package { version: "2".into(), from: vec!["https://bad".into(), "https://good/".into()], files: vec![f("same", "same", 4, b"same"), f("looks/new", "n", 3, b"new"), f("exe", "exe.z", packed.len(), b"program")] };
         let web = Web([("https://bad/n".to_string(), b"evil".to_vec()), ("https://good/n".to_string(), b"new".to_vec()), ("https://good/exe.z".to_string(), packed)].into(), Mutex::default());
         let mut last = 0;
-        get(&web, &p, &d.join("have"), &d.join("to"), &mut |n| last = n).unwrap();
+        get(&web, &p, &d.join("have"), &d.join("to"), Duration::ZERO, &mut |n| last = n).unwrap();
         assert_eq!((last, std::fs::read(d.join("to/looks/new")).unwrap(), std::fs::read(d.join("to/exe")).unwrap()), (p.size(), b"new".to_vec(), b"program".to_vec()));
         assert!(!web.1.lock().unwrap().iter().any(|u| u.ends_with("same")));
         put_folder(&d.join("to"), &d.join("have")).unwrap();
         assert!(d.join("have/exe").is_file() && !d.join("have/gone").exists() && !d.join("to").exists());
         p.files[1].sha256 = sha(b"another");
-        assert!(get(&web, &p, &d.join("have"), &d.join("to"), &mut |_| ()).unwrap_err().contains("another file"));
+        assert!(get(&web, &p, &d.join("have"), &d.join("to"), Duration::ZERO, &mut |_| ()).unwrap_err().contains("another file"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Many small files at these addresses, each of which answers as `how` says: the address, the file, and how often it was asked for it.
+    struct Line<F> { how: F, asked: Mutex<BTreeMap<String, u32>>, now: AtomicUsize, most: AtomicUsize }
+    impl<F: Fn(&str, usize, u32) -> Result<(), &'static str> + Send + Sync> Net for Line<F> {
+        fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+            let n = { let mut a = self.asked.lock().unwrap(); let n = a.entry(url.into()).or_insert(0); *n += 1; *n };
+            self.most.fetch_max(self.now.fetch_add(1, Relaxed) + 1, Relaxed);
+            std::thread::sleep(Duration::from_millis(3));
+            self.now.fetch_sub(1, Relaxed);
+            let (at, file) = url.strip_prefix("https://").unwrap().split_once('/').unwrap();
+            let i = file[1..].parse().unwrap();
+            so_far(1);
+            (self.how)(at, i, n).map(|()| content(i)).or_else(|e| if e == "another" { Ok(b"another".to_vec()) } else { Err(e.into()) })
+        }
+    }
+    fn line<F: Fn(&str, usize, u32) -> Result<(), &'static str>>(how: F) -> Line<F> { Line { how, asked: Mutex::default(), now: AtomicUsize::new(0), most: AtomicUsize::new(0) } }
+    impl<F> Line<F> { fn asked(&self) -> u32 { self.asked.lock().unwrap().values().sum() } fn of(&self, at: &str) -> u32 { self.asked.lock().unwrap().iter().filter(|(u, _)| u.contains(at)).map(|(_, n)| n).sum() } }
+    fn content(i: usize) -> Vec<u8> { format!("file {i}").into_bytes() }
+    fn many(n: usize) -> Package {
+        let files = (0..n).map(|i| File { name: format!("looks/{i}"), at: format!("f{i}"), size: content(i).len() as u64, sha256: sha(&content(i)) }).collect();
+        Package { version: "2".into(), from: ["https://a", "https://b", "https://c"].map(String::from).into(), files }
+    }
+    fn whole(to: &Path, n: usize) -> bool { (0..n).all(|i| std::fs::read(to.join(format!("looks/{i}"))).is_ok_and(|b| b == content(i))) && std::fs::read_dir(to.join("looks")).unwrap().count() == n && std::fs::read_dir(to).unwrap().count() == 1 }
+
+    #[test]
+    fn what_breaks_off_is_asked_for_again() {
+        let (d, p) = (folder("again"), many(28));
+        let get = |net: &dyn Net, to: &str| get(net, &p, &d.join("none"), &d.join(to), Duration::from_millis(5), &mut |_| ());
+        // Three files break off everywhere, the first time.
+        let net = line(|_, i, n| if n == 1 && [3, 9, 20].contains(&i) { Err("the connection broke off") } else { Ok(()) });
+        get(&net, "1").unwrap();
+        assert!(whole(&d.join("1"), 28) && (2..=4).contains(&net.most.load(Relaxed)), "{} at once", net.most.load(Relaxed));
+        // One address is dead, and one gives other files: only the third is right. It is soon asked first.
+        let net = line(|at, _, _| match at { "a" => Err("the server does not answer"), "b" => Err("another"), _ => Ok(()) });
+        get(&net, "2").unwrap();
+        assert!(whole(&d.join("2"), 28) && net.of("//a/") <= 8 && net.of("//b/") <= 8, "{:?}", net.asked.lock().unwrap());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn one_missing_file_does_not_stop_the_others() {
+        let (d, p) = (folder("one-missing"), many(28));
+        let net = line(|_, i, _| if i == 3 { Err("the file is gone") } else { Ok(()) });
+        let mut progress = vec![];
+        let why = get(&net, &p, &d.join("none"), &d.join("to"), Duration::ZERO, &mut |n| progress.push(n)).unwrap_err();
+        assert!(why.contains("looks/3"));
+        assert!((0..28).filter(|i| d.join(format!("to/looks/{i}")).is_file()).count() == 27);
+        assert!(progress.windows(2).all(|p| p[0] <= p[1]), "progress went backwards: {progress:?}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn initial_failures_use_missing_task_order() {
+        let (d, p) = (folder("initial-failures"), many(12));
+        let to = d.join("to");
+        for i in 0..4 { files::put(&to.join(format!("looks/{i}")), &content(i)).unwrap(); }
+        let net = line(|_, i, _| if i < 8 { Err("the first files are unavailable") } else { Ok(()) });
+        let why = get(&net, &p, &d.join("none"), &to, Duration::ZERO, &mut |_| ()).unwrap_err();
+        assert!(why.starts_with("8 of 12"), "{why}");
+        assert_eq!(net.of("/f8"), 0, "a later task was requested after the initial batch failed");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_next_time_goes_on_where_it_ended() {
+        let (d, p) = (folder("goes-on"), many(28));
+        let to = d.join("to");
+        let get = |net: &dyn Net, p: &Package| { let mut first = None; let r = get(net, p, &d.join("none"), &to, Duration::ZERO, &mut |n| { first.get_or_insert(n); }); (r, first.unwrap()) };
+        // One file is nowhere: all others come, and it is not well.
+        let net = line(|_, i, _| if i == 5 { Err("the server answers 404") } else { Ok(()) });
+        let (r, _) = get(&net, &p);
+        let why = r.unwrap_err();
+        assert!(why.starts_with("1 of 28") && why.contains("looks/5") && why.contains("a: the server answers 404, b: ") && !to.join("looks/5").exists(), "{why}");
+        // The program ended while it wrote, something of an earlier list is still there, and one file is spoilt.
+        for (f, t) in [("looks/6.part", "fi"), ("old/x", "x"), ("y", "y"), ("looks/7", "spoilt")] { files::put(&to.join(f), t.as_bytes()).unwrap(); }
+        let net = line(|_, _, _| Ok(()));
+        let (r, first) = get(&net, &p);
+        r.unwrap();
+        assert!(whole(&to, 28) && net.asked() == 2, "{:?}", net.asked.lock().unwrap());
+        assert_eq!(first, p.size() - p.files[5].size - p.files[7].size, "it begins with what is there");
+        // A later version keeps what is the same.
+        let mut later = many(28);
+        later.files[2] = File { name: "looks/2".into(), at: "f99".into(), size: 7, sha256: sha(&content(99)) };
+        later.files.pop();
+        let net = line(|_, _, _| Ok(()));
+        get(&net, &later).0.unwrap();
+        assert!(net.asked() == 1 && std::fs::read(to.join("looks/2")).unwrap() == content(99) && !to.join("looks/27").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nobody_there_is_soon_known() {
+        let (d, p) = (folder("nobody"), many(28));
+        for why in ["no such server, or no network", "another"] {
+            let net = line(|_, _, _| Err(why));
+            assert!(get(&net, &p, &d.join("none"), &d.join("to"), Duration::ZERO, &mut |_| ()).unwrap_err().starts_with("28 of 28"));
+            assert!(net.asked() <= AT_ONCE as u32 * ROUNDS * 3 && !d.join("to/looks").exists(), "{}", net.asked());
+        }
+        // Nothing can be written: that is no reason to ask everybody.
+        files::put(&d.join("full"), b"a file, no folder").unwrap();
+        let net = line(|_, _, _| Ok(()));
+        assert!(get(&net, &p, &d.join("none"), &d.join("full"), Duration::ZERO, &mut |_| ()).is_err() && net.asked() <= 2 * AT_ONCE as u32);
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.11;
+package overlay:plugin@0.3.12;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -65,6 +65,11 @@ interface capture {
   /// asks for it. At most an eighth of the game's picture.
   @since(version = 0.3.3)
   keep: func(what: borrow<frame>);
+  /// For the log as well: how a place looks that the player goes to, to see later whether it is where it is said to be. `near` once he is
+  /// about it, 15 m or so: from then on the host holds the last few pictures of the middle of the screen, small, as he walks there. Any
+  /// other word ends that: `taken` and `missed` write one of them down, `left` none, he only came by. One place at a time. The words are in names.md.
+  @since(version = 0.3.12)
+  visit: func(place: string, how: string);
   /// The game's interface keeps so far away from the left and right edge, as games on phones do because of the camera there; from 0 to 0.5.
   /// From then on every area and panel at a left or right corner lies so much further in, for all plugins. For a plugin that finds this
   /// out itself; the host does it with `inset` in plugin.toml if a screen is known by its looks.

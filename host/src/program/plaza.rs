@@ -11,6 +11,8 @@ const OLD_MS: u64 = 6 * 3600 * 1000;
 const STALE: Duration = Duration::from_secs(300);
 /// What the program itself is called among all that is fetched.
 const SELF: &str = "";
+/// Its folder beside those of the plugins, while it is being fetched.
+const PROGRAM: &str = "program";
 
 #[derive(Default)]
 pub(super) struct Shop {
@@ -49,7 +51,11 @@ impl Program {
             if self.listed(game, which).is_some() || !self.shop.art.contains_key(game) { self.shop.art.insert(game.into(), f); }
         }
         if let Some(p) = &self.world.program { shop::clean(p); }
-        let _ = std::fs::remove_dir_all(self.world.data.join("new"));
+        // What a download that broke off has left waits there for the next one.
+        for f in std::fs::read_dir(self.world.data.join("new")).into_iter().flatten().flatten() {
+            let n = f.file_name().to_string_lossy().into_owned();
+            if !(if n == PROGRAM { self.program_newer() } else { self.shop.list.plugin(&n).is_some() }) { let _ = std::fs::remove_dir_all(f.path()); }
+        }
     }
     fn task(&mut self, t: Task) -> Result<(), String> {
         if self.shop.tasks.is_none() {
@@ -173,7 +179,7 @@ impl Program {
             let package = package.ok_or("插件广场里没有它")?;
             all.push((p.clone(), package.size()));
             if self.shop.work.contains_key(&p) { continue; }
-            let to = self.world.data.join("new").join(if p == SELF { "program" } else { &p });
+            let to = self.world.data.join("new").join(if p == SELF { PROGRAM } else { &p });
             self.task(Task::Get { what: p.clone(), package, have, to })?;
             self.shop.work.insert(p, 0);
         }

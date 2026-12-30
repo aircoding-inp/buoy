@@ -80,6 +80,7 @@ fn draw() {
 }
 
 fn keep() {
+    capture::visit("example", "near");
     log(&format!("before {:?}", store::get("n")));
     log(&format!("set {:?}, {:?}", store::set("n", Some(b"12")), store::get("n")));
     log(&format!("there {}, {}", store::file("photos/001.jpg").is_ok(), store::file("nowhere.bin").is_ok()));

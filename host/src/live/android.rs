@@ -10,6 +10,7 @@ pub mod show;
 use crate::host::Source;
 use crate::hub::Game;
 use crate::java::{Arg, Thing, memory, side};
+use crate::journal::Journal;
 use crate::manifest::Window;
 use crate::picture::{Picture, Rect};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -21,6 +22,8 @@ pub type Number = isize;
 #[derive(Default)]
 pub struct Sight { game: Mutex<Option<(Number, Rect)>>, whole: AtomicBool }
 impl Sight {
+    /// On a phone there is nothing to write down of it.
+    pub fn new(_: Journal) -> Sight { Sight::default() }
     fn at(&self) -> MutexGuard<'_, Option<(Number, Rect)>> { self.game.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn game(&self) -> Option<(Number, Rect)> { *self.at() }
     /// None: it cannot be seen now.

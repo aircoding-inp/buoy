@@ -463,6 +463,46 @@ fn many_downloads_at_once() {
     p.end();
 }
 
+/// A new version of which one file cannot be had: the old one stays, and the next time, even after the program was closed, only that file comes.
+#[test]
+fn a_download_that_breaks_off_goes_on() {
+    let built = home();
+    let of = |id: &str, f: &str| std::fs::read(built.0.join("plugins").join(id).join(f)).unwrap();
+    let toml = |id: &str, version: &str| { let t = String::from_utf8(of(id, "plugin.toml")).unwrap(); let old = t.lines().find(|l| l.starts_with("version")).unwrap().to_string(); t.replace(&old, &format!("version = \"{version}\"")) };
+    let store = Store::new();
+    let list = |serial: u64, every: &str| { let new = store.plugin("every", every, &toml("every", every), &of("every", "plugin.wasm")); store.list(json!({ "serial": serial, "plugins": [store.plugin("place", "1.0", &toml("place", "1.0"), &of("place", "plugin.wasm")), new], "games": [{ "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }] }] })) };
+    let there = |v: &Value| offer(v, "silver", "every")["there"] == true && offer(v, "silver", "every")["done"].is_null();
+    let version = |home: &Folder| std::fs::read_to_string(home.0.join("plugins/every/plugin.toml")).unwrap().lines().find(|l| l.starts_with("version")).unwrap().to_string();
+    let (home, again) = (Folder::new("breaks-off"), Again::default());
+    list(1, "1.0");
+    let mut p = open_with(&home, &store, &again);
+    p.until("listed", |v| !offer(v, "silver", "every").is_null());
+    p.tell(json!({ "do": "get", "game": "silver", "id": "every" }));
+    p.until("there", there);
+
+    list(2, "1.1");
+    let toml = store.files.lock().unwrap().remove("https://shop.test/every/1.1@plugin.toml").unwrap();
+    // Nobody has a use for this any more.
+    home.put("data/new/gone/x", b"x");
+    p.tell(json!({ "do": "look" }));
+    p.until("news", |v| v["shop"]["news"] == 1);
+    p.tell(json!({ "do": "renew" }));
+    let v = p.until("told", |v| offer(v, "silver", "every")["why"].is_string());
+    assert!(offer(&v, "silver", "every")["why"].as_str().unwrap().contains("1 of 2 files") && offer(&v, "silver", "every")["there"] == true, "{v:#}");
+    assert!(version(&home).contains("1.0") && home.0.join("data/new/every/plugin.wasm").is_file());
+    p.end();
+
+    let mut p = open_with(&home, &store, &again);
+    p.until("news again", |v| v["shop"]["news"] == 1);
+    assert!(home.0.join("data/new/every/plugin.wasm").is_file() && !home.0.join("data/new/gone").exists());
+    // Now the server has only what was missing.
+    { let mut files = store.files.lock().unwrap(); files.remove("https://shop.test/every/1.1@plugin.wasm"); files.insert("https://shop.test/every/1.1@plugin.toml".into(), toml); }
+    p.tell(json!({ "do": "renew" }));
+    p.until("renewed", |v| v["shop"]["news"] == 0 && there(v));
+    assert!(version(&home).contains("1.1") && !home.0.join("data/new/every").exists());
+    p.end();
+}
+
 /// On a phone: only the game that its plugin knows there, no keys, and the program for phones.
 #[test]
 fn the_plaza_of_a_phone() {
@@ -722,10 +762,10 @@ fn a_player_tells_us_something() {
     let mut p = open_all(&home, &store, &Again::default(), false, j.clone(), shown.clone());
     p.tell(json!({ "do": "hello" }));
     let v = p.until("there", |v| v["feedback"].is_object());
-    assert_eq!(v["feedback"], json!({ "text": "", "contact": "", "log": true, "pictures": [], "sends": null, "why": null, "code": null, "runs": [] }));
+    assert_eq!(v["feedback"], json!({ "text": "", "contact": "", "pictures": [], "sends": null, "why": null, "code": null }));
     // Without words nothing goes.
     p.tell(json!({ "do": "send" }));
-    p.tell(json!({ "do": "draft", "text": "一直在定位", "contact": "12345", "on": true }));
+    p.tell(json!({ "do": "draft", "text": "一直在定位", "contact": "12345" }));
     // The first bytes of a JPEG are all that is looked at here.
     for data in ["/9j/AQ==", "/9j/Ag==", "/9j/Aw==", "/9j/BA=="] { p.tell(json!({ "do": "shot", "data": data })); }
     let v = p.until("three pictures", |v| v["feedback"]["pictures"].as_array().unwrap().len() == 3);
@@ -737,20 +777,11 @@ fn a_player_tells_us_something() {
     p.until("told that it is no picture", |v| v["says"][1] == "这张图打不开");
     p.tell(json!({ "do": "unshot", "id": "../../program.json" }));
 
-    // What goes along can be seen before.
-    p.tell(json!({ "do": "logs", "on": true }));
-    let v = p.until("the log", |v| v["feedback"]["runs"].as_array().unwrap().len() == 1);
-    let text = v["feedback"]["runs"][0]["texts"][0].as_str().unwrap();
-    assert!(String::from_utf8(buoy::page::page(&format!("shelf/{text}"), &p.shelf).unwrap().1).unwrap().starts_with("buoy "));
-    p.tell(json!({ "do": "logs", "on": false }));
-    p.until("no log", |v| v["feedback"]["runs"] == json!([]));
-    assert!(buoy::page::page(&format!("shelf/{text}"), &p.shelf).is_none());
-
     // No network; and sent twice while it goes, it goes once, as it was.
     *store.held.lock().unwrap() = "feedback";
     for _ in 0..2 { p.tell(json!({ "do": "send" })); }
     p.until("on its way", |v| v["feedback"]["sends"].as_f64().is_some_and(|s| s > 0.4));
-    p.tell(json!({ "do": "draft", "text": "else", "contact": "", "on": false }));
+    p.tell(json!({ "do": "draft", "text": "else", "contact": "" }));
     p.tell(json!({ "do": "unshot", "id": "1.jpg" }));
     *store.held.lock().unwrap() = "";
     let v = p.until("failed", |v| v["feedback"]["why"] == "没发出去");
@@ -764,7 +795,11 @@ fn a_player_tells_us_something() {
     assert!(text.contains("联系方式 12345\n\n一直在定位\n") && text.contains(env!("CARGO_PKG_VERSION")), "{text}");
     p.end();
 
-    // The next day it is still there.
+    // The next day it is still there, also as a program before 0.3.5 kept it, where the player could leave out the log.
+    let draft = data.join("feedback/draft/draft.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&draft).unwrap()).unwrap();
+    v["bare"] = true.into();
+    std::fs::write(&draft, v.to_string()).unwrap();
     let mut p = open_all(&home, &store, &Again::default(), false, j.clone(), shown.clone());
     p.tell(json!({ "do": "hello" }));
     let v = p.until("there again", |v| v["feedback"].is_object());
@@ -783,15 +818,15 @@ fn a_player_tells_us_something() {
     store.answers.lock().unwrap().push((200, r#"{"code":"K7M2"}"#));
     p.tell(json!({ "do": "send" }));
     let v = p.until("there", |v| v["feedback"]["code"] == "K7M2");
-    assert_eq!(v["feedback"], json!({ "text": "", "contact": "12345", "log": true, "pictures": [], "sends": null, "why": null, "code": "K7M2", "runs": [] }));
+    assert_eq!(v["feedback"], json!({ "text": "", "contact": "12345", "pictures": [], "sends": null, "why": null, "code": "K7M2" }));
     p.tell(json!({ "do": "seen" }));
     p.until("seen", |v| v["feedback"]["code"].is_null());
 
-    // Another one, without the log; the list says that it goes elsewhere.
+    // Another one; the list says that it goes elsewhere.
     store.list(json!({ "serial": 1, "feedback": "https://other.test/f" }));
     p.tell(json!({ "do": "look" }));
     p.until("looked", |v| v["shop"]["looks"] == false && v["shop"]["why"].is_null());
-    p.tell(json!({ "do": "draft", "text": "一直在定位", "contact": "12345", "on": false }));
+    p.tell(json!({ "do": "draft", "text": "一直在定位", "contact": "12345" }));
     store.answers.lock().unwrap().push((200, r#"{"code":"B3C4"}"#));
     p.tell(json!({ "do": "send" }));
     p.until("there", |v| v["feedback"]["code"] == "B3C4");
@@ -800,7 +835,8 @@ fn a_player_tells_us_something() {
     assert_eq!(sent.len(), 8);
     // The same is known again, also after a new start; another is not, though it says the same.
     assert!(sent[..7].iter().all(|s| s.1 == sent[0].1 && s.0 == "https://buoy-shop.pages.dev/feedback") && sent[7].1 != sent[0].1 && sent[7].0 == "https://other.test/f", "{:?}", sent.iter().map(|s| (&s.0, &s.1)).collect::<Vec<_>>());
-    assert_eq!(inside(&home, &sent[7].2, "").0, ["反馈.txt"]);
+    // The log goes along with each.
+    for s in &*sent { assert!(inside(&home, &s.2, "").0.iter().any(|n| n.ends_with("/log.txt"))); }
     let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
     assert!(t.contains("the feedback is there, number K7M2") && t.contains("! the feedback was not sent: no network") && !t.contains("12345") && !t.contains("一直在定位"), "{t}");
     j.end();
@@ -850,7 +886,8 @@ fn what_happened_can_be_sent() {
 
 /// The example that uses everything, as somebody's package.
 fn parcel(id: &str, version: &str, more: &str) -> Vec<u8> {
-    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"0.3.11\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
+    let interface = buoy::contract::version_text();
+    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"{interface}\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
     package::pack(&[("plugin.toml".to_string(), toml.into_bytes()), ("plugin.wasm".into(), std::fs::read(plugin("every").0.join("plugin.wasm")).unwrap())].into()).unwrap()
 }
 const KEY: &str = "[[key]]\nid = \"go\"\nname = \"Go\"\ndefault = \"Alt+G\"\n";
@@ -1009,7 +1046,7 @@ fn those_that_the_community_has() {
     let (home, store) = (home(), Store::new());
     let zip = parcel("mine", "1.0", KEY);
     store.files.lock().unwrap().insert("https://shop.test/others/packages/mine.zip".into(), zip.clone());
-    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": "0.3.11", "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
+    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": buoy::contract::version_text(), "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
     store.list(json!({ "serial": 1 }));
     store.others(json!({ "serial": 1, "plugins": [entry] }));
     // Nobody hears that the list cannot be had, and everything else goes on: the shop has nothing to complain of.
@@ -1044,7 +1081,7 @@ fn those_that_the_community_has() {
     p.until("deleted", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().all(|b| b["name"] != "mine")));
     assert!(!home.0.join("plugins/mine").exists() && std::fs::read_dir(home.0.join("data/covers")).unwrap().count() == 0);
     // Another file than the list says is none.
-    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": "0.3.11", "at": "packages/mine.zip", "size": 1, "sha256": "0" });
+    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": buoy::contract::version_text(), "at": "packages/mine.zip", "size": 1, "sha256": "0" });
     store.others(json!({ "serial": 3, "plugins": [wrong] }));
     p.tell(json!({ "do": "look" }));
     p.until("offered", |v| theirs(v, "other")["there"] == false);

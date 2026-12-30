@@ -1,87 +1,97 @@
-# 浮标 Buoy
+<div align="center">
+
+<img alt="浮标 Buoy" src="docs/banner.svg" width="100%" />
+
+<br>
+
+<a href="https://github.com/aircoding-inp/buoy/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/aircoding-inp/buoy?label=%E7%89%88%E6%9C%AC&color=f0cd84&labelColor=141b20"></a>
+<img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-f0cd84?labelColor=141b20">
+<a href="https://github.com/aircoding-inp/buoy/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/aircoding-inp/buoy/total?label=%E4%B8%8B%E8%BD%BD&color=f0cd84&labelColor=141b20"></a>
+<a href="https://github.com/aircoding-inp/buoy"><img alt="Stars" src="https://img.shields.io/github/stars/aircoding-inp/buoy?color=f0cd84&labelColor=141b20"></a>
+
+下一个宝箱在哪、有多远、怎么拿，不切屏就知道
+
+[下载](https://buoy-shop.pages.dev/) · [视频演示](https://www.bilibili.com/video/BV1bc2MzqEs6/) · [使用手册](docs/manual.md) · [写插件](https://github.com/aircoding-inp/buoy-plugin-template) · QQ 群 1134761752
+
+</div>
 
 > [!IMPORTANT]
-> **本项目完全免费，禁止售卖。花钱买到的都是倒卖，请马上退款并举报卖家。**
->
-> **QQ 交流群：1134761752**
+> **完全免费，禁止售卖。花钱买到的都是倒卖，请马上退款并举报卖家。**
 
-盖在游戏上面的一层指引。只看屏幕、只画自己的窗口；不注入，不读游戏内存，不发按键。功能都是插件，主程序不认识任何游戏。
+## 下载与安装
 
-第一个功能是全收集指引：上方显示下一个目标的方向和距离，小地图上画路径，打开的大地图上标出没收集的。收集记录可以存成文件，白银之城的能和网页地图 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 互相导入。
+到[下载页](https://buoy-shop.pages.dev/)或 [Releases](https://github.com/aircoding-inp/buoy/releases/latest) 下载。
 
-## 下载
+- **Windows**：解压到一个文件夹，运行 `buoy.exe`
+- **安卓**（测试版）：安卓 10 以上、64 位，直接安装
 
-到[下载页](https://buoy-shop.pages.dev/)下载，也可以从 [GitHub](https://github.com/aircoding-inp/buoy/releases/latest) 下载。Windows 版解压到一个文件夹，运行 `buoy.exe`，在插件广场里下载要用的游戏。安卓版是测试版，要安卓 10 以上、64 位，有 7 个游戏：白银之城、原神、鸣潮、终末地、蓝色星原、异环、燕云十六声，还没有无限暖暖和星穹铁道；开始时只共享游戏，地图上才会画路线（安卓 15 起）。
+打开后在插件广场选游戏，下载地图，点「开始」，回到游戏就能用。遇到问题看[使用手册](docs/manual.md)。
 
-程序、插件、地图数据各自更新：程序在右上角的设置里更新，插件在插件广场里更新，地图数据每天自动查一次，也可以在游戏的「游戏内显示」里点「更新」。进度在 `data` 文件夹里，更新和删除插件都不会丢。
+## 亮点功能
 
-从 0.1.0 升级：解压覆盖一次，以后在程序里更新。
+- **一路带着走**：屏幕上方是下一个目标的方向和距离，小地图上画出路线，拿完一个接着带你去下一个
+- **大地图一眼看全**：打开游戏的大地图，没收集的都标在上面
+- **自动记录**：拿到的自动记上，白银之城里记错了还会自动放回路线
+- **实景图和做法**：走近了就出现点位的照片，解谜怎么解、入口在哪，直接看
+- **探索迷雾**：白银之城哪里还没跑过，一个按键盖在大地图上
+- **和游戏对账**：读出游戏自己显示的收集数，告诉你每个地区还差几个
+- **只收想要的**：按地区和种类挑，不想去的稍后再去
+- **进度是你的**：收集记录能导出、导入，白银之城的还能和网页地图 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 互通
+- **插件随便加**：每个功能都是插件，谁都能写，填个 GitHub 地址就能装
 
-程序没有数字签名，Windows 可能会拦一下：点「更多信息」→「仍要运行」。只从上面两个地方下载。
+浮标靠看屏幕认出你在哪，操作始终在你自己手里。
 
-## 用之前
+## 支持的游戏
 
-- 这是第三方工具，和游戏官方无关。国服公告禁止使用第三方辅助工具，国际服禁止自动化工具，两边都没有提到叠加层。它会不会被处罚，不知道。
-- 我们自己只在一台电脑上用过：Windows 11，2560×1440，无边框窗口。
-- 安卓版只在模拟器里用过，没有在真手机上试过。
-- 在真游戏里用过的只有《白银之城》。标着「测试版」的，只拿网上公开的截图对过位置。
+| 游戏 | 实景图 | 自动记录 | 对账 | 安卓 |
+|---|:-:|:-:|:-:|:-:|
+| 白银之城 | ✓ | ✓ | | ✓ |
+| 原神 | ✓ | 神瞳 | | ✓ |
+| 鸣潮 | ✓ | 部分 | 部分 | ✓ |
+| 明日方舟：终末地 | | | ✓ | ✓ |
+| 崩坏：星穹铁道 | ✓ | | ✓ | |
+| 无限暖暖 | ✓ | 部分 | ✓ | |
+| 蓝色星原：旅谣 | | 部分 | | ✓ |
+| 异环 | 部分 | 部分 | | ✓ |
+| 燕云十六声 | ✓ | | | ✓ |
 
-## 反馈问题
+除白银之城外都是测试版。各个游戏还缺什么，见[使用手册](docs/manual.md#各个游戏)。
 
-点右上角的「反馈」，写下问题，可以附上截图，点「发送」，会得到一个编号。位置不对时先按一下 `Alt+Shift+J`，当时的画面会留在日志里。发不出去时可以存成文件，发到 QQ 群。
+## 加入我们
 
-只有点了「发送」才会上传：你写的字、联系方式、截图，和运行日志（可以关掉）。它们经过 Cloudflare 到我们自己的服务器，只用来查问题，服务器上最多放 30 天。不发送，日志就只在自己电脑上。
+- **反馈问题**：点软件右上角的「反馈」，或者来 QQ 群 1134761752、提 [Issue](https://github.com/aircoding-inp/buoy/issues)
+- **写插件**：从[插件样板](https://github.com/aircoding-inp/buoy-plugin-template)开始，教程在里面；写好后到[社区插件](https://github.com/aircoding-inp/buoy-plugins)申请收录，所有人都能搜到
+- **改主程序**：代码在哪、怎么编译，见[开发指南](docs/develop.md)
 
-日志里有版本、显卡和分辨率、运行经过、耗时，以及出错时的小地图小图；在打开的大地图上按键时，留的是地图那一块。没有整屏截图、账号和用户名。发之前可以点「查看」。
+## 致谢
 
-## 地图数据
+### 地图数据
 
-第一次进入一个游戏时点「下载」。程序直接从下面这些地方下载，只存在自己电脑上，这里不转存。
+点位、底图和图标由程序直接从原处下载到你的电脑，这个仓库里没有。感谢这些项目：
 
-| 游戏 | 点位 | 已知的缺口 |
-|---|---|---|
-| 白银之城 | [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)，图标来自[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion) | |
-| 原神 | 官方大地图，随官方更新；每个点的说明来自 [genshin-map-data](https://github.com/kxxoling/genshin-map-data)（MIT） | 地下有三分之一认不出位置；小地图要设成固定朝北 |
-| 鸣潮 | 官方大地图，随官方更新 | |
-| 终末地 | 官方大地图，随官方更新；谷地像差的底图来自 [Endfield-Map-CLS](https://github.com/Lemon-miaow/Endfield-Map-CLS)（MIT） | |
-| 崩坏：星穹铁道 | [StarRailMap](https://github.com/CodeNomad42-0/StarRailMap) 保存的官方地图 | 没有千星城；星穹列车、晖长石号、以太战线等几处认不出位置 |
-| 无限暖暖 | 官方大地图，随官方更新 | 没有星海和家园 |
-| 蓝色星原：旅谣 | [素素地图](https://lsxy.susudesu.com)（CC BY-NC 4.0），随它更新 | |
-| 燕云十六声 | [17173 大地图](https://map.17173.com/yysls)，底图来自官网 | 没有猫戏和碧水；秦川和皇宫里还认不出位置 |
-| 异环 | [MaaNTE-Map](https://github.com/Maa-NTE/MaaNTE-Map)（AGPL-3.0），泊暮区和东岛的底图来自 [MapSource](https://github.com/Maa-NTE/MapSource) | 实景图只有丢失的钱包有 |
+- 白银之城：[Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)、[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion)
+- 原神：官方大地图、[genshin-map-data](https://github.com/kxxoling/genshin-map-data)
+- 明日方舟：终末地：官方大地图、[Endfield-Map-CLS](https://github.com/Lemon-miaow/Endfield-Map-CLS)
+- 崩坏：星穹铁道：[StarRailMap](https://github.com/CodeNomad42-0/StarRailMap) 保存的官方地图
+- 鸣潮、无限暖暖：官方大地图
+- 蓝色星原：旅谣：[素素地图](https://lsxy.susudesu.com)（CC BY-NC 4.0）
+- 异环：[MaaNTE-Map](https://github.com/Maa-NTE/MaaNTE-Map)（AGPL-3.0）、[MapSource](https://github.com/Maa-NTE/MapSource)
+- 燕云十六声：[17173 大地图](https://map.17173.com/yysls)、官网
 
-绝区零没有插件：没有找到公开的收集点位坐标。
+### 参考过的项目
 
-游戏的图片也一样：程序从官网或官方商店页下载，只存在自己电脑上，版权归各游戏公司。地址在 [shop/games.toml](shop/games.toml) 里。不想用，可以在「游戏内显示」里换成自己的图。
+[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion)的路线规划、[Whimbox](https://github.com/nikkigallery/Whimbox) 的小地图测量，完整名单见 [NOTICE.md](NOTICE.md)。
 
-## 写插件
+### 贡献者
 
-谁都能写，一个插件一个 GitHub 仓库：从[插件样板](https://github.com/aircoding-inp/buoy-plugin-template)开始，教程在里面。写好后在「插件广场」点「导入插件」，填仓库地址；想让更多人用，到[社区插件](https://github.com/aircoding-inp/buoy-plugins)申请收录。这部分还在测试期，接口到 1.0 会再变一次。
+感谢每一位反馈问题、写代码的朋友。
 
-导入的插件没有人审核过，只安装你信任的。插件看得到游戏画面，不能按键、不能读写你的文件；只能从安装前列出的地址下载。
+[![贡献者](https://contrib.rocks/image?repo=aircoding-inp/buoy)](https://github.com/aircoding-inp/buoy/graphs/contributors)
 
-## 从哪里看起
+## 声明
 
-- [interface/](interface/)：插件接口、名字表、插件清单、外观
-- [plugins/](plugins/)：各个游戏、全收集指引、写插件用的库、新插件的样板、例子
-- [shop/games.toml](shop/games.toml)：插件广场里列出的游戏
-- [host/](host/)：主程序 `buoy`，和给写插件的人用的 `buoy-dev`
-- [docs/plan.md](docs/plan.md)：方案、性能实测、步骤；[docs/interface-notes.md](docs/interface-notes.md)：写主程序时要顾到的
-- [tools/framecheck/](tools/framecheck/)：测叠加层和截图会不会让游戏变卡
+- 软件按 [PolyForm Noncommercial 1.0.0](LICENSE.md) 开放源代码：可以学习、修改、分发，不能商用。写插件要用的 `interface/`、`plugins/library`、`plugins/template`、`plugins/examples` 是 MIT，你的插件用什么许可由你定。
+- 这是玩家自制的第三方工具，和各游戏官方无关。白银之城国服公告禁止使用第三方辅助工具，用了会不会被处罚，我们不知道。
+- 游戏的名字、图片版权归各游戏公司。
 
-## 编译
-
-要 Windows 和 Rust，插件还要 `rustup target add wasm32-unknown-unknown`。
-
-```powershell
-cd host
-cargo test
-cargo build --release
-target\release\buoy-dev pack <文件夹> ../plugins/silver ../plugins/collect
-```
-
-最后一条把程序和插件放进一个文件夹，运行其中的 `buoy.exe`。进度和设置在它的 `data` 里。
-
-## 许可
-
-[PolyForm Noncommercial 1.0.0](LICENSE.md)：可以学习、研究、修改、分发，不能商用。写插件要用的 `interface/`、`plugins/library`、`plugins/template`、`plugins/examples` 是 MIT，你的插件用什么许可由你定。引用的他人成果见 [NOTICE.md](NOTICE.md)。
+如果浮标帮到了你，点一个 Star 吧，就在网页右上角。

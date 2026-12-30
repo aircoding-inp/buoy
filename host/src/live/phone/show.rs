@@ -64,7 +64,8 @@ pub fn run(s: &Arc<Shared>, sight: &Arc<Sight>, how: Options) {
         }
         // Where plugins read is known only while they are awake; it changes with what is on the screen.
         let (front, now, reads) = {
-            let h = s.hub();
+            let mut h = s.hub();
+            h.whole = sight.sees_us();
             let front = h.game == Game::Front;
             if scene.as_ref().is_none_or(|s| s.serial != h.drawn) { scene = Some(h.scene()); }
             moving &= front;

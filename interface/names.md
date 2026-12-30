@@ -53,6 +53,17 @@ How high each is in units of `area`, in the look a game has at first; a Chinese 
 | outline | `pick`, take this one · `drop`, leave it: darkened |
 | mark, its image on a disc, 64 pixels with a clear ground are enough | `stop` 0.019, a place to go to · `next` 0.024, the one to go to now; if it lies outside a view it is held at the edge · `way` 0.017, an entrance to another level |
 
+## Visits
+
+What `capture.visit` says of a place (0.3.12). An unknown word counts as `left`.
+
+| how | |
+|---|---|
+| `near` | he is about it now |
+| `taken` | he has it |
+| `missed` | he was about it for long and does not have it, or puts it off |
+| `left` | he went on, or it is no longer the one he goes to |
+
 ## Facts
 
 A plugin may give facts of its own, which need no word here: `<its id>.<name>@<number>`, such as `weather.sky@1`, with a to z, 0 to 9 and - in the name. Any plugin can read them. What stands here as "by the game's plugin" is given only by the plugin that brings the game, and if there is an official one for it, by that.

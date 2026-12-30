@@ -34,7 +34,7 @@ buoy-dev record <title of the game's window> <folder> [--for <seconds>] [--every
     Pictures of the window, twice a second for half a minute, for `run`. They stay in the folder.
 buoy-dev pack <folder> [<plugin>...]
     Builds these plugins and puts them there with the program, ready to be started. What is kept in the folder stays.
-buoy-dev window <recording> <folder> [--shop <shop>] [--community <list> --key <public half>] [--github <folder>] [--feedback <address>]
+buoy-dev window <recording> <folder> [--shop <shop>] [--community <list> --key <public half>] [--github <folder>] [--feedback <address>] [--server <address>]
     Opens the program's window on a folder made with `pack`, with a recording in place of the game. Nothing is drawn over it.
     --shop            the shop as `stock` has made it in a folder, not the one on the network
     --community       plugins by others as `community` has made it in a folder, and the half of its key that `key` has printed
@@ -127,7 +127,8 @@ fn key(file: &Path) -> Result<(), String> {
 
 /// What is in folders here and a place on this PC for what is sent, if they are given; everything else from the network.
 #[derive(Clone, Default)]
-struct Instead { shop: Option<PathBuf>, community: Option<PathBuf>, github: Option<PathBuf> }
+struct Instead { shop: Option<PathBuf>, community: Option<PathBuf>, github: Option<PathBuf>, /// A server on this PC that is asked for everything, https://host/x as /host/x there.
+    server: Option<String> }
 struct Near(Https, Instead, Option<(Https, String)>);
 impl Near {
     /// A package on the GitHub in a folder: where it is, if `url` is there. Everything else on GitHub is not there.
@@ -147,6 +148,7 @@ impl Near {
 }
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+        if let Some(s) = &self.1.server { return Https::here()?.get(&format!("{s}/{}", url.trim_start_matches("https://")), so_far); }
         let below = |repo: &str| url.split_once(repo).and_then(|t| t.1.trim_start_matches(['@', '/']).split_once('/')).map(|t| t.1);
         let all = [(&self.1.shop, buoy::shop::name(url)), (&self.1.community, below("aircoding-inp/buoy-plugins")), (&self.1.github, url.strip_prefix("https://release-assets.githubusercontent.com/"))];
         let Some((folder, name)) = all.iter().find_map(|(f, n)| f.as_ref().zip(*n)) else { return self.0.get(url, so_far) };
@@ -166,7 +168,7 @@ fn window(recording: PathBuf, home: PathBuf, more: &[&str]) -> Result<(), String
     let (mut instead, mut feedback, mut half) = (Instead::default(), None, None);
     for m in more.chunks(2) { match m {
         ["--shop", s] => instead.shop = Some(s.into()), ["--community", s] => instead.community = Some(s.into()), ["--github", s] => instead.github = Some(s.into()),
-        ["--key", k] => half = Some(*k), ["--feedback", a] => feedback = Some(a.to_string()), _ => return Err(format!("what is {}?", m.join(" "))),
+        ["--server", a] => instead.server = Some(a.to_string()), ["--key", k] => half = Some(*k), ["--feedback", a] => feedback = Some(a.to_string()), _ => return Err(format!("what is {}?", m.join(" "))),
     } }
     let community = match half { Some(k) => Some(community::at(k).ok_or("--key: 128 hexadecimal digits, as `key` prints them")?), None => community::ours() };
     let net = move || -> Result<Box<dyn buoy::files::Net>, String> { let to = feedback.clone().map(|a| Https::here().map(|h| (h, a))).transpose()?; Ok(Box::new(Near(Https::new()?, instead.clone(), to))) };
