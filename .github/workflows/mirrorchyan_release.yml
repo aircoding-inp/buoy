@@ -1,0 +1,47 @@
+name: mirrorchyan_release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        default: ''
+        required: false
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  mirrorchyan:
+    if: ${{ github.repository_owner == 'aircoding-inp' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: win
+            arch: x64
+            filename: 'buoy-*-windows-x64.zip'
+          - os: android
+            arch: arm64
+            filename: 'buoy-*.apk'
+          - os: win
+            arch: ''
+            filename: 'buoy-dev.exe'
+
+    steps:
+      - uses: MirrorChyan/uploading-action@0d792b7437b9e7266cbf8396528576dd9caf0922 # v1
+        with:
+          filetype: latest-release
+          filename: ${{ matrix.filename }}
+          mirrorchyan_rid: buoy
+          tag: ${{ inputs.tag }}
+
+          os: ${{ matrix.os }}
+          arch: ${{ matrix.arch }}
+
+          owner: aircoding-inp
+          repo: buoy
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}

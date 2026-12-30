@@ -1,0 +1,30 @@
+name: mirrorchyan_release_note
+
+on:
+  workflow_dispatch:
+    inputs:
+        tag:
+            default: ''
+            required: false
+  release:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  mirrorchyan:
+    if: ${{ github.repository_owner == 'aircoding-inp' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - id: uploading
+        uses: MirrorChyan/release-note-action@5bf59f3b46948f2cfd10d55996110834c33cdee0 # v1
+        with:
+          mirrorchyan_rid: buoy
+          version_name: ${{ inputs.tag }}
+
+          owner: aircoding-inp
+          repo: buoy
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}
