@@ -1,6 +1,6 @@
 id = "genshin"
 name = "原神"
-version = "0.1.3"
+version = "0.1.4"
 interface = "0.3.11"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1"]
