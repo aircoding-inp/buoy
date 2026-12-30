@@ -11,6 +11,7 @@ impl Plugin for Unruly {
     fn start(_: u64, settings: Settings) -> Self {
         let act = settings.get("act").to_string();
         if act == "loop at start" { forever(); }
+        if act == "panic at start" { panic!("this is part of the test"); }
         match act.as_str() {
             "size at start" => log(&format!("size {:?} look {}", capture::size(), capture::look(AREA).is_some())),
             "read at start" => log(&format!("read {}", facts::read("places@1").is_some())),

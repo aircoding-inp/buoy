@@ -2,7 +2,7 @@
 //! the ground. So as long as it is known where he is, only those that lie there are compared, and the one that is most like the minimap
 //! is where he is. All of them are looked through only when he is not on the ground: from afar and then closer if there is a map between the
 //! small and the large one, as `Fine` in lib.rs does, or else a few at a time on the small map. With such a map it also tells the floors he is at.
-use crate::{Busy, ENOUGH, Game, Grid, How, LEAD, PROVEN, Reader, SIDE, SLACK, SPEED, STAYS, Seen, Window, keep};
+use crate::{Busy, ENOUGH, Game, Grid, How, LEAD, PICTURE, PRINTS, PROVEN, Reader, SIDE, SLACK, SPEED, STAYS, Seen, Window, keep};
 use buoy::{Point, atlas, timer};
 
 /// As many lie in one spot at most: an old dam has fourteen.
@@ -65,9 +65,15 @@ impl<G: Game> Reader<G> {
     /// What lies where he is, if there is more than one.
     pub(crate) fn lies_here(&mut self, now: u64, s: Seen) {
         if self.inside.outside == self.charts.len() || self.inside.spot.is_some_and(|(chart, x, y)| self.charts[chart].world() == self.charts[s.chart].world() && buoy::far(x - s.x, y - s.y) < MOVES_ON) { return }
-        self.inside.spot = Some((s.chart, s.x, s.y));
-        let mut here: Vec<usize> = (0..self.charts.len()).filter(|c| *c == s.chart || self.floors(*c, s.chart)).filter(|c| self.close(*c).is_some_and(|g| { let p = g.pixel(s.x, s.y); (0.0..g.size.0 as f64).contains(&p.x) && (0.0..g.size.1 as f64).contains(&p.y) })).take(FILES.len()).collect();
+        let mut here: Vec<usize> = (0..self.charts.len()).filter(|c| *c == s.chart || self.floors(*c, s.chart)).collect();
+        here.retain(|c| self.reaches_to(*c, s.x, s.y));
         if here.len() < 2 { here.clear(); }
+        self.lay(now, s, here);
+    }
+    fn reaches_to(&self, chart: usize, x: f64, y: f64) -> bool { self.close(chart).is_some_and(|g| { let p = g.pixel(x, y); (0.0..g.size.0 as f64).contains(&p.x) && (0.0..g.size.1 as f64).contains(&p.y) }) }
+    fn lay(&mut self, now: u64, s: Seen, mut here: Vec<usize>) {
+        self.inside.spot = Some((s.chart, s.x, s.y));
+        here.truncate(FILES.len());
         if here.iter().eq(self.inside.here.iter().map(|w| &w.chart)) && self.inside.here.iter().all(|w| self.holds(w, w.chart, s.x, s.y)) { return }
         self.inside.here = here.into_iter().zip(FILES).filter_map(|(c, file)| self.around(file, c, s.x, s.y, self.inside.mid)).collect();
         (self.inside.on, self.inside.busy, self.inside.maybe) = (None, None, None);
@@ -153,6 +159,37 @@ impl<G: Game> Reader<G> {
         self.go(now);
     }
 
+    /// What lies where the game says he is, on any map that has a floor there. Whether there is such a one, and it can be compared: then `seek_below` does.
+    pub(crate) fn lay_below(&mut self, now: u64, at: u64) -> bool {
+        let Some((x, y)) = self.printed_at(at) else { return false };
+        let floors: Vec<usize> = (self.inside.outside..self.charts.len()).filter(|c| self.charts[*c].has(x, y) && self.reaches_to(*c, x, y)).collect();
+        let Some(first) = floors.first().copied() else { return false };
+        let ground = (0..self.inside.outside).filter(|g| floors.iter().any(|f| self.floors(*g, *f)));
+        self.lay(now, Seen { chart: first, x, y, at, metres: G::LOOK.metres[0] }, ground.chain(floors.iter().copied()).collect());
+        self.inside.ready()
+    }
+    pub(crate) fn seek_below(&mut self, now: u64, what: &atlas::Patch) -> bool {
+        let Some((x, y, at)) = self.printed.filter(|_| self.inside.ready()) else { return false };
+        self.compare("whole", what, Seen { chart: 0, x, y, at, metres: 0.0 }, PRINTS + SPEED * (now - at) as f64 / 1000.0);
+        self.busy = Busy::Whole { at, how: How::Below };
+        true
+    }
+    /// As on the ground, the picture only tells which it is: on that map he is, and of its floors on the one that is most like it.
+    pub(crate) fn below_found(&mut self, now: u64, at: u64) {
+        let all = self.answers("whole", at);
+        let best = all.first().copied().filter(|b| b.0 >= PICTURE && all.iter().all(|o| o.1.chart == b.1.chart || self.floors(o.1.chart, b.1.chart) || o.0 + LEAD <= b.0));
+        match best {
+            Some((score, s)) => {
+                self.following = false;
+                self.or.clear();
+                self.found(now, s, score, true);
+                timer::after("rest", crate::REST);
+            }
+            None => self.printed_alone(now, at),
+        }
+        self.go(now);
+    }
+
     /// Whether they are looked through now; `what`: the picture that is on no other map.
     pub(crate) fn seek_inside(&mut self, now: u64, what: atlas::Patch) {
         self.inside.next = now + AGAIN;
@@ -200,7 +237,7 @@ impl<G: Game> Reader<G> {
         like.dedup_by_key(|l| l.1.chart);
         let best = like.first().copied();
         let Some((score, s)) = best else {
-            if let Some((score, s)) = found.first() { buoy::log(&format!("not inside: at best {score:.2} on {} at {:.0} {:.0}, the next {:.2}", self.charts[s.chart].id, s.x, s.y, found.get(1).map_or(0.0, |n| n.0))); }
+            if let Some((score, s)) = found.iter().find(|f| f.1.x < f64::MAX) { buoy::log(&format!("not inside: at best {score:.2} on {} at {:.0} {:.0}, the next {:.2}", self.charts[s.chart].id, s.x, s.y, found.get(1).map_or(0.0, |n| n.0))); }
             self.nowhere(now);
             return self.go(now)
         };

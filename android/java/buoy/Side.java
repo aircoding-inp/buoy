@@ -155,13 +155,14 @@ public final class Side {
         a.c.setRequestProperty("User-Agent", "");
         return a;
     }
-    /** Android asks for it packed by itself, and then tells no length. */
-    static Object ask(String url, String body, String name, int silent) throws Exception {
+    /** With a POST also when there is nothing to send along. Android asks for it packed by itself, and then tells no length. */
+    static Object ask(String url, boolean post, String body, String name, int silent) throws Exception {
         Asked a = to(url, silent);
         if (!name.isEmpty()) a.c.setRequestProperty("User-Agent", name);
-        if (!body.isEmpty()) {
+        if (post) {
+            a.c.setRequestMethod("POST");
             a.c.setDoOutput(true);
-            a.c.setRequestProperty("Content-Type", "application/json");
+            if (!body.isEmpty()) a.c.setRequestProperty("Content-Type", "application/json");
             try (OutputStream o = a.c.getOutputStream()) { o.write(body.getBytes(StandardCharsets.UTF_8)); }
         }
         int code = a.c.getResponseCode();

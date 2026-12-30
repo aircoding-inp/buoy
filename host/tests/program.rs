@@ -882,6 +882,31 @@ fn what_happened_can_be_sent() {
     assert!(!begin().crashed());
 }
 
+/// A plugin that breaks each time it begins: the page is quiet while it is back in a moment, then says so; 「开始」 and the
+/// button on its page bring it back at once.
+#[test]
+fn what_was_stopped_is_brought_back() {
+    let home = home();
+    let mut p = open_all(&home, &Store::new(), &Again::default(), true, Journal::default(), channel().0);
+    p.tell(json!({ "do": "hello" }));
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| plug(v, "unruly")["stage"] == "runs" && plug(v, "every")["stage"] == "runs");
+    p.tell(json!({ "do": "start", "on": true }));
+    for by in [json!({ "do": "start", "on": true }), json!({ "do": "again", "plugin": "unruly" })] {
+        p.tell(json!({ "do": "set", "plugin": "unruly", "id": "act", "value": "panic at start" }));
+        p.until("set", |v| plug(v, "unruly")["settings"][0]["value"] == "panic at start");
+        p.tell(json!({ "do": "again", "plugin": "unruly" }));
+        p.until("told", |v| plug(v, "unruly")["stage"] == "stopped");
+        // The next try would be ten seconds later.
+        p.tell(json!({ "do": "set", "plugin": "unruly", "id": "act", "value": "nothing" }));
+        p.tell(by);
+        let begin = Instant::now();
+        let v = p.until("there again", |v| plug(v, "unruly")["stage"] == "runs");
+        assert!(begin.elapsed() < Duration::from_secs(5) && plug(&v, "every")["stage"] == "runs", "{:?}", begin.elapsed());
+    }
+    p.end();
+}
+
 // ---- plugins by others
 
 /// The example that uses everything, as somebody's package.

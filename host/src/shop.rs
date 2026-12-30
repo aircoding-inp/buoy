@@ -326,7 +326,7 @@ fn unpacked(b: Vec<u8>, f: &File) -> Result<Vec<u8>, String> {
 // ---- putting it in place, on the same disk, so that a name is all that changes
 
 /// What has only just been written is often still held open by a virus scanner, for less than this.
-fn patient(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn patient(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..20 { match f() { Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(100)), r => return r } }
     f()
 }

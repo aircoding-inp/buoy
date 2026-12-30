@@ -5,6 +5,33 @@
 # line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.3.6"
+on = "pc"
+title = "Buoy 0.3.6"
+date = "2026-12-30"
+text = [
+    "收集记录有了固定的位置：Buoy 解压到哪里，打开都是同一份",
+    "以前的记录不见了：把新版的 buoy.exe 放进原来的文件夹，打开一次就并回来",
+]
+
+[[note]]
+program = "0.3.6"
+on = "phone"
+title = "Buoy 0.3.6"
+date = "2026-12-30"
+text = [
+    "指引不再因为手机慢而停掉，出了错也会自己回来",
+]
+
+[[note]]
+title = "鸣潮能认出水下了"
+date = "2026-12-30"
+text = [
+    "鸣潮：水下和分层的地方能认出位置",
+    "鸣潮、原神等八个游戏：丢了位置时更省电脑和手机",
+]
+
+[[note]]
 program = "0.3.5"
 title = "浮标 0.3.5"
 date = "2026-12-30"

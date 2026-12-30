@@ -3,8 +3,11 @@
 //!
 //! The page and all its pictures come from this program. Nothing the page asks for goes to the network.
 
+mod moving;
+
+use crate::home::Home;
 use crate::host::Source;
-use crate::journal::Journal;
+use crate::journal::{self, Journal};
 use crate::live::{self, Sight};
 use crate::machine;
 use crate::manifest;
@@ -28,6 +31,8 @@ use windows::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows::Win32::System::{Com::*, LibraryLoader::GetModuleHandleW, Registry::*};
 use windows::Win32::UI::{HiDpi::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+
+pub use moving::while_moving;
 
 const TRAY: PCWSTR = w!("BuoyTray");
 const WINDOW: PCWSTR = w!("BuoyWindow");
@@ -85,10 +90,11 @@ pub fn say(text: &str) {
 }
 
 /// Another program that runs on the same folder shows its window instead. Whether there is one.
-fn other(data: &Path) -> bool {
+pub fn other(data: &Path) -> bool {
+    let Ok(data) = std::path::absolute(data) else { return false };
     // SAFETY: plain calls.
     unsafe {
-        let Ok(h) = FindWindowW(TRAY, &HSTRING::from(data)) else { return false };
+        let Ok(h) = FindWindowW(TRAY, &HSTRING::from(data.as_path())) else { return false };
         let mut id = 0;
         GetWindowThreadProcessId(h, Some(&mut id));
         let _ = AllowSetForegroundWindow(id);
@@ -96,31 +102,37 @@ fn other(data: &Path) -> bool {
     }
 }
 
-/// Where the program is started from anew, it waits until the one before has gone.
-pub fn wait_for_the_old(home: &Path) {
-    let Ok(data) = std::path::absolute(home.join("data")) else { return };
+/// Where the program is started from anew, it waits until the one before has gone, whichever of these folders that worked on. Its icon goes
+/// first, and only then does it write down the last of what it knows.
+pub fn wait_for_the_old(homes: &[PathBuf]) {
+    let all: Vec<PathBuf> = homes.iter().filter_map(|h| std::path::absolute(h.join("data")).ok()).collect();
     // SAFETY: a plain call.
-    for _ in 0..150 { if unsafe { FindWindowW(TRAY, &HSTRING::from(data.as_path())) }.is_err() { return; } std::thread::sleep(Duration::from_millis(100)); }
+    let there = |d: &PathBuf| unsafe { FindWindowW(TRAY, &HSTRING::from(d.as_path())) }.is_ok() || journal::busy(d);
+    for _ in 0..150 { if !all.iter().any(there) { return; } std::thread::sleep(Duration::from_millis(100)); }
 }
 
 /// Runs the program with its window on this folder. `source`: where pictures of a game come from; `there`: which games have a
 /// window now; `program`: the folder with its own files, if it may renew them; `community`: where the list of plugins by others is.
-pub fn start(home: PathBuf, program: Option<PathBuf>, community: Option<shop::Address>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
-    let home = std::path::absolute(home).map_err(|e| e.to_string())?;
+pub fn start(home: impl Into<Home>, program: Option<PathBuf>, community: Option<shop::Address>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
+    // Whole until the end: it keeps others out of the folder.
+    let kept: Home = home.into();
+    let home = std::path::absolute(&kept.folder).map_err(|e| e.to_string())?;
     let (plugins, data) = (home.join("plugins"), home.join("data"));
     live::real_pixels();
     if other(&data) { return Ok(()); }
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
     // Without a log the program does all else.
-    let journal = Journal::begin(&data, &home).unwrap_or_default();
+    let journal = Journal::begin_with(&data, &home, program.as_deref()).unwrap_or_default();
     journal.guard();
+    for t in &kept.told { journal.say(|| t.clone()); }
     let desk = Desk::new();
     let (send, line) = std::sync::mpsc::channel();
     let (d, at) = (desk.clone(), (plugins.clone(), data.clone()));
     let (exe, tray) = (program.as_ref().map(|p| p.join("buoy.exe")), desk.tray.clone());
+    let named = kept.named.then_some(home);
     let again = move || {
         let exe = exe.as_ref().ok_or("no program")?;
-        std::process::Command::new(exe).arg("--home").arg(&home).arg("--after").spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+        std::process::Command::new(exe).arg("--anew").args(named.iter().flat_map(|h| [std::ffi::OsStr::new("--home"), h.as_os_str()])).spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
         // SAFETY: a plain call.
         unsafe { PostMessageW(Some(HWND(*lock(&tray) as _)), LEAVE, WPARAM(0), LPARAM(0)) }.map_err(|e| e.message())
     };
@@ -141,6 +153,14 @@ pub fn start(home: PathBuf, program: Option<PathBuf>, community: Option<shop::Ad
     if ended.is_ok() { journal.end(); } else { journal.flush(); }
     done.and(ended)
 }
+fn icon() -> Result<HICON> {
+    // SAFETY: plain calls.
+    unsafe {
+        let side = GetSystemMetrics(SM_CXICON).max(32) as u32;
+        let png = Image { w: side, h: side, rgba: mark(side) }.png().unwrap_or_default();
+        CreateIconFromResourceEx(&png, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR)
+    }
+}
 /// When it is only tried out no window comes up.
 fn reveal(file: &Path) { if std::env::var_os("BUOY_ASIDE").is_none() { machine::reveal(file); } }
 
@@ -150,9 +170,7 @@ fn run(line: Line, journal: Journal, desk: Desk, plugins: PathBuf, data: PathBuf
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let inst = HINSTANCE(GetModuleHandleW(None)?.0);
-        let side = GetSystemMetrics(SM_CXICON).max(32) as u32;
-        let png = Image { w: side, h: side, rgba: mark(side) }.png().unwrap_or_default();
-        let icon = CreateIconFromResourceEx(&png, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR)?;
+        let icon = icon()?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray), hInstance: inst, lpszClassName: TRAY, ..Default::default() });
         let (r, g, b) = GROUND;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });

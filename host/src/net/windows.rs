@@ -186,8 +186,8 @@ mod tests {
         (at, std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
             let (mut asked, mut b) = (vec![], [0; 4096]);
-            // What is posted here ends with a brace.
-            while !asked.ends_with(b"\r\n\r\n") && !asked.ends_with(b"}") || asked.starts_with(b"POST") && !asked.ends_with(b"}") {
+            // What is posted here ends with a brace, or is nothing.
+            while !asked.ends_with(b"\r\n\r\n") && !asked.ends_with(b"}") || asked.starts_with(b"POST") && !asked.ends_with(b"}") && !asked.windows(19).any(|w| w == b"Content-Length: 0\r\n") {
                 let n = s.read(&mut b).unwrap();
                 asked.extend_from_slice(&b[..n]);
                 if n == 0 || !asked.starts_with(b"GET") && !asked.starts_with(b"POST") { return String::new(); }
@@ -244,6 +244,18 @@ mod tests {
         assert_eq!(net(1 << 20, BEGIN).post(&(at + "/list"), r#"{"map":"岛"}"#).unwrap(), b"ok");
         let asked = asked.join().unwrap();
         assert!(asked.starts_with("POST /list HTTP/1.1\r\n") && asked.contains("Content-Type: application/json\r\n") && asked.contains("Content-Length: 13\r\n") && asked.ends_with("\r\n\r\n{\"map\":\"岛\"}"), "{asked}");
+    }
+
+    /// Some lists are only given to a POST, though there is nothing to say.
+    #[test]
+    fn a_post_without_a_word_stays_a_post() {
+        for named in [false, true] {
+            let (at, asked) = serve(answer("200 OK\r\nContent-Length: 2", b"ok"), Duration::ZERO);
+            let n = net(1 << 20, BEGIN);
+            assert_eq!(if named { n.named(&(at + "/list"), Some("")) } else { n.post(&(at + "/list"), "") }.unwrap(), b"ok");
+            let asked = asked.join().unwrap();
+            assert!(asked.starts_with("POST /list HTTP/1.1\r\n") && asked.contains("Content-Length: 0\r\n"), "{asked}");
+        }
     }
 
     /// Takes as much as is announced, or only `most`, and answers.

@@ -73,17 +73,20 @@ impl minimap::Game for Wuwa {
         // On foot, and on the motorcycle, where it shows twice as much.
         metres: &[0.664, 1.328], first: 2,
         // Halos and grey signs too. Hardly anything on the official map is as bright or as blue, and nothing as yellow or green.
-        sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); (least >= 165 && most - least < 60) || r - b >= 60 || (b >= 150 && b - r >= 60) || (g >= 130 && g - r >= 60) },
+        // Only the ground under water is as blue, a quarter of it, but as red as it is green, and that no sign is.
+        sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); (least >= 165 && most - least < 60) || r - b >= 60 || (b >= 150 && b - r >= 60 && (g - r).abs() >= 25) || (g >= 130 && g - r >= 60) },
         left: 0.74, light: minimap::light, lines: None,
         arrow: Arrow { is: |[r, g, b]| r >= 200 && g >= 165 && r - b >= 60, reach: 30.0, size: (150.0, 1500.0), within: None },
         open: Open { part: [-1024.0, -576.0, 2048.0, 1152.0], beside: Some(420.0), metres: (0.33, 2.1), ground: None },
     };
     // On thirteen phones: always as large as on a PC, 248 to 267 pixels of 1080 from the side, and in one of two heights; since 4.0 the first.
     const PHONE: &'static [(f32, f32, f32)] = &[(254.0, 180.3, 1.0), (254.0, 202.7, 1.0)];
-    // In the lower left corner of every picture, faint: "-1246,656,108  2026-05-14 15:35:08+8".
+    // In the lower left corner of every picture, faint and with a dark edge: "-1246,656,108  2026-05-14 15:35:08+8".
     const PRINTED: Option<Line> = Some(Line {
         corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, phone: (37.5, 5), signs: signs::SIGNS,
         digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5,
+        // From nine pictures without loss, on ground from 35 to 179.
+        fill: (55.0, 0.29), edge: (1.0, 0.095),
     });
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", "")];
     const PHOTOS: &'static [(&'static str, &'static str)] = &[("photos.txt", "")];
@@ -152,6 +155,8 @@ impl minimap::Game for Wuwa {
                 all.place(Place { id: &l.id, kind: if few { OTHERS } else { &k.id }, name: if few { &k.name } else { "" }, area: &area, chart: map, x, y, z, at: &at.join(" · "), tip: &notes::tip(&said), photo: &photo(number).unwrap_or_default(), ..Place::default() });
             }
         }
+        let below: Vec<Chart> = charts.iter().flat_map(|c| floors::charts(c, &pictures)).collect();
+        charts.extend(below);
         Ok(all.made(charts))
     }
 
@@ -191,12 +196,17 @@ impl minimap::Game for Wuwa {
     }
 }
 
+/// Where a tile begins, in metres.
+fn corner(map: &str, i: f64, j: f64) -> (f64, f64) {
+    let off = if map == OFF.0 { (OFF.1, OFF.2) } else { (0.0, 0.0) };
+    (off.0 + (i - 1.0) * TILE, off.1 - j * TILE)
+}
 fn chart(map: &str, pictures: &str, tiles: &[String]) -> Option<Chart> {
     let of: Vec<(i32, i32)> = tiles.iter().filter_map(|t| { let mut n = t.split('_').skip(1).map(|n| n.parse().ok()); Some((n.next()??, n.next()??)) }).collect();
-    let off = if map == OFF.0 { (OFF.1, OFF.2) } else { (0.0, 0.0) };
+    let (x, y) = corner(map, 0.0, 0.0);
     let grid = |size: &str, wide: u32, how: &str| {
         let tiles: Vec<_> = of.iter().map(|(i, j)| (*i, -*j, format!("{}-{map}_{i}_{j}-{size}.webp", &pictures[..6.min(pictures.len())]), format!("{pictures}/{map}/{map}_{i}_{j}.png?x-oss-process=image/{how}format,webp"))).collect();
-        Grid::of(&tiles, wide, TILE / wide as f64, off.0 - TILE, off.1, 1.0)
+        Grid::of(&tiles, wide, TILE / wide as f64, x, y, 1.0)
     };
     Some(Chart { id: map.into(), floor: String::new(), small: grid("s", 256, "resize,w_256/")?, large: grid("l", 1024, ""), ..Chart::default() })
 }

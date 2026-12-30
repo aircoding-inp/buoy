@@ -113,7 +113,7 @@ fn pack(to: &Path, plugins: &[&str]) -> Result<(), String> {
     }
     let program = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("buoy.exe");
     copy(&program, &to.join("buoy.exe"))?;
-    println!("{}", to.join("buoy.exe").display());
+    println!("{} --home {}", to.join("buoy.exe").display(), to.display());
     Ok(())
 }
 

@@ -178,8 +178,8 @@ function body(p) {
 function foot() {
   const o = open(), c = fn()?.choice, f = lacking(), run = running(), stopped = plugins().find(p => p.stage === 'stopped');
   const starts = plugins().some(p => p.stage === 'starts');
-  const state = !run ? '' : stopped ? `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
-  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载</button>` : `<button class="go" id="go" ${!o || f || (c ? !left(c) : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
+  const state = !run ? '' : stopped ? c && fn().stage !== 'stopped' && `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
+  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载</button>` : `<button class="go" id="go" ${!o || f || c && !left(c) ? 'disabled' : ''}>${ARROW}开始</button>`;
   return `<div class="foot">${c && !f ? `<button class="btn big" data-recent>${LIST}收集记录</button>` : ''}${state || '<span class="to"></span>'}${button}</div>`;
 }
 /** What is left of all that is chosen, and where. */
@@ -312,7 +312,7 @@ function adding() {
 /** All there is, ours first, and by which game and which tag the player finds it. */
 function stock(act) {
   const s = M.shop, word = g => [...g.name.split(/[：:]/).pop()][0], small = l => l.filter(Boolean).map(esc).join(' · ');
-  const ours = s.games.flatMap(g => { const own = M.games.find(m => m.id === g.id) || g; return g.plugins.map(q => ({ games: [g.id], tags: q.tags, card: () => cover(own, word(g), g.picture || own.picture, S.ofgame ? q.name : g.name, small([S.ofgame ? '官方' : q.name, q.trial && '测试版']) + (q.why ? ' · <span class="bad">没下载完</span>' : ''), `<div class="do">${act(g, q)}</div>`, { title: q.versions }) })); });
+  const ours = s.games.flatMap(g => { const own = M.games.find(m => m.id === g.id) || g; return g.plugins.map(q => ({ games: [g.id], tags: q.tags, card: () => cover(own, word(g), g.picture || own.picture, S.ofgame ? q.name : g.name, small([S.ofgame ? '官方' : q.name]) + (q.why ? ' · <span class="bad">没下载完</span>' : ''), `<div class="do">${act(g, q)}</div>`, { title: q.versions }) })); });
   const others = [...M.guests.all].sort((a, b) => b.there - a.there).map(q => ({ games: q.games, tags: q.tags, card: () => theirs(q) }));
   // What cannot be used has no game and no tag.
   const bad = known => s.bad.filter(b => !!b.known === known).map(b => ({ games: [], tags: [], card: () => cover({ id: b.id }, known ? [...b.name][0] : '?', '', b.name, `<span class="bad">${known ? esc(b.why) : '读不出来'}</span>`, known ? `<button class="btn" data-delete="${esc(b.id)}">删除</button>` : '', { title: b.why }) }));

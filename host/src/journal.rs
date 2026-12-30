@@ -66,8 +66,10 @@ pub struct Journal(Option<Arc<Desk>>);
 struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, routes: PathBuf, clean: Clean, crashed: bool }
 
 impl Journal {
-    /// Begins the log of this run in `<data>/logs`. `home`: the folder of the program.
-    pub fn begin(data: &Path, home: &Path) -> Result<Journal, String> {
+    /// Begins the log of this run in `<data>/logs`. `home`: the folder that `data` is in.
+    pub fn begin(data: &Path, home: &Path) -> Result<Journal, String> { Journal::begin_with(data, home, None) }
+    /// `program`: where the program's own files are, if that is another folder.
+    pub fn begin_with(data: &Path, home: &Path, program: Option<&Path>) -> Result<Journal, String> {
         let all = data.join("logs");
         std::fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
         let crashed = runs(&all).last().is_some_and(|r| broke_off(r)) && machine::fell();
@@ -76,7 +78,7 @@ impl Journal {
         let begun = now_ms();
         let name = clock.name(begun);
         let own = (0..100).map(|i| all.join(if i == 0 { name.clone() } else { format!("{name}-{i}") })).find(|p| std::fs::create_dir(p).is_ok()).ok_or(format!("{}: no folder for this run", all.display()))?;
-        let clean = Clean::new(home);
+        let clean = Clean::new(home, program);
         let routes = data.join("routes");
         let mut w = Writer { route: Route::new(routes.join(self::name(&own)), begun, clock.0), own: own.clone(), clean: clean.clone(), clock, head: head(), file: None, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, recent: VecDeque::new(), kept: vec![] };
         w.open()?;
@@ -164,6 +166,8 @@ fn runs(all: &Path) -> Vec<PathBuf> {
     runs.sort();
     runs
 }
+/// Whether a program is still at work on this `data`: the log is the last thing that it lets go of.
+pub fn busy(data: &Path) -> bool { runs(&data.join("logs")).last().map(|r| r.join(LOG)).is_some_and(|l| l.is_file() && machine::appended(&l)) }
 /// Whether that run is over and never said so. While it lasts nobody else can write to its log: after an update the old program may
 /// still be on its way out when the new one looks.
 fn broke_off(run: &Path) -> bool {
@@ -184,10 +188,10 @@ fn head() -> String { format!("buoy {}\n{}", env!("CARGO_PKG_VERSION"), machine:
 #[derive(Clone)]
 struct Clean(Vec<(String, &'static str)>);
 impl Clean {
-    fn new(home: &Path) -> Clean {
+    fn new(home: &Path, program: Option<&Path>) -> Clean {
         let env = |n: &str| std::env::var(n).unwrap_or_default();
         let folder = |p: String, is: &'static str| { let p = p.trim_end_matches(['\\', '/']).to_string(); [p.replace('\\', "/"), p.replace('/', "\\"), p.replace('/', "\\").replace('\\', "\\\\")].map(|p| (p, is)) };
-        let mut all: Vec<(String, &str)> = folder(home.display().to_string(), "<buoy>").into_iter().chain(folder(env("USERPROFILE"), "<user>")).collect();
+        let mut all: Vec<(String, &str)> = folder(home.display().to_string(), "<buoy>").into_iter().chain(program.into_iter().flat_map(|p| folder(p.display().to_string(), "<program>"))).chain(folder(env("USERPROFILE"), "<user>")).collect();
         all.extend([(env("USERNAME"), "<name>"), (env("COMPUTERNAME"), "<pc>")]);
         all.retain(|a| a.0.chars().count() > 2);
         all.sort_by_key(|a| std::cmp::Reverse(a.0.len()));

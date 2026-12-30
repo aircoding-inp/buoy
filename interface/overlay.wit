@@ -231,9 +231,9 @@ world plugin {
   @since(version = 0.3.7)
   import touch: func() -> bool;
   record event { kind: string, id: string, value: string }
-  /// `now-ms` is Unix time. Limits: 2 s for `start`, 0.5 s for `handle`, not counting the host's work, and a quarter
-  /// of a core over 10 s; 64 MB. There are others, far above what can be meant: 64 watches or panels, 256 timers, 1000 pieces in
-  /// a panel. A plugin that goes beyond one is stopped, and told which.
+  /// `now-ms` is Unix time. A plugin may use a quarter of a core, not counting the host's
+  /// work: who uses more gets the next events later. Limits: 5 s of work in one call, 20 s in `start`; 64 MB. There are others, far above what can be meant: 64 watches or panels, 256 timers, 1000 pieces in
+  /// a panel. A plugin that goes beyond one is stopped, told which, and begins again after a while.
   export start: func(now-ms: u64, settings: list<tuple<string, string>>);
   /// Several events can come at once, in the order in which they happened: go through all, then draw once.
   export handle: func(now-ms: u64, events: list<event>);

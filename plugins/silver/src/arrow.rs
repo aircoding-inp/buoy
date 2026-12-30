@@ -38,8 +38,8 @@ impl Arrow {
         let [x, y, side] = [PART.0, PART.1, PART.2 as f32].map(|v| (v * k).round() as u32);
         self.find(&minimap.read(Cut { x, y, w: side, h: side }, (PART.2, PART.2), Format::Gray8))
     }
-    /// The game does not draw it on whole pixels, and its lines are thin: on phones it lies up to a cell beside the point it turns
-    /// around, and then looks like itself by 0.68 only instead of 0.92. So it is looked for beside that point too.
+    /// The game does not draw it on whole pixels, and its lines are thin: on phones, and on a PC whose picture is 1080 high, it lies up to a
+    /// cell beside the point it turns around, and then looks like itself by 0.68 only instead of 0.92. So it is looked for beside that point too.
     fn find(&self, px: &[u8]) -> (f32, f32) {
         let n = self.0.len();
         let top = |px: &[f32], all: &mut dyn Iterator<Item = usize>| all.map(|i| (self.0[i % n].like(px), i % n)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
@@ -132,7 +132,7 @@ mod tests {
     fn beside_its_point() {
         let arrow = Arrow::new();
         for turn in (0..360).step_by(11).map(|t| t as f32 + 0.6) {
-            for aside in [(0.0, 0.0), (-1.0, 0.25), (-0.5, -0.5), (0.75, 1.0)] {
+            for aside in [(0.0, 0.0), (-1.0, 0.25), (-0.5, -0.5), (0.75, 1.0), (-0.75, -0.75)] {
                 let (t, sure) = arrow.find(&drawn(turn, aside));
                 assert!(sure > 0.9 && crate::apart(t, turn) < 1.5, "{turn} at {aside:?}: {t}, {sure}");
             }

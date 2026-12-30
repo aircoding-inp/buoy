@@ -7,6 +7,7 @@ pub mod contract;
 pub mod cut;
 pub mod draw;
 pub mod files;
+pub mod home;
 pub mod host;
 pub mod hub;
 #[cfg(target_os = "android")]

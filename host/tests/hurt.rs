@@ -69,18 +69,6 @@ fn the_hosts_work() {
     assert!(s.as_ref().is_some_and(|s| s.contains("kept the host busy")), "{s:?}");
 }
 
-/// Never too long at once, but all the time.
-#[test]
-fn a_core_of_its_own() {
-    let state = Folder::new("core");
-    let mut h = Host::new(options(&state), Box::new(grey()), Box::new(Web::default()), None).unwrap();
-    h.add(&kit("bad", "work:30000", "").0).unwrap();
-    let t = Instant::now();
-    let mut pressed = false;
-    h.run(|h| { if !pressed { let mut hub = h.hub(); pressed = hub.game == Game::Front && hub.key("bad", "act").is_ok(); } t.elapsed() > Duration::from_secs(25) || h.summary().contains("STOPPED") });
-    assert!(h.summary().contains("used more than 25 % of a core"), "{}", h.summary());
-}
-
 /// Taken away while it loops in its start: it must not go on without anybody.
 #[test]
 fn removed_while_it_starts() {

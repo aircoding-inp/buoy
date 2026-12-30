@@ -26,4 +26,4 @@ cargo build --release
 target\release\buoy-dev pack <文件夹> ../plugins/silver ../plugins/collect
 ```
 
-最后一条把程序和插件放进一个文件夹，运行其中的 `buoy.exe`。进度和设置在它的 `data` 里。
+最后一条把程序和插件放进一个文件夹，用 `buoy.exe --home <文件夹>` 运行，进度和设置就在它的 `data` 里。不写 `--home`，用的是玩家自己的 `%LOCALAPPDATA%\Buoy`。

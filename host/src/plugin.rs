@@ -4,7 +4,7 @@ use crate::contract::{self, *};
 use crate::draw::{canvas::Fonts, layout};
 use crate::host::{Shared, safely};
 use crate::machine::cpu;
-use crate::hub::{Me, Miss, Order};
+use crate::hub::{Me, Miss, Order, SHARE};
 use crate::overlay::{Mark, Marks, Panel, Piece, Veil, View};
 use crate::picture::{self, Rect, Shot};
 use crate::sheets;
@@ -17,14 +17,17 @@ use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{CallHook, Config, Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
-const START: Duration = Duration::from_secs(2);
-const HANDLE: Duration = Duration::from_millis(500);
+/// How long a plugin may work in one call. Only what never ends takes so long: the slowest call seen on a phone was 0.7 s, and that is no
+/// fault of the plugin. What a call takes away from the game is bounded by `Meter::rest`, not by this.
+const OWN: Duration = Duration::from_secs(5);
+/// The same while it begins: then it reads all it has, once, and nobody waits for a place yet.
+const BEGINS: Duration = Duration::from_secs(20);
 /// For the plugin's own memory, and once more for the pictures it holds on to.
 const MEMORY: usize = 64 << 20;
 /// For its sheets.
 const SHEETS: usize = 1 << 30;
-/// How long the host may work for one call of the plugin.
-const HOST: Duration = Duration::from_secs(10);
+/// How long the host may work for one call of the plugin. To open a map took up to 4 s on phones.
+const HOST: Duration = Duration::from_secs(30);
 /// How many pictures may be taken for one plugin alone in one tick of the clock.
 const ANEW: u32 = 8;
 /// The largest fact and the largest page.
@@ -114,23 +117,30 @@ fn stop<T>(why: String) -> Res<T> { Err(wasmtime::Error::new(Stop(why))) }
 
 // ------------------------------------------------------------------------------------------------------------- limits
 
-/// Time the plugin itself has used, and the host for it. Both clocks must be over the limit: the one on the wall also runs while the game
-/// has all the cores, the thread's own also while the host works for the plugin.
-struct Meter { base: Instant, begun: AtomicU64, cpu: AtomicU64, limit: AtomicU64, entered: AtomicU64, host: AtomicU64, at: AtomicU64, hosts: AtomicU64, quit: AtomicBool }
+/// Time the plugin itself has used in this call, and the host for it, in nanoseconds: `begun`, `entered` and `host` by the clock on the
+/// wall, `cpu`, `at` and `hosts` by the thread's own, which stands while the game has the cores. `room`: what it may use before it has to
+/// go slowly; `looked`: what it had used at the last look; `most`: what it may use in this call.
+#[derive(Default)]
+struct Meter { begun: AtomicU64, cpu: AtomicU64, entered: AtomicU64, host: AtomicU64, at: AtomicU64, hosts: AtomicU64, room: AtomicU64, looked: AtomicU64, most: AtomicU64, quit: AtomicBool }
 
 impl Meter {
-    fn now(&self) -> u64 { self.base.elapsed().as_nanos() as u64 }
-    fn begin(&self, limit: Duration) {
+    fn now(&self) -> u64 { static BASE: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now); BASE.elapsed().as_nanos() as u64 }
+    fn begin(&self, room: Option<f64>, most: Duration) {
         self.begun.store(self.now(), Relaxed); self.entered.store(self.now(), Relaxed); self.host.store(0, Relaxed); self.hosts.store(0, Relaxed);
         let c = cpu(); self.cpu.store(c, Relaxed); self.at.store(c, Relaxed);
-        self.limit.store(limit.as_nanos() as u64, Relaxed);
+        self.room.store(room.map_or(u64::MAX, |ms| (ms * 1e6) as u64), Relaxed); self.looked.store(0, Relaxed); self.most.store(most.as_nanos() as u64, Relaxed);
     }
     fn spent(&self) -> u64 { (self.now() - self.begun.load(Relaxed)).saturating_sub(self.host.load(Relaxed)) }
     /// The same by the thread's own clock, which stands while others have the core.
-    fn worked(&self) -> u64 { self.ran().saturating_sub(self.hosts.load(Relaxed)).min(self.spent()) }
-    /// By the thread's own clock, with the host's work.
-    fn ran(&self) -> u64 { cpu() - self.cpu.load(Relaxed) }
-    fn over(&self) -> bool { let l = self.limit.load(Relaxed); self.spent() > l && self.ran() > l }
+    fn worked(&self) -> u64 { (cpu() - self.cpu.load(Relaxed)).saturating_sub(self.hosts.load(Relaxed)).min(self.spent()) }
+    /// One long call takes a core from the game as well as many short ones: what it has worked beyond its room since the last look it now
+    /// waits for, so long that both together are its share. The runtime calls this like any function of the host, so the wait is not the plugin's time.
+    fn rest(&self) {
+        let (own, from) = (self.worked(), self.now());
+        let over = own.saturating_sub(self.room.load(Relaxed).max(self.looked.swap(own, Relaxed)));
+        let long = (over as f64 * (1.0 / SHARE - 1.0)) as u64;
+        while self.now() - from < long && !self.quit.load(SeqCst) { std::thread::sleep(Duration::from_nanos(long.saturating_sub(self.now() - from)).min(Duration::from_millis(20))); }
+    }
 }
 
 impl ResourceLimiter for Ctx {
@@ -154,7 +164,7 @@ impl Drop for Handle {
 }
 
 pub fn spawn(shared: Arc<Shared>, me: Me, component: Component, orders: Receiver<Order>) -> Result<Handle, String> {
-    let meter = Arc::new(Meter { base: Instant::now(), begun: 0.into(), cpu: 0.into(), limit: 0.into(), entered: 0.into(), host: 0.into(), at: 0.into(), hosts: 0.into(), quit: false.into() });
+    let meter = Arc::new(Meter::default());
     let mut table = ResourceTable::new();
     table.set_max_capacity(1000);
     let ctx = Ctx { shared: shared.clone(), me: me.clone(), table, meter: meter.clone(), seen: vec![], held: 0, sheets: 0, anew: (0, 0), memory: 0, refused: false, told: Default::default(), sizes: Default::default() };
@@ -172,10 +182,9 @@ fn live(shared: &Arc<Shared>, me: &Me, ctx: Ctx, component: &Component, orders: 
         match hook {
             CallHook::CallingHost | CallHook::ReturningFromWasm => { m.entered.store(m.now(), Relaxed); m.at.store(cpu(), Relaxed); }
             CallHook::ReturningFromHost | CallHook::CallingWasm => {
-                m.hosts.fetch_add(cpu() - m.at.load(Relaxed), Relaxed);
-                let gone = m.now() - m.entered.load(Relaxed);
-                let most = HOST.as_nanos() as u64;
-                if m.host.fetch_add(gone, Relaxed) + gone > most && m.ran() > most { return stop(format!("kept the host busy for more than {} s in one go", HOST.as_secs())); }
+                let worked = cpu() - m.at.load(Relaxed);
+                m.host.fetch_add(m.now() - m.entered.load(Relaxed), Relaxed);
+                if m.hosts.fetch_add(worked, Relaxed) + worked > HOST.as_nanos() as u64 { return stop(format!("kept the host busy for more than {} s in one go", HOST.as_secs())); }
             }
         }
         Ok(())
@@ -183,23 +192,26 @@ fn live(shared: &Arc<Shared>, me: &Me, ctx: Ctx, component: &Component, orders: 
     let m = meter.clone();
     store.epoch_deadline_callback(move |_| {
         if m.quit.load(SeqCst) { return stop("was replaced".into()); }
-        if m.over() { return stop(format!("took longer than {} s", m.limit.load(Relaxed) as f64 / 1e9)); }
+        let most = m.most.load(Relaxed);
+        if m.worked() > most { return stop(format!("worked for more than {} s in one go", most / 1_000_000_000)); }
+        m.rest();
+        if m.quit.load(SeqCst) { return stop("was replaced".into()); }
         Ok(UpdateDeadline::Continue(1))
     });
     let mut plugin = None;
     while let Ok(order) = orders.recv() {
         let r = safely(|| match order {
-            Order::Start { now, settings } => {
-                meter.begin(START);
+            Order::Start { now, settings, room } => {
+                meter.begin(room, BEGINS);
                 store.set_epoch_deadline(1);
                 // Who took it away may have rung just before that deadline was set.
                 if meter.quit.load(SeqCst) { return stop("was replaced".into()); }
                 let p = plugin.insert(contract::Plugin::instantiate(&mut store, component, &shared.linker)?);
                 p.call_start(&mut store, now, &settings)
             }
-            Order::Handle { now, events, seen } => {
+            Order::Handle { now, events, seen, room } => {
                 store.data_mut().seen = seen;
-                meter.begin(HANDLE);
+                meter.begin(room, OWN);
                 store.set_epoch_deadline(1);
                 if meter.quit.load(SeqCst) { return stop("was replaced".into()); }
                 let p: &contract::Plugin = plugin.as_ref().ok_or_else(|| wasmtime::Error::msg("not started"))?;

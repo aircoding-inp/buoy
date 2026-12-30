@@ -34,11 +34,14 @@ fn slide(is: &[bool], wide: usize, fits: impl Fn(usize) -> bool + Copy, leans: f
     let last = wide.saturating_sub(n);
     for from in 0..=last {
         let part: Vec<bool> = (0..n).flat_map(|y| is[y * wide + from..][..n].iter().copied()).collect();
-        let Some((turn, x)) = turn_at(&part, fits) else { continue };
         // Whole in the middle of this part, not cut off at its side.
+        let middle = |off: f32| off.abs() <= 0.5 || from == 0 && (-5.0..0.0).contains(&off) || from == last && (0.0..5.0).contains(&off);
+        // Which way it points takes long to find out, and is of no use where it cannot lie in the middle whichever way that is.
+        let lean = leans.abs();
+        let may = |x: f32| x.abs() <= 0.5 + lean || from == 0 && (-5.0 - lean..lean).contains(&x) || from == last && (-lean..5.0 + lean).contains(&x);
+        let Some((turn, x)) = turn_at(&part, fits, |x| may(x - (n as f32 - 1.0) / 2.0)) else { continue };
         let at = from as f32 + x - leans * turn.to_radians().sin() - (n as f32 - 1.0) / 2.0;
-        let off = at - from as f32;
-        if off.abs() > 0.5 && !(from == 0 && (-5.0..0.0).contains(&off)) && !(from == last && (0.0..5.0).contains(&off)) { continue }
+        if !middle(at - from as f32) { continue }
         if found.is_some_and(|f| (f - at).abs() > 2.0) { return None }
         found = Some(at);
     }
@@ -56,9 +59,9 @@ pub fn within(minimap: &Frame, look: &Look) -> bool {
 }
 
 /// Of the largest patch that hangs together, if it is as large as it should be.
-fn turn(is: &[bool], fits: impl Fn(usize) -> bool) -> Option<f32> { turn_at(is, fits).map(|t| t.0) }
-/// With where its middle is from the left.
-fn turn_at(is: &[bool], fits: impl Fn(usize) -> bool) -> Option<(f32, f32)> {
+fn turn(is: &[bool], fits: impl Fn(usize) -> bool) -> Option<f32> { turn_at(is, fits, |_| true).map(|t| t.0) }
+/// With where its middle is from the left. `lies`: whether that is of use there.
+fn turn_at(is: &[bool], fits: impl Fn(usize) -> bool, lies: impl Fn(f32) -> bool) -> Option<(f32, f32)> {
     let n = CELLS as usize;
     let (mut seen, mut best) = (vec![false; is.len()], vec![]);
     for start in 0..is.len() {
@@ -80,9 +83,10 @@ fn turn_at(is: &[bool], fits: impl Fn(usize) -> bool) -> Option<(f32, f32)> {
     let (cx, cy) = points.iter().fold((0.0, 0.0), |c, p| (c.0 + p.0 / m, c.1 + p.1 / m));
     // It turns around the middle of the minimap, so it cannot lie far from it.
     let middle = (n as f32 - 1.0) / 2.0;
-    if (cx - middle).hypot(cy - middle) > n as f32 * 0.22 { return None }
-    let cells: std::collections::BTreeSet<usize> = best.iter().copied().collect();
-    let has = |x: f32, y: f32| { let (x, y) = ((x + cx).round(), (y + cy).round()); x >= 0.0 && y >= 0.0 && (x as usize) < n && (y as usize) < n && cells.contains(&(y as usize * n + x as usize)) };
+    if (cx - middle).hypot(cy - middle) > n as f32 * 0.22 || !lies(cx) { return None }
+    let mut cells = vec![false; is.len()];
+    for i in &best { cells[*i] = true; }
+    let has = |x: f32, y: f32| { let (x, y) = ((x + cx).round(), (y + cy).round()); x >= 0.0 && y >= 0.0 && (x as usize) < n && (y as usize) < n && cells[y as usize * n + x as usize] };
     let alike = |a: f32| {
         let (s, c) = a.to_radians().sin_cos();
         // The axis points to (s, -c); its other side is the mirror image.

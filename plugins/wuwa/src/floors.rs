@@ -1,4 +1,51 @@
-//! The floors of the official map that have one, as it names them: of which map, its number there, its name.
+//! The floors of the official map: caves, halls, and what lies under water. The game's minimap lays their pictures upon the ground, which is dark then.
+use crate::{TILE, corner};
+use minimap::{Chart, Grid, Tile};
+
+/// Of each picture its map, its floor, its name, with `@` for its tile, that tile, and which of its 1024 by 1024 pixels are drawn on: from x and y, to x and y.
+const LAYERS: &str = include_str!("layers.txt");
+/// So much of the ground around it, in metres, as the minimap shows of it on foot.
+const AROUND: f64 = 80.0;
+/// So far beyond what is drawn he may still stand on it.
+const EDGE: f64 = 6.0;
+/// How bright the ground is there.
+const DARK: f64 = 0.25;
+
+/// The floors that lie upon this chart. Players and places know them as that chart: what is there says itself on which floor it is.
+pub fn charts(below: &Chart, pictures: &str) -> Vec<Chart> {
+    struct Layer { address: String, at: (f64, f64), drawn: [f64; 4] }
+    let mut all: Vec<(&str, Vec<Layer>)> = vec![];
+    for l in LAYERS.lines() {
+        let mut w = l.split(' ');
+        let (Some(map), Some(floor), Some(name), Some(tile)) = (w.next(), w.next(), w.next(), w.next()) else { continue };
+        let (Some((level, group)), Some((i, j))) = (floor.split_once('/'), tile.split_once('_')) else { continue };
+        let (Ok(i), Ok(j)) = (i.parse::<f64>(), j.parse::<f64>()) else { continue };
+        if map != below.id { continue }
+        let at = corner(map, i, j);
+        let m: Vec<f64> = w.filter_map(|v| v.parse::<f64>().ok()).map(|v| v * TILE / 1024.0).collect();
+        let [x0, y0, x1, y1] = m[..] else { continue };
+        let layer = Layer { address: format!("{pictures}/{map}/{group}/{}/{level}/{tile}.png", name.replace('@', tile)), at, drawn: [at.0 + x0, at.1 + y0, at.0 + x1, at.1 + y1] };
+        match all.iter_mut().find(|a| a.0 == floor) { Some(a) => a.1.push(layer), None => all.push((floor, vec![layer])) }
+    }
+    all.into_iter().filter_map(|(floor, layers)| {
+        let d = layers.iter().map(|l| l.drawn).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        let grid = |ground: &Grid, wide: u32, size: &str, how: &str| {
+            let of = |v: f64| ((v / ground.per).floor()) as i32;
+            let (i, j) = (of(d[0] - AROUND - ground.x), of(d[1] - AROUND - ground.y));
+            let size_of = |from: f64, to: f64| ((to - from + 2.0 * AROUND) / ground.per).ceil() as u32;
+            let area = (size_of(d[0], d[2]), size_of(d[1], d[3]));
+            let mut tiles: Vec<Tile> = ground.tiles.iter().map(|t| Tile { at: (t.at.0 - i, t.at.1 - j), light: DARK, ..t.clone() }).collect();
+            tiles.extend(layers.iter().map(|l| Tile { name: format!("{}-{}-{size}.webp", &pictures[..6.min(pictures.len())], l.address.split_once('/').map_or("", |a| a.1).trim_end_matches(".png").replace('/', "-")),
+                address: format!("{}?x-oss-process=image/{how}format,webp", l.address), at: (((l.at.0 - ground.x) / ground.per).round() as i32 - i, ((l.at.1 - ground.y) / ground.per).round() as i32 - j), wide, high: wide, per: 1.0, light: 1.0 }));
+            tiles.retain(|t| t.at.0 < area.0 as i32 && t.at.1 < area.1 as i32 && t.at.0 + t.wide as i32 > 0 && t.at.1 + t.high as i32 > 0);
+            Grid { size: area, x: ground.x + i as f64 * ground.per, y: ground.y + j as f64 * ground.per, per: ground.per, tiles, ground: ground.ground, levels: None }
+        };
+        Some(Chart { inside: true, known: below.id.clone(), within: Some([d[0] - EDGE, d[1] - EDGE, d[2] + EDGE, d[3] + EDGE]), id: format!("{}:{floor}", below.id), name: below.name.clone(), world: below.id.clone(),
+            small: grid(&below.small, 256, "s", "resize,w_256/"), large: below.large.as_ref().map(|g| grid(g, 1024, "l", "")), ..Chart::default() })
+    }).collect()
+}
+
+/// Those that have one, as it names them: of which map, its number there, its name.
 pub const FLOORS: &[(&str, &str, &str)] = &[
     ("8", "-1/1", "叩天关·上层"),
     ("8", "-2/1", "叩天关·中层"),
@@ -117,3 +164,43 @@ pub const FLOORS: &[(&str, &str, &str)] = &[
     ("912", "-1/63", "沉凄渡·上层"),
     ("912", "-2/63", "沉凄渡·下层"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A map with the tiles that have a floor on them.
+    fn ground(map: &str) -> Chart {
+        let mut tiles: Vec<(i32, i32)> = LAYERS.lines().filter(|l| l.split(' ').next() == Some(map)).map(|l| { let (i, j) = l.split(' ').nth(3).unwrap().split_once('_').unwrap(); (i.parse().unwrap(), -j.parse::<i32>().unwrap()) }).collect();
+        tiles.sort();
+        tiles.dedup();
+        let tiles: Vec<_> = tiles.into_iter().map(|(i, j)| (i, j, format!("{i}_{j}"), format!("{i}_{j}"))).collect();
+        let (x, y) = corner(map, 0.0, 0.0);
+        let grid = |wide: u32| Grid::of(&tiles, wide, TILE / wide as f64, x, y, 1.0).unwrap();
+        Chart { id: map.into(), small: grid(256), large: Some(grid(1024)), ..Chart::default() }
+    }
+
+    #[test]
+    fn every_floor_lies_where_it_is_drawn() {
+        let mut maps: Vec<&str> = LAYERS.lines().filter_map(|l| l.split(' ').next()).collect();
+        maps.dedup();
+        let mut pictures = 0;
+        for map in maps {
+            let below = ground(map);
+            for c in charts(&below, "pictures") {
+                let within = c.within.unwrap();
+                assert!(c.inside && c.known == map, "{}", c.id);
+                for g in [&c.small, c.large.as_ref().unwrap()] {
+                    let layers: Vec<&Tile> = g.tiles.iter().filter(|t| t.light == 1.0).collect();
+                    assert!(!layers.is_empty() && g.tiles.iter().any(|t| t.light == DARK), "{}: a floor without a picture or without ground", c.id);
+                    // All that is drawn lies on the chart, and each picture where the ground's tile lies.
+                    let (right, foot) = (g.x + g.size.0 as f64 * g.per, g.y + g.size.1 as f64 * g.per);
+                    assert!(g.x <= within[0] && g.y <= within[1] && right >= within[2] && foot >= within[3], "{}", c.id);
+                    for l in &layers { assert!(g.tiles.iter().any(|t| t.light == DARK && (t.at.0 - l.at.0).abs() <= 1 && (t.at.1 - l.at.1).abs() <= 1), "{}: {}", c.id, l.name); }
+                    if g.per == c.small.per { pictures += layers.len(); }
+                }
+            }
+        }
+        assert_eq!(pictures, LAYERS.lines().count());
+    }
+}

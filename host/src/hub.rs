@@ -51,10 +51,11 @@ impl Game { fn word(self) -> &'static str { match self { Game::Front => "front",
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Me { pub id: Arc<str>, pub life: u64 }
 
+/// `room`: how many milliseconds the plugin may work before it has to go slowly; None: as long as it likes.
 pub enum Order {
-    Start { now: u64, settings: Vec<(String, String)> },
+    Start { now: u64, settings: Vec<(String, String)>, room: Option<f64> },
     /// `seen`: the pictures the `changed` events were judged on.
-    Handle { now: u64, events: Vec<Event>, seen: Vec<Shot> },
+    Handle { now: u64, events: Vec<Event>, seen: Vec<Shot>, room: Option<f64> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +108,14 @@ pub struct Slot {
     strayed: (u64, Vec<u8>),
     /// Since when, and how much of its own time it has used since then.
     lately: (u64, f64),
+    /// How much of its own time it had used beyond its share, and when; since when its events wait for that.
+    owes: (u64, f64),
+    held: Option<u64>,
+    /// Since when it runs.
+    began: u64,
 }
+/// How often a plugin was stopped without having run well for a while in between, and when it begins again: None if not by itself.
+struct Fall { times: usize, again: Option<u64> }
 
 /// `work`: what the host did for it that takes long; how often, and how many milliseconds in all and at most.
 #[derive(Clone, Default, Debug)]
@@ -189,9 +197,17 @@ pub struct Report { pub at: u64, pub plugin: String, pub text: String, pub times
 /// How many different reports of one plugin are kept.
 const REPORTS: usize = 200;
 const MORE: &str = "more different reports than are kept";
-/// Time of its own a plugin may use over a while, so that it does not take a core away from the game.
-pub const WHILE_MS: u64 = 10_000;
+/// The part of a core that a plugin may use for itself, so that it does not take one away from the game; and how many milliseconds it may
+/// be ahead of that, for what comes all at once. Who has used more waits until it is his again: on a slow phone everything takes longer, and
+/// a place that comes late is better than none.
 pub const SHARE: f64 = 0.25;
+pub const AHEAD_MS: f64 = 1000.0;
+/// For the numbers of the log, and between two lines there about the same.
+pub const WHILE_MS: u64 = 10_000;
+/// A plugin that was stopped begins again after so long, each time later, and in the end not at all; one that has run for `WELL_MS` since
+/// has all its tries again.
+const AGAIN_MS: [u64; 5] = [2_000, 10_000, 30_000, 120_000, 600_000];
+const WELL_MS: u64 = 300_000;
 /// How many answers of searches a plugin can still read.
 const ANSWERS: usize = 16;
 /// How often the screens are checked.
@@ -222,6 +238,10 @@ pub struct Hub {
     pub options: Options,
     /// Milliseconds of Unix time. host.rs sets it before anything happens.
     pub now: u64,
+    /// Time is real: who has used more than his share waits, and who was stopped begins again. In a replay neither is so, or the same
+    /// recording would not always give the same; there it is only told.
+    pub live: bool,
+    falls: BTreeMap<String, Fall>,
     pub game: Game,
     pub size: (u32, u32),
     /// Where the overlay is in the game's picture now: nowhere, but where a system records it too.
@@ -306,6 +326,16 @@ impl Slot {
     fn asks(&self) -> Asked { Asked { wakes: self.heard.wakes, open: self.heard.open.iter().filter(|s| self.manifest.names(s)).map(|s| (s.clone(), self.heard.closings.get(s).copied().unwrap_or(0))).collect() } }
     /// Whether an answer may still arrive: not after waking, nor after one of its own screens that was open has closed.
     fn awaits(&self, a: &Asked) -> bool { a.wakes == self.heard.wakes && a.open.iter().all(|(s, n)| self.heard.closings.get(s).copied().unwrap_or(0) == *n) }
+    /// How much more than its share it has used by now, in milliseconds.
+    fn owed(&self, now: u64) -> f64 { (self.owes.1 - SHARE * now.saturating_sub(self.owes.0) as f64).max(0.0) }
+    /// When it may go on, if something waits for it.
+    fn free(&self) -> Option<u64> { (self.stage == Stage::Runs && self.busy.is_none() && !self.queue.is_empty()).then(|| self.owes.0 + ((self.owes.1 - AHEAD_MS).max(0.0) / SHARE).ceil() as u64) }
+    /// It gets an order now.
+    fn takes(&mut self, now: u64, live: bool) -> Option<f64> {
+        self.owes = (now, self.owed(now));
+        self.busy = Some(Instant::now());
+        live.then(|| (AHEAD_MS - self.owes.1).max(0.0))
+    }
     fn clear(&mut self) {
         self.queue.clear(); self.watches.clear(); self.timers.clear(); self.answers.clear();
         self.panels.clear(); self.views.clear(); self.marks.clear(); self.pages.clear();
@@ -318,7 +348,7 @@ impl Hub {
         let (kept, told) = Store::open(options.state.join("facts.bin"))?;
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let mut hub = Hub {
-            now, game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], beaten: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
+            now, live: false, falls: BTreeMap::new(), game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], beaten: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
             jobs: VecDeque::new(), fetches: VecDeque::new(), fetching: BTreeSet::new(), failed: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), own_keys: BTreeMap::new(), journal: Journal::default(), moments: Moments::default(), trail: Trail::default(), visits: None, whole: false, moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
@@ -536,7 +566,7 @@ impl Hub {
         self.slots.insert(id, Slot {
             me: me.clone(), manifest: Arc::new(manifest), stage: if puppet { Stage::Runs } else { Stage::Waits }, lacks: !files.whole(None).1.is_empty(), made: Default::default(), orders, busy: None, awake: false,
             queue: vec![], told: Told::default(), heard: Heard::default(), settings, keys, store, files, skin, watches: BTreeMap::new(), timers: BTreeMap::new(), answers: VecDeque::new(),
-            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), looks: vec![], gave: None, logged: (0, vec![]), strayed: (0, vec![]), lately: (self.now, 0.0),
+            panels: BTreeMap::new(), views: BTreeMap::new(), marks: BTreeMap::new(), pages: BTreeMap::new(), stats: Stats::default(), looks: vec![], gave: None, logged: (0, vec![]), strayed: (0, vec![]), lately: (self.now, 0.0), owes: (self.now, 0.0), held: None, began: self.now,
         });
         // What another plugin said before the one came that is to say it.
         let old: Vec<String> = self.facts.iter().filter(|(n, f)| !f.keep && self.giver(n).is_some_and(|g| g != f.by)).map(|(n, _)| n.clone()).collect();
@@ -592,25 +622,43 @@ impl Hub {
         s.busy = None;
         s.stats.memory = s.stats.memory.max(memory);
         s.stats.all_ms += spent_ms;
+        // While it worked its share went on.
+        s.owes = (self.now, (s.owes.1 + worked_ms - SHARE * self.now.saturating_sub(s.owes.0) as f64).max(0.0));
         if s.stage == Stage::Starts { s.stats.start_ms = spent_ms; } else { s.stats.handled += 1; s.stats.longest_ms = s.stats.longest_ms.max(spent_ms); s.lately.1 += worked_ms; s.stats.busiest_ms = s.stats.busiest_ms.max(s.lately.1); }
-        let mut result = result;
-        if self.now >= s.lately.0 + WHILE_MS {
-            let most = SHARE * (self.now - s.lately.0) as f64;
-            if s.lately.1 > most && result.is_ok() { result = Err(format!("used more than {:.0} % of a core for {} s", SHARE * 100.0, WHILE_MS / 1000)); }
-            s.lately = (self.now, 0.0);
-        }
+        let mut much = false;
+        if self.now >= s.lately.0 + WHILE_MS { much = !self.live && s.lately.1 > SHARE * (self.now - s.lately.0) as f64; s.lately = (self.now, 0.0); }
+        if result.is_ok() && s.stage == Stage::Starts { s.began = self.now; }
+        let starts = s.stage == Stage::Starts;
+        if much { self.report(&me.id, &format!("used more than {:.0} % of a core for {} s: in the game its events would have to wait", SHARE * 100.0, WHILE_MS / 1000)); }
         match result {
-            Ok(()) => if s.stage == Stage::Starts { s.stage = Stage::Runs; self.note(&me.id, || format!("runs, began in {spent_ms:.0} ms")); self.spread(); },
+            Ok(()) => if starts { if let Some(s) = self.slots.get_mut(&*me.id) { s.stage = Stage::Runs; } self.note(&me.id, || format!("runs, began in {spent_ms:.0} ms")); self.spread(); },
             Err(why) => { self.stop(&me.id, &why); }
         }
     }
     pub fn stop(&mut self, id: &str, why: &str) {
-        self.report(id, &format!("stopped: {why}"));
+        let well = self.slots.get(id).is_some_and(|s| s.stage == Stage::Runs && self.now >= s.began + WELL_MS);
+        let times = if well { 1 } else { self.falls.get(id).map_or(0, |f| f.times) + 1 };
+        let pause = AGAIN_MS.get(times - 1).filter(|_| self.live);
+        self.falls.insert(id.into(), Fall { times, again: pause.map(|p| self.now + p) });
+        // Each time a line, also when it is the same fault again.
+        let line = format!("! stopped: {why}{}", match pause { Some(p) => format!("; begins again in {} s", p / 1000), None if self.live => "; does not begin again by itself".into(), None => String::new() });
+        self.trace(id, || line.clone());
+        self.note(id, || line);
+        match self.reports.iter_mut().find(|r| r.plugin == id && r.text.strip_prefix("stopped: ") == Some(why)) { Some(r) => r.times += 1, None => self.reports.push(Report { at: self.now, plugin: id.into(), text: format!("stopped: {why}"), times: 1 }) }
         self.write(id);
         self.end(id);
         if let Some(s) = self.slots.get_mut(id) { s.stage = Stage::Stopped(why.into()); }
         self.look_anew();
         self.spread();
+    }
+    /// Those whose pause is over, each once.
+    pub fn risen(&mut self) -> Vec<String> { let now = self.now; self.falls.iter_mut().filter_map(|(id, f)| f.again.take_if(|a| *a <= now).map(|_| id.clone())).collect() }
+    /// The player, or a new version, begins it anew: what was before does not count.
+    pub fn forgive(&mut self, id: &str) { self.falls.remove(id); }
+    /// What the player reads of a plugin that is stopped. One that is back in a moment is not worth a word.
+    pub fn trouble(&self, id: &str) -> Option<&'static str> {
+        self.slots.get(id).filter(|s| matches!(s.stage, Stage::Stopped(_)))?;
+        match self.falls.get(id) { Some(Fall { times: 1, again: Some(_) }) => None, Some(Fall { again: Some(_), .. }) => Some("指引正在恢复"), _ => Some("指引出错了") }
     }
     /// Takes back all that lives only as long as its plugin.
     fn end(&mut self, id: &str) {
@@ -641,6 +689,7 @@ impl Hub {
         // A new one begins without any.
         if game == Game::Gone { self.player = None; for s in self.open.difference(&self.fixed).cloned().collect::<Vec<_>>() { self.change(&s, false); } }
         self.screens_next = 0;
+        if !self.falls.is_empty() { self.drawn += 1; }
         self.spread();
     }
     pub fn set_screen(&mut self, name: &str, open: bool) {
@@ -723,17 +772,25 @@ impl Hub {
     }
     /// Hands over what waits for this plugin. False: nothing to do for it now.
     pub fn deliver(&mut self, id: &str) -> bool {
-        let now = self.now;
+        let (now, live) = (self.now, self.live);
         // What it needs should be there when it starts: a plugin that sleeps does not hear of what comes later.
         let first = self.slots.get(id).is_some_and(|s| s.stage == Stage::Ready) && self.gives_first(id);
         if let Some(s) = self.slots.get_mut(id).filter(|s| s.stage == Stage::Ready && !first) {
             s.stage = Stage::Starts;
-            s.busy = Some(Instant::now());
             let settings = s.settings.clone().into_iter().collect();
-            if let Some(o) = &s.orders { let _ = o.send(Order::Start { now, settings }); }
+            let room = s.takes(now, live);
+            if let Some(o) = &s.orders { let _ = o.send(Order::Start { now, settings, room }); }
             return true;
         }
         let Some(s) = self.slots.get_mut(id).filter(|s| s.busy.is_none() && s.stage == Stage::Runs && !s.queue.is_empty()) else { return false };
+        // What the player does is heard at once: he cannot press so often that it matters.
+        if live && s.free().is_some_and(|t| t > now) && !s.queue.iter().any(|i| matches!(i, Item::News(n) if ["key", "page", "setting"].contains(&n.kind))) {
+            if s.held.is_none() { s.held = Some(now); }
+            return false;
+        }
+        let held = s.held.take().map(|t| (s.me.clone(), now.saturating_sub(t)));
+        if let Some((me, ms)) = held { self.worked(&me, "held back", ms as f64); }
+        let Some(s) = self.slots.get_mut(id) else { return false };
         let traced = self.trace.is_some();
         let (mut events, mut seen) = (vec![], vec![]);
         for i in std::mem::take(&mut s.queue) {
@@ -747,10 +804,11 @@ impl Hub {
             events.push(Event { kind: n.kind.into(), id: n.id, value: n.value });
         }
         if events.is_empty() { return false; }
+        // Nobody would say that a puppet is done.
+        let room = if s.orders.is_some() { s.takes(now, live) } else { None };
         let told: Vec<String> = events.iter().filter(|_| traced).map(|e| format!("> {} {} {}", e.kind, e.id, e.value)).collect();
         if let Some(o) = &s.orders {
-            s.busy = Some(Instant::now());
-            let _ = o.send(Order::Handle { now, events, seen });
+            let _ = o.send(Order::Handle { now, events, seen, room });
         }
         for t in told { self.trace(id, || t); }
         true
@@ -905,7 +963,9 @@ impl Hub {
         let looks = self.slots.values().filter(|s| s.awake).flat_map(|s| s.watches.values()).map(|w| w.next);
         let looks = looks.chain(self.looks_for_screens().then_some(self.screens_next)).min().filter(|_| self.game == Game::Front);
         let free = self.looked_on.map_or(0, |t| t + 1);
-        timers.chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).chain(self.sign).chain(self.moment.map(|_| self.now + every)).min()
+        let falls = self.falls.values().filter_map(|f| f.again);
+        let held = self.slots.values().filter(|_| self.live).filter_map(|s| s.free()).filter(|t| *t > self.now);
+        timers.chain(falls).chain(held).chain(looks.map(|t| t.max(free) * every)).chain(self.unwritten.map(|t| t + WRITE_MS)).chain(self.again).chain(self.sign).chain(self.moment.map(|_| self.now + every)).min()
     }
     /// What is to be written to the disk by now; everything if `all`.
     pub fn writes(&mut self, all: bool) -> Vec<Page> {
@@ -1239,9 +1299,11 @@ impl Hub {
         }
         for (_, p) in &mut all.panels { *p = self.edged(p); }
         for (id, p) in all.panels.iter().filter(|p| p.1.movable) { all.own.entry((id.clone(), p.id.clone())).or_insert_with(|| self.first()); }
-        if self.sign.is_some() {
+        // Only where nothing else tells that there is guidance.
+        let trouble = || self.slots.keys().find_map(|id| self.trouble(id)).filter(|_| self.game == Game::Front && all.panels.is_empty() && all.views.is_empty() && all.marks.is_empty());
+        if let Some(says) = self.sign.map(|_| "已记下这一刻").or_else(trouble) {
             let at = Area { origin: crate::contract::Corner::Bottom, x: -0.2, y: -0.2, w: 0.4, h: 0.08 };
-            all.panels.push((String::new(), Arc::new(Panel { id: "noted".into(), at, movable: false, pieces: vec![Piece::Text("已记下这一刻".into(), "text")] })));
+            all.panels.push((String::new(), Arc::new(Panel { id: "noted".into(), at, movable: false, pieces: vec![Piece::Text(says.into(), "text")] })));
         }
         all
     }

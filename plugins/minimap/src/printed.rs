@@ -6,7 +6,10 @@ use buoy::{Area, Corner};
 /// `corner`, `x`, `y`: where it is cut out, in pixels of a picture 1080 high; `from`: where its text begins in there.
 /// `signs`: how the ten digits, "-", "," and ":" are written, drawn by us and not cut from any game. The rest is how far the next sign is from each.
 pub struct Line { pub corner: Corner, pub x: f32, pub y: f32, pub from: f32, pub top: usize, /// `from` and `top` on a phone, about.
-    pub phone: (f32, usize), pub signs: [&'static [Stroke]; 13], pub digit: f32, pub minus: f32, pub comma: f32, pub colon: f32, pub space: f32, pub gap: f32 }
+    pub phone: (f32, usize), pub signs: [&'static [Stroke]; 13], pub digit: f32, pub minus: f32, pub comma: f32, pub colon: f32, pub space: f32, pub gap: f32,
+    /// How much brighter than black ground a sign is, and so much less for each step from 0 to 255 that the ground is brighter: on bright ground
+    /// nothing is seen of it, and on brighter it is dark. And how wide its dark edge is, and how much darker than the ground, as a share of that.
+    pub fill: (f32, f32), pub edge: (f32, f32) }
 
 /// Half as wide as it is, and its points; or the middle of an ellipse, half its width and height, and from which degree to which, clockwise
 /// from the right. All from the top left of the sign, in pixels of a picture 1080 high.
@@ -25,6 +28,10 @@ const COLON: usize = 12;
 const LINE: f32 = 0.75;
 const SIGN: f32 = 0.6;
 const LEAD: f32 = 0.1;
+/// Or so much if the date behind them is there and says that it is a line: over a picture full of detail no sign is much like itself, but
+/// still more than any other is. Of 938 photos with a line laid over them 579 were read that way instead of 218, one wrong with and without this; without
+/// one the date is 0.28 at most. The numbers, the least of their signs, the lead, the date.
+const DATED: [f32; 4] = [0.5, 0.15, 0.12, 0.4];
 /// Where it is known about where he is, the numbers around there are compared as a whole.
 const NEAR_LINE: f32 = 0.65;
 const NEAR_SIGN: f32 = 0.5;
@@ -50,19 +57,24 @@ impl Line {
 
     /// The place and, if that can be read too, how high it is, from a picture of SIZE in grey. `near`: where he can be and how far around, if that is known.
     #[cfg(test)]
-    fn read(&self, shapes: &Shapes, gray: &[u8], near: Option<(f64, f64, f64)>) -> Option<(f64, f64, Option<f64>)> { self.read_about(shapes, gray, near, self.lies()).map(|r| r.0) }
+    fn read(&self, shapes: &mut Shapes, gray: &[u8], near: Option<(f64, f64, f64)>) -> Option<(f64, f64, Option<f64>)> { self.read_about(shapes, gray, near, self.lies()).map(|r| r.0) }
     /// Where it really lies comes with it.
-    pub fn read_about(&self, shapes: &Shapes, gray: &[u8], near: Option<(f64, f64, f64)>, at: Lies) -> Option<((f64, f64, Option<f64>), Lies)> {
-        let flat = flatten(&gray.iter().map(|g| *g as f32).collect::<Vec<_>>(), W);
+    pub fn read_about(&self, shapes: &mut Shapes, gray: &[u8], near: Option<(f64, f64, f64)>, at: Lies) -> Option<((f64, f64, Option<f64>), Lies)> {
+        let gray: Vec<f32> = gray.iter().map(|g| *g as f32).collect();
+        let flat = flatten(&gray, W);
+        let ground = mean(&gray, W, 7);
+        let most = 2 * (H - HIGH) - 1;
+        let row = |top: usize| &ground[(top / 2 + HIGH / 2) * W..][..W];
+        for top in ((at.top - at.up) / 2..=(at.top + at.up).min(most) / 2).map(|t| 2 * t) { for g in row(top) { shapes.make(self, on(*g)); } }
+        let shapes = &*shapes;
         let half: Vec<f32> = if at.dated { vec![] } else { flat.iter().zip(flat[W..].iter().chain(&flat[W * (H - 1)..])).map(|(a, b)| (a + b) / 2.0).collect() };
-        let good = |f: &Found| f.numbers >= LINE && f.worst >= SIGN && f.lead >= LEAD;
+        let good = |f: &Found| f.numbers >= LINE && f.worst >= SIGN && f.lead >= LEAD || at.dated && [f.numbers, f.worst, f.lead, f.score - f.numbers].iter().zip(DATED).all(|(v, least)| *v >= least);
         let mut look = |top: usize| {
-            let mut l = Look { line: self, shapes, flat: if top % 2 == 0 { &flat } else { &half }, top: top / 2, dated: at.dated, digits: vec![None; W * 2], best: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
+            let mut l = Look { line: self, shapes, flat: if top % 2 == 0 { &flat } else { &half }, ground: row(top), top: top / 2, dated: at.dated, digits: vec![None; W * 2], best: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
             let f = (0..=(4.0 * at.off) as u32).map(|i| l.best((at.from - at.off + i as f32 / 2.0).max(0.0))).max_by(|a, b| good(a).cmp(&good(b)).then(a.score.total_cmp(&b.score)))?;
             Some((top, l, f))
         };
         let better = |a: &(usize, Look, Found), b: &(usize, Look, Found)| good(&a.2).cmp(&good(&b.2)).then(a.2.score.total_cmp(&b.2.score));
-        let most = 2 * (H - HIGH) - 1;
         // Whole rows, then the halves beside the best one.
         let mut best = (at.top - at.up..=(at.top + at.up).min(most)).step_by(if at.up > 1 { 2 } else { 1 }).filter_map(&mut look).max_by(better)?;
         if at.up > 1 { let top = best.0; for t in [top - 1, (top + 1).min(most)] { if let Some(o) = look(t) && better(&o, &best).is_gt() { best = o; } } }
@@ -198,28 +210,30 @@ impl Tally {
 struct Part { x: f32, sum: f32, n: u32, worst: f32, lead: f32, value: i64 }
 impl Part { fn add(&mut self, s: f32, step: f32) { (self.sum, self.n, self.worst, self.x) = (self.sum + s, self.n + 1, self.worst.min(s), self.x + step); } }
 struct Found { score: f32, numbers: f32, worst: f32, lead: f32, x: f64, y: f64, z: Option<f64>, from: f32 }
-/// `flat`: as `flatten` makes it. What was compared once is kept, for every half pixel.
-struct Look<'a> { line: &'a Line, shapes: &'a Shapes, flat: &'a [f32], top: usize, dated: bool, digits: Vec<Option<[f32; 10]>>, best: Vec<Option<(i64, f32, f32)>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
+/// `flat`: as `flatten` makes it; `ground`: how bright it is along the line. What was compared once is kept, for every half pixel.
+struct Look<'a> { line: &'a Line, shapes: &'a Shapes, flat: &'a [f32], ground: &'a [f32], top: usize, dated: bool, digits: Vec<Option<[f32; 10]>>, best: Vec<Option<(i64, f32, f32)>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
 
 impl Look<'_> {
-    fn alike(&self, x: f32, shape: usize) -> f32 {
-        let (w, shape) = (wide(shape), &self.shapes[shape]);
+    /// How alike what is there is to each of these signs, which are equally wide. What is cut out for one is so for all.
+    fn alike<const N: usize>(&self, x: f32, first: usize) -> [f32; N] {
+        let w = wide(first);
         let (i, f) = (x.floor() as usize, x.fract());
-        if x < 0.0 || i + w + 1 > W { return 0.0 }
-        let n = (w * HIGH) as f32;
-        let (mut sums, mut squares, mut both, mut shapes) = (0.0, 0.0, 0.0, 0.0);
-        for r in 0..HIGH { for c in 0..w {
-            let at = (self.top + r) * W + i + c;
-            let v = self.flat[at] * (1.0 - f) + self.flat[at + 1] * f;
-            let s = shape[r * w + c];
-            (sums, squares, both, shapes) = (sums + v, squares + v * v, both + v * s, shapes + s * s);
-        } }
-        both / shapes.sqrt() / (squares - sums * sums / n).max(0.0).sqrt().max(2.5)
+        if x < 0.0 || i + w + 1 > W { return [0.0; N] }
+        let Some(shapes) = &self.shapes.on[on(self.ground[i + w / 2])] else { return [0.0; N] };
+        let mut there = [0f32; WIDE[0] * HIGH];
+        let there = &mut there[..w * HIGH];
+        for (r, to) in there.chunks_exact_mut(w).enumerate() {
+            let from = &self.flat[(self.top + r) * W + i..][..w + 1];
+            for (c, to) in to.iter_mut().enumerate() { *to = from[c] * (1.0 - f) + from[c + 1] * f; }
+        }
+        let (sums, squares) = there.iter().fold((0.0, 0.0), |s, v| (s.0 + v, s.1 + v * v));
+        let much = (squares - sums * sums / there.len() as f32).max(0.0).sqrt().max(2.5);
+        std::array::from_fn(|k| there.iter().zip(&shapes[first + k]).map(|(v, s)| v * s).sum::<f32>() / much)
     }
     fn digits(&mut self, x: f32) -> [f32; 10] {
         let q = (x * 2.0).round().max(0.0) as usize;
         if q >= self.digits.len() { return [0.0; 10] }
-        if self.digits[q].is_none() { self.digits[q] = Some(std::array::from_fn(|d| self.alike(q as f32 / 2.0, d))); }
+        if self.digits[q].is_none() { self.digits[q] = Some(self.alike(q as f32 / 2.0, 0)); }
         self.digits[q].unwrap_or_default()
     }
     /// The digit there, how alike it is, and how much more than the next.
@@ -236,7 +250,7 @@ impl Look<'_> {
     fn sign(&mut self, x: f32, sign: usize) -> f32 {
         let q = (x * 2.0).round().max(0.0) as usize;
         if q >= self.signs.len() { return 0.0 }
-        if self.signs[q][sign - MINUS].is_none() { self.signs[q][sign - MINUS] = Some(self.alike(q as f32 / 2.0, sign)); }
+        if self.signs[q][sign - MINUS].is_none() { self.signs[q][sign - MINUS] = Some(self.alike::<1>(q as f32 / 2.0, sign)[0]); }
         self.signs[q][sign - MINUS].unwrap_or_default()
     }
     fn date(&mut self, x: f32) -> f32 {
@@ -313,11 +327,14 @@ impl Look<'_> {
     }
 }
 
-/// The signs as they look after `flatten`, each around zero: HIGH rows of so many pixels as `wide` says.
-pub type Shapes = [Vec<f32>; 13];
+/// The signs as they look after `flatten`, each around zero and of length one: HIGH rows of so many pixels as `wide` says; on each of `GROUNDS`
+/// once one is met, for they take long to make. `ink`: each sign with others beside it, and the same with their edge.
+pub struct Shapes { ink: [Vec<[Vec<f32>; 2]>; 13], on: [Option<[Vec<f32>; 13]>; GROUNDS.len()] }
+const GROUNDS: [f32; 6] = [60.0, 125.0, 155.0, 180.0, 205.0, 235.0];
+fn on(ground: f32) -> usize { GROUNDS.windows(2).take_while(|g| ground > (g[0] + g[1]) / 2.0).count() }
 fn wide(sign: usize) -> usize { WIDE[sign.saturating_sub(9).min(3)] }
 
-/// So much is drawn around a sign, for what stands beside it changes how bright its ground is; as a line has them, on dark ground.
+/// So much is drawn around a sign, for what stands beside it changes how bright its ground is; as a line has them.
 const TILE: usize = 44;
 const LEFT: usize = 16;
 const EDGE: f32 = 1.3;
@@ -325,27 +342,27 @@ const BESIDE: [(usize, usize); 6] = [(0, 1), (2, 3), (3, 7), (5, 8), (6, 9), (8,
 
 impl Line {
     pub fn shapes(&self) -> Shapes {
-        let left = BESIDE.map(|b| self.ink(b.0, -self.digit));
-        std::array::from_fn(|sign| {
-            let (me, w) = (self.ink(sign, 0.0), wide(sign));
-            let step = match sign { MINUS => self.minus, COMMA => self.comma, COLON => self.colon, _ => self.digit };
-            let mut all = vec![0.0; w * HIGH];
-            for (b, l) in BESIDE.iter().zip(&left) {
-                let right = self.ink(b.1, step);
-                let flat = flatten(&(0..TILE * H).map(|i| 60.0 + 45.0 * me[i].max(l[i]).max(right[i])).collect::<Vec<_>>(), TILE);
-                for (i, v) in all.iter_mut().enumerate() { *v += flat[(7 + i / w) * TILE + LEFT + i % w]; }
-            }
-            let middle = all.iter().sum::<f32>() / all.len() as f32;
-            all.iter().map(|v| v - middle).collect()
-        })
+        // The sign, and the sign with its edge.
+        let both = |sign: usize, x: f32| [0.0, self.edge.0].map(|wider| self.ink(sign, x, wider));
+        let left = BESIDE.map(|b| both(b.0, -self.digit));
+        // What follows is drawn once for each width there is.
+        let right = [self.digit, self.minus, self.comma, self.colon].map(|step| BESIDE.map(|b| both(b.1, step)));
+        let ink = std::array::from_fn(|sign| {
+            let me = both(sign, 0.0);
+            let right = &right[sign.saturating_sub(MINUS - 1)];
+            left.iter().zip(right).map(|(l, r)| std::array::from_fn(|k| (0..TILE * H).map(|i| me[k][i].max(l[k][i]).max(r[k][i])).collect())).collect()
+        });
+        Shapes { ink, on: Default::default() }
     }
-    /// How much of each pixel is covered.
-    fn ink(&self, sign: usize, x: f32) -> Vec<f32> {
+    /// How bright that ground is with so much of the sign and of the sign with its edge on it.
+    fn over(&self, ground: f32, ink: f32, wider: f32) -> f32 { ground + (self.fill.0 - self.fill.1 * ground) * ink - self.edge.1 * ground * (wider - ink) }
+    /// How much of each pixel is covered, by strokes so much wider.
+    fn ink(&self, sign: usize, x: f32, wider: f32) -> Vec<f32> {
         let mut all = vec![0f32; TILE * H];
         for s in self.signs[sign] {
             let (half, points) = match s {
-                Stroke::Line(half, p) => (half, p.to_vec()),
-                Stroke::Arc(half, [cx, cy, rx, ry, a, b]) => (half, (0..=24).map(|i| { let t = (a + (b - a) * i as f32 / 24.0).to_radians(); [cx + rx * t.cos(), cy + ry * t.sin()] }).collect()),
+                Stroke::Line(half, p) => (half + wider, p.to_vec()),
+                Stroke::Arc(half, [cx, cy, rx, ry, a, b]) => (half + wider, (0..=24).map(|i| { let t = (a + (b - a) * i as f32 / 24.0).to_radians(); [cx + rx * t.cos(), cy + ry * t.sin()] }).collect()),
             };
             let span = |k: usize| points.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[k] - half - EDGE), b.max(p[k] + half + EDGE)));
             let (across, down) = (span(0), span(1));
@@ -361,6 +378,23 @@ impl Line {
             }
         }
         all
+    }
+}
+
+impl Shapes {
+    fn make(&mut self, line: &Line, on: usize) {
+        let ink = &self.ink;
+        self.on[on].get_or_insert_with(|| std::array::from_fn(|sign| {
+            let w = wide(sign);
+            let mut all = vec![0.0; w * HIGH];
+            for [ink, wider] in &ink[sign] {
+                let flat = flatten(&ink.iter().zip(wider).map(|(i, w)| line.over(GROUNDS[on], *i, *w)).collect::<Vec<_>>(), TILE);
+                for (i, v) in all.iter_mut().enumerate() { *v += flat[(7 + i / w) * TILE + LEFT + i % w]; }
+            }
+            let middle = all.iter().sum::<f32>() / all.len() as f32;
+            let long = all.iter().map(|v| (v - middle) * (v - middle)).sum::<f32>().sqrt();
+            all.iter().map(|v| (v - middle) / long).collect()
+        }));
     }
 }
 
@@ -392,11 +426,12 @@ mod tests {
     mod signs {
         include!("../../wuwa/src/signs.rs");
     }
-    fn line() -> Line { Line { corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, phone: (37.5, 5), signs: signs::SIGNS, digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5 } }
+    fn line() -> Line { Line { corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, phone: (37.5, 5), signs: signs::SIGNS, digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5, fill: (55.0, 0.29), edge: (1.0, 0.095) } }
     /// A picture with that text in it, `scale` times as wide as the game prints it.
-    fn printed(numbers: &str, scale: f32) -> Vec<u8> {
+    fn printed(numbers: &str, scale: f32) -> Vec<u8> { printed_on(60.0, numbers, scale) }
+    fn printed_on(ground: f32, numbers: &str, scale: f32) -> Vec<u8> {
         let l = line();
-        let mut g = vec![60u8; W * H];
+        let mut all = vec![(0f32, 0f32); W * H];
         let mut x = l.from;
         for c in format!("{numbers}|2026-05-14 15:35:08").bytes() {
             let (sign, step) = match c {
@@ -405,18 +440,18 @@ mod tests {
                 b' ' => { x += l.space * scale; continue }
                 d => ((d - b'0') as usize, l.digit),
             };
-            let ink = l.ink(sign, x.fract());
+            let (ink, wider) = (l.ink(sign, x.fract(), 0.0), l.ink(sign, x.fract(), l.edge.0));
             for r in 7..H { for i in 0..TILE {
-                let Some(p) = (x as usize + i).checked_sub(LEFT).and_then(|c| g.get_mut((l.top + r - 7) * W + c)) else { continue };
-                *p = (*p).max(60 + (ink[r * TILE + i] * 45.0) as u8);
+                let Some(p) = (x as usize + i).checked_sub(LEFT).and_then(|c| all.get_mut((l.top + r - 7) * W + c)) else { continue };
+                *p = (p.0.max(ink[r * TILE + i]), p.1.max(wider[r * TILE + i]));
             } }
             x += step * scale;
         }
-        g
+        all.into_iter().map(|(i, w)| l.over(ground, i, w).clamp(0.0, 255.0) as u8).collect()
     }
     #[test]
     fn it_reads_what_is_printed_and_nothing_else() {
-        let (l, shapes) = (line(), line().shapes());
+        let (l, mut shapes) = (line(), line().shapes());
         let (mut alone, mut near, mut heights) = (0, 0, 0);
         for i in 0..40i64 {
             let (x, y) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500);
@@ -424,22 +459,38 @@ mod tests {
             let (text, at) = (format!("{x},{y},{high}"), (x as f64, y as f64));
             let g = printed(&text, 1.0);
             // It may refuse: a 0 is much like a 9.
-            for (n, r) in [(&mut alone, l.read(&shapes, &g, None)), (&mut near, l.read(&shapes, &g, Some((at.0 + 9.0, at.1 - 7.0, 20.0))))] {
+            for (n, r) in [(&mut alone, l.read(&mut shapes, &g, None)), (&mut near, l.read(&mut shapes, &g, Some((at.0 + 9.0, at.1 - 7.0, 20.0))))] {
                 assert!(r.is_none_or(|r| (r.0, r.1) == at && r.2.is_none_or(|z| z == high as f64)), "{text} is read as {r:?}");
                 heights += r.is_some_and(|r| r.2.is_some()) as i32;
                 *n += r.is_some() as i32;
             }
-            assert_eq!(l.read(&shapes, &printed(&text, 1.25), Some((at.0, at.1, 20.0))), None, "{text}, larger");
+            assert_eq!(l.read(&mut shapes, &printed(&text, 1.25), Some((at.0, at.1, 20.0))), None, "{text}, larger");
         }
         assert!(alone >= 20 && near >= alone, "{alone} and {near} of 40 are read");
         assert!(heights * 3 >= (alone + near) * 2, "{heights} heights with {} places", alone + near);
-        assert_eq!(l.read(&shapes, &vec![60; W * H], Some((-1246.0, 656.0, 20.0))), None);
+        assert_eq!(l.read(&mut shapes, &vec![60; W * H], Some((-1246.0, 656.0, 20.0))), None);
         // Known to be far from there: what is printed counts, not what was expected.
-        assert_eq!(l.read(&shapes, &printed("-1246,656,108", 1.0), Some((-1200.0, 600.0, 20.0))), Some((-1246.0, 656.0, Some(108.0))));
+        assert_eq!(l.read(&mut shapes, &printed("-1246,656,108", 1.0), Some((-1200.0, 600.0, 20.0))), Some((-1246.0, 656.0, Some(108.0))));
+    }
+    /// Where nothing is left of the signs but their edge, and where they are darker than the ground.
+    #[test]
+    fn it_reads_on_bright_ground_too() {
+        let (l, mut shapes) = (line(), line().shapes());
+        for ground in [20.0, 90.0, 140.0, 165.0, 190.0, 215.0, 250.0] {
+            let mut n = 0;
+            for i in 0..12i64 {
+                let (x, y) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500);
+                let r = l.read(&mut shapes, &printed_on(ground, &format!("{x},{y},{}", i * 13 % 300 - 60), 1.0), None);
+                assert!(r.is_none_or(|r| (r.0, r.1) == (x as f64, y as f64)), "{x},{y} on {ground} is read as {r:?}");
+                n += r.is_some() as i32;
+            }
+            assert!(n >= 6, "{n} of 12 on {ground}");
+            assert_eq!(l.read(&mut shapes, &vec![ground as u8; W * H], None), None);
+        }
     }
     #[test]
     fn a_phone_has_no_date_and_the_line_lies_elsewhere() {
-        let (l, shapes) = (line(), line().shapes());
+        let (l, mut shapes) = (line(), line().shapes());
         let mut n = 0;
         for i in 0..40i64 {
             let (x, y, high) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500, i * 13 % 300 - 60);
@@ -449,12 +500,12 @@ mod tests {
             let end = l.from + text.bytes().map(|c| match c { b'-' => l.minus, b',' => l.comma, _ => l.digit }).sum::<f32>() + 4.0;
             for r in g.chunks_mut(W) { r[end as usize..].fill(60); r.rotate_left(3); }
             g.rotate_left(4 * W);
-            let r = l.read_about(&shapes, &g, None, l.about());
+            let r = l.read_about(&mut shapes, &g, None, l.about());
             assert!(r.is_none_or(|r| (r.0.0, r.0.1) == (x as f64, y as f64) && r.0.2.is_none_or(|z| z == high as f64) && (r.1.from - l.from + 3.0).abs() <= 1.0 && r.1.top.abs_diff(2 * (l.top - 4)) <= 1), "{text} is read as {r:?}");
             n += r.is_some() as i32;
         }
         assert!(n >= 20, "{n} of 40 are read");
-        assert_eq!(l.read_about(&shapes, &vec![60; W * H], None, l.about()), None);
+        assert_eq!(l.read_about(&mut shapes, &vec![60; W * H], None, l.about()), None);
     }
     #[test]
     fn a_height_counts_with_the_second_that_agrees() {

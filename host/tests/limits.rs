@@ -42,10 +42,10 @@ fn run(act: &str, who: For) -> (Bench, Option<String>, f64) {
 #[test]
 fn endless_loops() {
     let (_, why, took) = run("loop", For::Player);
-    assert!(why.as_ref().is_some_and(|w| w.contains("longer than 0.5 s")), "{why:?}");
-    assert!((0.4..5.0).contains(&took), "stopped after {took:.2} s");
+    assert!(why.as_ref().is_some_and(|w| w.contains("more than 5 s in one go")), "{why:?}");
+    assert!((4.5..30.0).contains(&took), "stopped after {took:.2} s");
     let why = run("loop at start", For::Player).1;
-    assert!(why.as_ref().is_some_and(|w| w.contains("longer than 2 s")), "{why:?}");
+    assert!(why.as_ref().is_some_and(|w| w.contains("more than 20 s in one go")), "{why:?}");
 }
 
 #[test]
@@ -84,7 +84,8 @@ fn what_is_allowed() {
     assert_eq!(run("long but fine", For::Player).1, None);
 }
 
-/// The same in real time, with threads that do not wait for each other.
+/// The same in real time, with threads that do not wait for each other: it hangs at a quarter of a core, is stopped, and begins again
+/// by itself.
 #[test]
 fn a_loop_in_real_time() {
     let state = Folder::new("state-real");
@@ -98,10 +99,14 @@ fn a_loop_in_real_time() {
     b.host.run(|h| {
         let mut hub = h.hub();
         if pressed.is_none() && hub.game == Game::Front && hub.key("unruly", "act").is_ok() { pressed = Some(Instant::now()); h.wake(); }
-        t.elapsed().as_secs() >= 4 || matches!(hub.slots["unruly"].stage, buoy::hub::Stage::Stopped(_))
+        t.elapsed().as_secs() >= 50 || matches!(hub.slots["unruly"].stage, buoy::hub::Stage::Stopped(_))
     });
     let took = pressed.unwrap().elapsed().as_secs_f64();
-    assert!(b.stopped("unruly").is_some_and(|w| w.contains("0.5 s")) && took < 5.0, "after {took:.2} s: {:?}", b.stopped("unruly"));
+    // 5 s of work, of which the first may be done at once: 1 + 4 * 4 s, longer where the PC is busy.
+    assert!(b.stopped("unruly").is_some_and(|w| w.contains("5 s in one go")) && took > 14.0, "after {took:.2} s: {:?}", b.stopped("unruly"));
+    let (t, life) = (Instant::now(), b.host.hub().slots["unruly"].me.life);
+    b.host.run(|h| h.hub().slots["unruly"].stage == buoy::hub::Stage::Runs || t.elapsed().as_secs() > 10);
+    assert!(b.stopped("unruly").is_none() && b.host.hub().slots["unruly"].me.life > life && (1.8..6.0).contains(&t.elapsed().as_secs_f64()), "after {:?}", t.elapsed());
     // Loaded again while it loops: the old one goes, the new one lives.
     b.host.add(&folder.0).unwrap();
     let t = Instant::now();

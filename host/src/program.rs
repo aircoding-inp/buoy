@@ -6,6 +6,7 @@
 
 mod feedback;
 mod guests;
+mod joins;
 mod plaza;
 /// Unix time in milliseconds.
 pub fn now_ms() -> u64 { plaza::now_ms() }
@@ -142,6 +143,7 @@ struct Open {
     /// Since when it has been in front, and when a picture of it was taken last.
     front: Option<Instant>,
     taken: Option<Instant>,
+    joins: joins::Joins,
 }
 
 /// While nothing is guided, the game counts as gone: no picture is taken, no key held, nothing shown.
@@ -404,7 +406,7 @@ impl Program {
         if self.world.overlay { host.show(sight.clone(), show::Options { keys: true, moves: true }); }
         *self.line.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(host.waker()));
         let seen = panels(&std::fs::read(self.state(game).join("panels.json")).unwrap_or_default());
-        let mut o = Open { game: game.into(), on, sight, window: String::new(), faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None };
+        let mut o = Open { game: game.into(), on, sight, window: String::new(), faults: BTreeMap::new(), seen, drawn: 0, state: Game::Gone, front: None, taken: None, joins: self.joins(game) };
         self.kept.game = game.into();
         self.keep();
         // The page shows the game at once; what its plugins have to say follows.
@@ -420,6 +422,11 @@ impl Program {
         o.faults.remove(id);
         let Some(f) = self.plugins.get(id) else { return };
         if let Err(e) = host.add(&f.folder) { host.hub().report(id, &format!("cannot be loaded: {e}")); o.faults.insert(id.into(), e); }
+    }
+    /// All that is stopped begins again at once.
+    fn raise(&self, host: &mut Host, o: &mut Open) {
+        let all: BTreeSet<String> = { let h = host.hub(); h.slots.values().filter(|s| matches!(s.stage, Stage::Stopped(_))).map(|s| s.me.id.to_string()).chain(o.faults.keys().cloned()).collect() };
+        for id in all { self.add(host, o, &id); }
     }
     fn close(&mut self, open: &mut Option<(Host, Open)>) {
         let Some((host, mut o)) = open.take() else { return };
@@ -449,6 +456,7 @@ impl Program {
     /// Looks at everything once, and tells the page.
     fn tick(&mut self, mut open: Option<(&Host, &mut Open)>) {
         if let Some((h, o)) = &mut open {
+            if !o.joins.is_empty() { self.join(h, o); }
             let said: Vec<String> = h.hub().slots.values_mut().filter_map(|s| s.pages.remove("said@1")).collect();
             for text in said.iter().filter_map(|p| serde_json::from_str::<Value>(p).ok()?["text"].as_str().map(str::to_string)) { self.say(text); }
             let (state, size, walks, clear) = { let hub = h.hub(); if hub.drawn != o.drawn { o.drawn = hub.drawn; notice(&hub, &mut o.seen); } (hub.game, hub.size, hub.open.iter().any(|s| s.ends_with(":walking")), !hub.ours.iter().any(|r| r.meets(&part(hub.size)))) };
@@ -523,7 +531,7 @@ impl Program {
             let (stage, why, home, mut choice, map, settings, keys) = {
                 let hub = h.hub();
                 let slot = hub.slots.get(&id);
-                let (stage, why) = match (fault, slot.map(|s| &s.stage)) { (Some(e), _) => ("stopped", e), (_, Some(Stage::Stopped(w))) => ("stopped", w.clone()), (_, Some(Stage::Runs)) => ("runs", String::new()), _ => ("starts", String::new()) };
+                let (stage, why) = match (fault, slot.map(|s| &s.stage)) { (Some(e), _) => ("stopped", e), (_, Some(Stage::Stopped(w))) if hub.trouble(&id).is_some() => ("stopped", w.clone()), _ if is_function && !m.needs.is_empty() && let Some(says) = hub.trouble(&bringer) => ("stopped", says.into()), (_, Some(Stage::Runs)) => ("runs", String::new()), _ => ("starts", String::new()) };
                 let page = |form: &str| slot.and_then(|s| s.pages.get(form)).filter(|p| words::page(form, p).is_ok()).and_then(|p| serde_json::from_str::<Value>(p).ok());
                 let settings: Vec<Value> = m.setting.iter().filter(|s| hub.has(&s.with)).map(|s| json!({ "id": s.id, "name": s.name, "value": hub.setting(&id, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
                 let keys: Vec<Value> = m.key.iter().filter(|k| !self.world.phone && hub.has(&k.with)).map(|k| json!({ "id": k.id, "name": k.name, "press": hub.press(&id, &k.id).unwrap_or(&k.default), "taken": hub.held_by_others(&id, &k.id) })).collect();
@@ -657,7 +665,7 @@ impl Program {
             "start" => {
                 o.on.store(on, Relaxed);
                 self.world.guides.store(on, Relaxed);
-                if !on { self.left(host, o); }
+                if on { self.raise(host, o); } else { self.left(host, o); }
             }
             // To its page, which has events of its own.
             // A file that it offers there: `file` is the plugin's name for it, `to` where the player wants it.
@@ -691,7 +699,7 @@ impl Program {
             }
             "panels" => self.show_panels(on),
             "fetch" => { self.of(&o.game).fetch.insert(plugin.into(), on); self.keep(); host.hub().let_fetch(plugin, on); }
-            "again" => self.add(host, o, plugin),
+            "again" => { self.add(host, o, plugin); self.raise(host, o); }
             other => return Err(format!("unknown order \"{other}\"")),
         }
         host.wake();

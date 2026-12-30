@@ -60,10 +60,30 @@ impl Far {
     fn fetch(&self, net: &dyn Net) -> Result<Vec<u8>, String> {
         let mut why = vec![];
         for url in &self.urls {
-            match match &self.post { p if self.named => net.named(url, p.as_deref()), Some(body) => net.post(url, body), None => net.get(url, &mut |_| ()) } { Ok(b) => return Ok(b), Err(e) => why.push(format!("{url}: {e}")) }
+            let got = match &self.post { p if self.named => net.named(url, p.as_deref()), Some(body) => net.post(url, body), None => net.get(url, &mut |_| ()) };
+            match got.and_then(|b| match refusal(&b) { Some(says) => Err(format!("the server says: {says}")), None => Ok(b) }) { Ok(b) => return Ok(b), Err(e) => why.push(format!("{url}: {e}")) }
         }
         Err(if why.is_empty() { "no address".into() } else { why.join("; ") })
     }
+}
+
+/// What a server says instead of giving the file: many answer 200 also to a question that went wrong, with nothing but a number and words
+/// for it, such as {"code":102,"msg":"…","data":null}. An empty answer that calls itself good is one.
+fn refusal(b: &[u8]) -> Option<String> {
+    const CODE: [&str; 8] = ["code", "errcode", "errno", "error_code", "retcode", "ret", "status", "error"];
+    const WORDS: [&str; 7] = ["msg", "message", "errmsg", "error_msg", "error_message", "error_description", "info"];
+    // What else may stand there without being of any use.
+    const BESIDE: [&str; 11] = ["success", "ok", "timestamp", "time", "ts", "traceid", "trace_id", "requestid", "request_id", "path", "elapsed"];
+    if b.len() > 4 << 10 { return None; }
+    let v: serde_json::Value = serde_json::from_slice(b).ok()?;
+    let all: Vec<(String, &serde_json::Value)> = v.as_object()?.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+    let empty = |v: &serde_json::Value| match v { serde_json::Value::Null => true, serde_json::Value::String(s) => s.is_empty(), serde_json::Value::Array(a) => a.is_empty(), serde_json::Value::Object(o) => o.is_empty(), _ => false };
+    let of = |names: &[&str]| all.iter().find(|(k, v)| names.contains(&k.as_str()) && (v.is_string() || v.is_number())).map(|(_, v)| v.as_str().map_or_else(|| v.to_string(), String::from));
+    let (code, words) = (of(&CODE)?, of(&WORDS)?);
+    let nothing = all.iter().all(|(k, v)| empty(v) || !v.is_object() && !v.is_array() && [&CODE[..], &WORDS, &BESIDE].iter().any(|n| n.contains(&k.as_str())));
+    let good = ["0", "200"].contains(&code.as_str()) || ["ok", "success"].contains(&words.to_lowercase().as_str());
+    let words: String = words.chars().filter(|c| !c.is_control()).take(100).collect();
+    (nothing && !good).then(|| format!("{code} {words}"))
 }
 
 /// Leaves out of every list what has one of the words in it, as little as possible. False if it stands outside of any list.
@@ -233,6 +253,19 @@ mod tests {
         assert_eq!(get(r#"{"data":[{"id":1,"at":[1.5,2]},{"id":2,"text":"a<sCRIPT>b"},{"id":3,"kind":77},{"id":4,"of":{"x":"\u003cscript"}},{"id":5,"pictures":["a","<script"]}],"n":5}"#).unwrap(),
             r#"{"data":[{"at":[1.5,2],"id":1},{"id":5,"pictures":["a"]}],"n":5}"#);
         assert!(get(r#"{"data":[],"says":"<script"}"#).is_err() && get("<html>").is_err());
+    }
+
+    #[test]
+    fn an_answer_that_says_no_is_not_the_file() {
+        // The first address says no, the second has it.
+        struct Two(&'static str);
+        impl Net for Two { fn get(&self, u: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { Ok(if u == "a" { self.0.into() } else { b"file".to_vec() }) } }
+        let get = |says, urls: &[&str]| Far { urls: urls.iter().map(|u| u.to_string()).collect(), post: None, named: false, without: vec![], to: PathBuf::new() }.get(&Two(says));
+        for no in [r#"{"code":102,"msg":"服务器外部错误","data":null}"#, r#"{"retcode":-1,"message":"system error","data":{}}"#, r#"{"success":false,"Code":"500","Message":"x","result":"","traceId":"ab"}"#, r#"{"error":"not found","error_description":"no such map"}"#] {
+            assert!(get(no, &["a"]).unwrap_err().contains("the server says"), "{no}");
+            assert_eq!(get(no, &["a", "b"]).unwrap(), b"file");
+        }
+        for yes in [r#"{"code":0,"msg":"","data":[]}"#, r#"{"code":1,"msg":"success","data":[]}"#, r#"{"code":200,"msg":"ok","data":[{"id":1}]}"#, r#"{"code":0,"message":"OK","data":{"list":[]}}"#, r#"{"code":0,"msg":"ok","data":"H4sIAAA"}"#, r#"{"name":"a","code":3,"info":"b"}"#, r#"{"data":[]}"#, "[]", "{}", "code: 1, msg: x"] { assert_eq!(get(yes, &["a"]).unwrap(), yes.as_bytes(), "{yes}"); }
     }
 
     #[test]

@@ -33,6 +33,11 @@ const FAR_AHEAD: f32 = 0.25;
 /// Other screens rest too. Each time none of the maps was like it, twice as long passes before the next search; but not where a map was
 /// seen since the minimap went: that is the map, whatever lies on it for now.
 const WAIT: u64 = 2000;
+/// Nor is it looked for again before so many times as long as that took have passed, once it was for so many times since the minimap went:
+/// in menus the picture rests and moves on all the time, and on a slow phone one search takes seconds. The first ones are free, for a map
+/// that opens slides about at first.
+const PAUSES: u64 = 4;
+const FREE: u32 = 2;
 /// For so long what it showed counts for something after it was closed: to travel takes a while.
 const COUNTS: u64 = 60_000;
 /// The sheets are needed again soon, or not at all.
@@ -68,6 +73,10 @@ pub struct Big {
     told: bool,
     fails: u32,
     wait: u64,
+    /// When the last search began, how long one takes, and how many ended without a map since the minimap went.
+    began: u64,
+    takes: u64,
+    vain: u32,
     /// When it was opened, and last; and when it was closed.
     opened: Option<Spot>,
     seen: Option<Spot>,
@@ -106,7 +115,7 @@ impl<G: Game> Reader<G> {
         if on == std::mem::replace(&mut self.big.watched, on) { return }
         if on {
             timer::cancel("open-files");
-            (self.big.last, self.big.fails, self.big.wait) = (None, 0, 0);
+            (self.big.last, self.big.fails, self.big.wait, self.big.vain) = (None, 0, 0, 0);
             // While he is still looked for, what it showed before counts on.
             if now > self.big.closed + COUNTS { (self.big.opened, self.big.seen) = (None, None); }
             for (id, at, still) in [("open", Some(MIDDLE), 0), ("open-rests", Some(MIDDLE), REST), ("open-panel", Self::PANEL, REST)] {
@@ -116,7 +125,7 @@ impl<G: Game> Reader<G> {
             for id in ["open", "open-rests", "open-panel"] { capture::unwatch(id); }
             timer::cancel("open-again");
             timer::after("open-files", KEPT);
-            self.open_moved();
+            self.open_moved(now);
             if std::mem::take(&mut self.big.told) {
                 if let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
                 self.big.closed = now;
@@ -126,11 +135,16 @@ impl<G: Game> Reader<G> {
     }
     pub(crate) fn drop_open(&mut self) { self.big.sheets = None; }
     /// What is drawn on it would stand in the wrong place.
-    pub(crate) fn open_moved(&mut self) {
-        self.big.busy = None;
+    pub(crate) fn open_moved(&mut self, now: u64) {
+        if self.big.busy.take().is_some() { self.in_vain(now, self.big.takes.max(now.saturating_sub(self.big.began))); }
         if std::mem::take(&mut self.big.shown) { overlay::end_view("map"); }
     }
 
+    /// A search ended without a map, or what it was for has moved on. Where a map was seen since the minimap went, the next may follow at once.
+    fn in_vain(&mut self, now: u64, takes: u64) {
+        (self.big.takes, self.big.vain) = (takes, self.big.vain + 1);
+        if self.big.opened.is_none() && self.big.vain > FREE { self.big.wait = self.big.wait.max(now + PAUSES * takes); }
+    }
     /// Where it was last, or where he was last if it has just been opened; else everywhere.
     pub(crate) fn open_rests(&mut self, now: u64) {
         if !self.big.watched || self.covered || self.charts.is_empty() || self.big.busy.is_some() && self.big.since == now { return }
@@ -142,7 +156,7 @@ impl<G: Game> Reader<G> {
     }
     /// A panel came or went, and the map below may not have moved. Often both come at once: one search will do.
     pub(crate) fn open_panel(&mut self, now: u64) {
-        if self.big.busy.is_none() || self.big.since != now { self.open_moved(); }
+        if self.big.busy.is_none() || self.big.since != now { self.open_moved(now); }
         self.open_rests(now);
     }
     fn open_seek(&mut self, now: u64, near: Option<(Spot, f64)>) {
@@ -164,12 +178,13 @@ impl<G: Game> Reader<G> {
         }).collect();
         let (least, most) = G::LOOK.open.metres;
         atlas::survey(&id, on, &frame, &near, per(least), per(most));
-        self.big.busy = Some(size);
+        (self.big.busy, self.big.began) = (Some(size), now);
     }
     pub(crate) fn open_found(&mut self, now: u64, id: &str) {
         if id != self.big.name() { return }
         let Some(size) = self.big.busy.take() else { return };
         let all = Self::answer(id);
+        let takes = now.saturating_sub(self.big.began);
         let (by, more) = (self.big.by as f64, self.big.around as f64);
         let (area, left) = self.looked();
         // The middle of all of the map, whichever part of it was looked at.
@@ -193,6 +208,7 @@ impl<G: Game> Reader<G> {
             if self.big.fails == 0 && let Some(b) = all.first() { let (s, metres) = spot(b); log(&format!("no map: at best {:.2} on {} at {:.0} {:.0}, {metres:.3} metres a pixel, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, all.get(1).map_or(0.0, |o| o.score).max(b.runner_up))); }
             self.big.fails += 1;
             self.big.wait = now + (WAIT << if self.big.opened.is_some() { 0 } else { self.big.fails.min(5) });
+            self.in_vain(now, takes);
             // The minimap is there and no map any more: it was closed.
             if self.fails > 0 && self.big.told { self.watch_open(now, false); self.wait = 0; self.go(now); }
             return;

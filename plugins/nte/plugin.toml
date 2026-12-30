@@ -1,6 +1,6 @@
 id = "nte"
 name = "异环"
-version = "0.1.0"
+version = "0.1.1"
 interface = "0.3.11"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]

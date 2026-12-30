@@ -106,6 +106,8 @@ pub struct Host {
     shared: Arc<Shared>,
     net: Arc<dyn Net>,
     handles: BTreeMap<String, plugin::Handle>,
+    /// What is needed to begin one again.
+    kits: BTreeMap<String, Kit>,
     lives: u64,
     // In a replay: what is being worked on, and when it will be done.
     search: Option<(u64, Job)>,
@@ -138,7 +140,8 @@ impl Host {
             hub: Mutex::new(Hub::new(options, start.unwrap_or(unix))?), eye: Mutex::new(Eye { source, size: (0, 0), last: vec![] }), engine, linker, threads,
             bell: Bell::new()?, searches: Bell::new()?, fetches: Bell::new()?, show: Bell::new()?, painted: Default::default(), taken: Default::default(), clock: start.is_none().then(|| (Instant::now(), unix)), over: false.into(),
         });
-        Ok(Host { shared, net: net.into(), handles: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, journal: Journal::default(), before: Mutex::default(), _own: own })
+        shared.hub().live = start.is_none();
+        Ok(Host { shared, net: net.into(), handles: BTreeMap::new(), kits: BTreeMap::new(), lives: 0, search: None, fetch: None, workers: vec![], helpers: 0, runs: false, journal: Journal::default(), before: Mutex::default(), _own: own })
     }
     pub fn hub(&self) -> MutexGuard<'_, Hub> { self.shared.hub() }
     /// Writes down what happens from now on.
@@ -172,16 +175,32 @@ impl Host {
         let component = plugin::compiled(&self.shared.engine, &wasm, &kept)?;
         plugin::check(&self.shared.linker, &component)?;
         if self.hub().options.who == crate::words::For::Developer { plugin::named(&self.shared.engine, &component, &manifest.interface)?; }
+        let kit = Kit { manifest, folder: folder.into(), component };
+        let me = self.launch(&kit)?;
+        self.hub().forgive(&me.id);
+        self.kits.insert(me.id.to_string(), kit);
+        Ok(me)
+    }
+    fn launch(&mut self, kit: &Kit) -> Result<Me, String> {
         self.lives += 1;
         let (send, orders) = channel::<Order>();
-        let id = manifest.id.clone();
+        let id = kit.manifest.id.clone();
         let me = Me { id: id.as_str().into(), life: self.lives };
         // The thread first: when the hub has the plugin, it may start it at once.
-        let handle = plugin::spawn(self.shared.clone(), me, component, orders)?;
-        let me = self.hub().load(manifest, folder.into(), self.lives, Some(send))?;
+        let handle = plugin::spawn(self.shared.clone(), me, kit.component.clone(), orders)?;
+        let me = self.hub().load(kit.manifest.clone(), kit.folder.clone(), self.lives, Some(send))?;
         if self.handles.insert(id, handle).is_some() { self.shared.engine.increment_epoch(); }
         self.shared.bell.ring();
         Ok(me)
+    }
+    /// What was stopped begins again when its pause is over.
+    fn raise(&mut self) {
+        let all = self.hub().risen();
+        for id in all {
+            let Some(kit) = self.kits.remove(&id) else { continue };
+            if let Err(e) = self.launch(&kit) { self.hub().stop(&id, &format!("cannot be loaded: {e}")); }
+            self.kits.insert(id, kit);
+        }
     }
     /// A plugin without a program: a test plays it, by publishing its facts.
     pub fn puppet(&mut self, manifest: &str, folder: &Path) -> Result<Me, String> {
@@ -191,7 +210,8 @@ impl Host {
         h.load(m, folder.into(), self.lives, None)
     }
     pub fn remove(&mut self, id: &str) {
-        self.hub().unload(id);
+        { let mut h = self.hub(); h.unload(id); h.forgive(id); }
+        self.kits.remove(id);
         // It may be in an endless loop: now it looks at the time and sees that it has to go.
         if self.handles.remove(id).is_some() { self.shared.engine.increment_epoch(); }
     }
@@ -276,6 +296,7 @@ impl Host {
         loop {
             self.work();
             self.turn();
+            self.raise();
             self.settle();
             self.begin();
             let next = [self.hub().due(), self.search.as_ref().map(|s| s.0), self.fetch.as_ref().map(|f| f.0)].into_iter().flatten().min();
@@ -353,6 +374,7 @@ impl Host {
         while !until(self) {
             let begun = Instant::now();
             self.turn();
+            self.raise();
             let mut h = self.hub();
             for id in h.slots.keys().cloned().collect::<Vec<_>>() { h.deliver(&id); }
             let (now, next) = (h.now, h.due());
@@ -377,7 +399,7 @@ impl Host {
             let how = match &s.stage { Stage::Ready => "is about to start".into(), Stage::Waits if s.lacks => "waits for its files: --fetch gets them".into(), Stage::Waits => format!("waits for {}", s.manifest.needs.join(", ")), Stage::Starts => "starts".into(), Stage::Runs => if s.awake { "runs".into() } else { "runs, asleep at the end".into() }, Stage::Stopped(w) => format!("STOPPED: {w}") };
             let work: Vec<String> = s.stats.work.iter().map(|(n, w)| format!("{n} {} times, {:.1} ms on average, {:.1} ms at most", w.0, w.1 / w.0 as f64, w.2)).collect();
             let calls: Vec<String> = s.stats.calls.iter().map(|(n, k)| format!("{n} {k}")).collect();
-            t += &format!("{}: {how}\n  start {:.1} ms; {} times events, {:.2} ms on average, {:.1} ms at most, {:.0} of {:.0} ms allowed in {} s; {:.1} MB\n{}  calls: {}\n", s.me.id, s.stats.start_ms, s.stats.handled, s.stats.all_ms / s.stats.handled.max(1) as f64, s.stats.longest_ms, s.stats.busiest_ms, crate::hub::SHARE * crate::hub::WHILE_MS as f64, crate::hub::WHILE_MS / 1000, s.stats.memory as f64 / 1048576.0, if work.is_empty() { String::new() } else { format!("  the host for it: {}\n", work.join("; ")) }, calls.join(", "));
+            t += &format!("{}: {how}\n  start {:.1} ms; {} times events, {:.2} ms on average, {:.1} ms at most, {:.0} of its {:.0} ms in {} s; {:.1} MB\n{}  calls: {}\n", s.me.id, s.stats.start_ms, s.stats.handled, s.stats.all_ms / s.stats.handled.max(1) as f64, s.stats.longest_ms, s.stats.busiest_ms, crate::hub::SHARE * crate::hub::WHILE_MS as f64, crate::hub::WHILE_MS / 1000, s.stats.memory as f64 / 1048576.0, if work.is_empty() { String::new() } else { format!("  the host for it: {}\n", work.join("; ")) }, calls.join(", "));
         }
         for ((n, s), looks) in h.screens().zip(h.looks()) {
             if s.times == 0 { t += &format!("screen {n}: never seen, best score {:.2}\n", s.high); }
@@ -408,6 +430,8 @@ impl Drop for Host {
         for w in self.workers.drain(..) { let _ = w.join(); }
     }
 }
+
+struct Kit { manifest: Manifest, folder: std::path::PathBuf, component: wasmtime::component::Component }
 
 /// How much was done until then: of each plugin in each of its lives how often, and for how many milliseconds.
 #[derive(Default)]
