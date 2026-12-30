@@ -1,13 +1,16 @@
 <div align="center">
 
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.webp" />
 <img alt="Buoy" src="docs/banner.webp" width="100%" />
+</picture>
 
 <br>
 
-<a href="https://github.com/aircoding-inp/buoy/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/aircoding-inp/buoy?label=%E7%89%88%E6%9C%AC&color=ff8a3d&labelColor=12225e"></a>
-<img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-ff8a3d?labelColor=12225e">
-<a href="https://github.com/aircoding-inp/buoy/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/aircoding-inp/buoy/total?label=%E4%B8%8B%E8%BD%BD&color=ff8a3d&labelColor=12225e"></a>
-<a href="https://github.com/aircoding-inp/buoy"><img alt="Stars" src="https://img.shields.io/github/stars/aircoding-inp/buoy?color=ff8a3d&labelColor=12225e"></a>
+<a href="https://github.com/aircoding-inp/buoy/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/aircoding-inp/buoy?label=%E7%89%88%E6%9C%AC&color=ffa552&labelColor=262a5e"></a>
+<img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-ffa552?labelColor=262a5e">
+<a href="https://github.com/aircoding-inp/buoy/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/aircoding-inp/buoy/total?label=%E4%B8%8B%E8%BD%BD&color=ffa552&labelColor=262a5e"></a>
+<a href="https://github.com/aircoding-inp/buoy"><img alt="Stars" src="https://img.shields.io/github/stars/aircoding-inp/buoy?color=ffa552&labelColor=262a5e"></a>
 
 纯视觉方案实时路径规划和指引，适配原神、鸣潮、燕云等主流大世界探索游戏
 
