@@ -1,0 +1,35 @@
+# Ink on paper by lamplight: a warm black with a thin edge, paper white and old gold.
+[plate]
+fill = "#17140fe2"
+corner = 3
+[text]
+color = "#eae3d2"
+[title]
+font = ["Noto Serif SC", "STZhongsong", "SimSun"]
+weight = 700
+color = "#f5eedc"
+[note]
+color = "#bdb39c"
+[number]
+color = "#dcb878"
+weight = 700
+[arrow]
+color = "#dcb878"
+[pick]
+color = "#ffe2a6"
+[path]
+color = "#ffe2a6"
+[next]
+fill = "#17140fe8"
+color = "#ffe2a6"
+[way]
+fill = "#17140fe8"
+color = "#9fd6cc"
+
+[window]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
+color = "#f5eedc"
+accent = "#dcb878"
+shade = "#12100c"
+sky = "#5d5747"
+ground = "#2b271f"

@@ -1,0 +1,10 @@
+places-3000.json	location/list?mapIds=3000
+places-3003.json	location/list?mapIds=3003
+places-3004.json	location/list?mapIds=3004
+places-3005.json	location/list?mapIds=3005
+places-3006.json	location/list?mapIds=3006
+places-3007.json	location/list?mapIds=3007
+places-3008.json	location/list?mapIds=3008
+places-3009.json	location/list?mapIds=3009
+regions-3000.json	region/list?mapId=3000
+regions-3003.json	region/list?mapId=3003

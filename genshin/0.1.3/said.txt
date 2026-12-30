@@ -1,0 +1,7 @@
+said-2.json	data/teyvat/details.json
+said-7.json	data/enkanomiya/details.json
+said-9.json	data/chasm-underground/details.json
+said-34.json	data/sea-of-bygone-eras/details.json
+said-36.json	data/ancient-sacred-mountain/details.json
+said-37.json	data/temple-of-space/details.json
+said-40.json	data/frostmoon/details.json

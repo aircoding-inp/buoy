@@ -1,0 +1,17 @@
+maps.json	v1/map/list?app_sn=ys_obc&lang=zh-cn
+kinds.json	v1/map/label/tree?map_id=2&app_sn=ys_obc&lang=zh-cn
+names.json	v1/map/map_anchor/list?map_id=2&app_sn=ys_obc&lang=zh-cn
+places-2.json	v3/map/point/list?map_id=2&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-7.json	v3/map/point/list?map_id=7&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-9.json	v3/map/point/list?map_id=9&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-34.json	v3/map/point/list?map_id=34&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-36.json	v3/map/point/list?map_id=36&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-37.json	v3/map/point/list?map_id=37&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+places-40.json	v3/map/point/list?map_id=40&label_ids=1,4,13,51,186,426&app_sn=ys_obc&lang=zh-cn
+floors-2.json	v2/map/point_group?map_id=2&app_sn=ys_obc&lang=zh-cn
+floors-7.json	v2/map/point_group?map_id=7&app_sn=ys_obc&lang=zh-cn
+floors-9.json	v2/map/point_group?map_id=9&app_sn=ys_obc&lang=zh-cn
+floors-34.json	v2/map/point_group?map_id=34&app_sn=ys_obc&lang=zh-cn
+floors-36.json	v2/map/point_group?map_id=36&app_sn=ys_obc&lang=zh-cn
+floors-37.json	v2/map/point_group?map_id=37&app_sn=ys_obc&lang=zh-cn
+floors-40.json	v2/map/point_group?map_id=40&app_sn=ys_obc&lang=zh-cn
