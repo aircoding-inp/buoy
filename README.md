@@ -11,7 +11,7 @@
 
 ## 下载
 
-到[下载页](https://buoy-shop.pages.dev/)下载，也可以从 [GitHub](https://github.com/aircoding-inp/buoy/releases/latest) 下载。Windows 版解压到一个文件夹，运行 `buoy.exe`，在插件广场里下载要用的游戏。安卓版是测试版，要安卓 10 以上、64 位，现在只有《白银之城》；开始时只共享游戏，地图上才会画路线（安卓 15 起）。
+到[下载页](https://buoy-shop.pages.dev/)下载，也可以从 [GitHub](https://github.com/aircoding-inp/buoy/releases/latest) 下载。Windows 版解压到一个文件夹，运行 `buoy.exe`，在插件广场里下载要用的游戏。安卓版是测试版，要安卓 10 以上、64 位，有 7 个游戏：白银之城、原神、鸣潮、终末地、蓝色星原、异环、燕云十六声，还没有无限暖暖和星穹铁道；开始时只共享游戏，地图上才会画路线（安卓 15 起）。
 
 程序、插件、地图数据各自更新：程序在右上角的设置里更新，插件在插件广场里更新，地图数据每天自动查一次，也可以在游戏的「游戏内显示」里点「更新」。进度在 `data` 文件夹里，更新和删除插件都不会丢。
 
