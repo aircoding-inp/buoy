@@ -11,4 +11,4 @@ for of in releases.iterdir():
         to.parent.mkdir(parents=True, exist_ok=True)
         to.write_bytes(zlib.compress(b, 9))
         print(name, to.stat().st_size)
-(site / "index.html").write_text('<!doctype html><meta charset="utf-8"><title>浮标</title><meta http-equiv="refresh" content="0; url=https://buoy-shop.pages.dev/">', encoding="utf-8")
+(site / "index.html").write_text('<!doctype html><meta charset="utf-8"><title>Buoy</title><meta http-equiv="refresh" content="0; url=https://buoy-shop.pages.dev/">', encoding="utf-8")

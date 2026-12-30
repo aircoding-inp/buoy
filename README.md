@@ -1,15 +1,15 @@
 <div align="center">
 
-<img alt="浮标 Buoy" src="docs/banner.svg" width="100%" />
+<img alt="Buoy" src="docs/banner.webp" width="100%" />
 
 <br>
 
-<a href="https://github.com/aircoding-inp/buoy/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/aircoding-inp/buoy?label=%E7%89%88%E6%9C%AC&color=f0cd84&labelColor=141b20"></a>
-<img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-f0cd84?labelColor=141b20">
-<a href="https://github.com/aircoding-inp/buoy/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/aircoding-inp/buoy/total?label=%E4%B8%8B%E8%BD%BD&color=f0cd84&labelColor=141b20"></a>
-<a href="https://github.com/aircoding-inp/buoy"><img alt="Stars" src="https://img.shields.io/github/stars/aircoding-inp/buoy?color=f0cd84&labelColor=141b20"></a>
+<a href="https://github.com/aircoding-inp/buoy/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/aircoding-inp/buoy?label=%E7%89%88%E6%9C%AC&color=ff8a3d&labelColor=12225e"></a>
+<img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-ff8a3d?labelColor=12225e">
+<a href="https://github.com/aircoding-inp/buoy/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/aircoding-inp/buoy/total?label=%E4%B8%8B%E8%BD%BD&color=ff8a3d&labelColor=12225e"></a>
+<a href="https://github.com/aircoding-inp/buoy"><img alt="Stars" src="https://img.shields.io/github/stars/aircoding-inp/buoy?color=ff8a3d&labelColor=12225e"></a>
 
-下一个宝箱在哪、有多远、怎么拿，不切屏就知道
+纯视觉方案实时路径规划和指引，适配原神、鸣潮、燕云等主流大世界探索游戏
 
 [下载](https://buoy-shop.pages.dev/) · [视频演示](https://www.bilibili.com/video/BV1bc2MzqEs6/) · [使用手册](docs/manual.md) · [写插件](https://github.com/aircoding-inp/buoy-plugin-template) · QQ 群 1134761752
 
@@ -39,7 +39,7 @@
 - **进度是你的**：收集记录能导出、导入，白银之城的还能和网页地图 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 互通
 - **插件随便加**：每个功能都是插件，谁都能写，填个 GitHub 地址就能装
 
-浮标靠看屏幕认出你在哪，操作始终在你自己手里。
+Buoy 靠看屏幕认出你在哪，操作始终在你自己手里。
 
 ## 支持的游戏
 
@@ -91,7 +91,7 @@
 ## 声明
 
 - 软件按 [PolyForm Noncommercial 1.0.0](LICENSE.md) 开放源代码：可以学习、修改、分发，不能商用。写插件要用的 `interface/`、`plugins/library`、`plugins/template`、`plugins/examples` 是 MIT，你的插件用什么许可由你定。
-- 浮标由玩家自制，和各游戏官方无关，免费，仅供学习交流使用。
+- Buoy 由玩家自制，和各游戏官方无关，免费，仅供学习交流使用。
 - 游戏的名字、图片版权归各游戏公司。
 
-如果浮标帮到了你，点一个 Star 吧，就在网页右上角。
+如果 Buoy 帮到了你，点一个 Star 吧，就在网页右上角。
