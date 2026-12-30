@@ -8,12 +8,12 @@ pub const IMAGES: &[&str] = &["icon", "photo"];
 pub const ARROWS: &[&str] = &["arrow"];
 pub const OUTLINES: &[&str] = &["pick", "drop"];
 pub const MARKS: &[&str] = &["stop", "next", "way"];
-pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "items@1", "map@1", "walking@1", "photos@1"];
+pub const FACTS: &[&str] = &["position@1", "places@1", "taken@1", "known@1", "count@1", "items@1", "map@1", "walking@1", "photos@1"];
 /// Those that names.md leaves to the game's plugin.
-pub const OF_THE_GAME: &[&str] = &["position@1", "places@1", "taken@1", "map@1", "walking@1", "photos@1"];
+pub const OF_THE_GAME: &[&str] = &["position@1", "places@1", "taken@1", "known@1", "count@1", "map@1", "walking@1", "photos@1"];
 /// What a plugin is for: the player chooses by these in the plaza, where app.js has their Chinese names.
 pub const TAGS: &[&str] = &["collect", "fight", "puzzle", "build", "timer", "count", "tool"];
-pub const FORMS: &[&str] = &["choice@1", "home@1", "said@1"];
+pub const FORMS: &[&str] = &["choice@1", "home@1", "said@1", "map@1"];
 
 /// Who the host is for. A plugin's author wants to be stopped at a mistake, a player does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +44,13 @@ pub fn owner(fact: &str) -> Option<&str> {
 pub fn fact(name: &str, payload: &str) -> Result<(), String> {
     let v: Value = serde_json::from_str(payload).map_err(|e| format!("{name}: {e}"))?;
     match name {
-        "position@1" => form(&v, name, "chart:t floor:t or:l x:n y:n turn:n sure:n"),
+        "position@1" => form(&v, name, "chart:t floor:t or:l x:n y:n z:n? turn:n sure:n"),
         "places@1" => form(&v, name, "file:t version:t"),
         "items@1" => { form(&v, name, "whole:b items:l")?; each(&v, name, "items", "name:t count:n seen-ms:n") }
         "map@1" => form(&v, name, "chart:t x:n y:n wide:n high:n"),
-        "taken@1" => form(&v, name, "left:l taken:l"),
+        "taken@1" => form(&v, name, "left:l taken:l above:l? below:l?"),
+        "known@1" => form(&v, name, "chart:t x:n y:n cell:n wide:n bits:t kinds:l"),
+        "count@1" => { form(&v, name, "counts:l")?; each(&v, name, "counts", "area:t kinds:l got:n all:n") }
         "walking@1" | "photos@1" => form(&v, name, ""),
         _ => Ok(()),
     }
@@ -60,11 +62,13 @@ pub fn page(name: &str, payload: &str) -> Result<(), String> {
     match name {
         "home@1" => form(&v, name, "number:n note:t"),
         "said@1" => form(&v, name, "text:t"),
+        "map@1" => { form(&v, name, "file:t version:t got:t ground:o veil:b")?; if v["ground"].is_null() { return Ok(()) } fact("known@1", &v["ground"].to_string()) }
         "choice@1" => {
             form(&v, name, "number:l areas:l groups:l recent:l? export:t?")?;
             each(&v, name, "recent", "id:t name:t area:t image:t at:n")?;
             if v["number"].as_array().is_none_or(|n| n.len() != 2 || n.iter().any(|n| !n.is_number())) { return Err(format!("{name}: `number` is [collected, total]")); }
-            each(&v, name, "areas", "id:t name:t in:t got:n all:n left:n? on:b")?;
+            each(&v, name, "areas", "id:t name:t in:t got:n all:n left:n? on:b differs:l?")?;
+            for a in v["areas"].as_array().into_iter().flatten() { each(a, name, "differs", "name:t here:n game:n")?; }
             each(&v, name, "groups", "name:t kinds:l")?;
             for g in v["groups"].as_array().into_iter().flatten() { each(g, name, "kinds", "id:t name:t image:t left:n on:b")?; }
             Ok(())
@@ -73,7 +77,7 @@ pub fn page(name: &str, payload: &str) -> Result<(), String> {
     }
 }
 
-/// `names`: each with the first letter of what it holds: text, number, boolean, list; with a question mark it may be missing.
+/// `names`: each with the first letter of what it holds: text, number, boolean, list, object or null; with a question mark it may be missing.
 fn form(v: &Value, at: &str, names: &str) -> Result<(), String> {
     let Some(map) = v.as_object() else { return Err(format!("{at}: not an object")) };
     let names: Vec<(&str, &str)> = names.split(' ').filter_map(|n| n.split_once(':')).collect();
@@ -85,6 +89,7 @@ fn form(v: &Value, at: &str, names: &str) -> Result<(), String> {
             (Some(v), "t") => (v.is_string(), "a text"),
             (Some(v), "n") => (v.is_number(), "a number"),
             (Some(v), "b") => (v.is_boolean(), "true or false"),
+            (Some(v), "o") => (v.is_object() || v.is_null(), "an object or null"),
             (Some(v), _) => (v.is_array(), "a list"),
         };
         if !ok { return Err(format!("{at}: `{n}` is not {want}")); }
@@ -121,6 +126,8 @@ mod tests {
         page("choice@1", choice).unwrap();
         page("home@1", r#"{"number":1037,"note":"未收集"}"#).unwrap();
         page("said@1", &example("said@1")).unwrap();
+        page("map@1", r#"{"file":"places.json","version":"5","got":"gA==","ground":{"chart":"a","x":0,"y":0,"cell":8,"wide":4,"bits":"gA==","kinds":[]},"veil":true}"#).unwrap();
+        assert!(page("map@1", r#"{"file":"places.json","version":"5","got":"gA==","ground":{},"veil":true}"#).is_err());
     }
 
     #[test]

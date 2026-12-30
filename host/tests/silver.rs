@@ -210,6 +210,20 @@ fn the_open_map() {
     println!("{}", h.summary());
 }
 
+const LEFT: [&str; 5] = ["CL0403", "FC0408", "LP0406", "SS0401", "XPG0403"];
+const TAKEN: [&str; 2] = ["BC0408", "CL0402"];
+/// The collecting plugin beside it, in which these have been marked as collected before it began.
+fn collecting(h: &mut Host, got: &[&str]) -> Folder {
+    let collect = plugin("collect");
+    h.add(&collect.0).unwrap();
+    h.step(200);
+    h.hub().page("collect", "import", &serde_json::json!({ "collectedIds": got }).to_string()).unwrap();
+    h.step(200);
+    h.remove("collect");
+    h.add(&collect.0).unwrap();
+    collect
+}
+
 /// What the game's own signs on the minimap say, over the whole recording. Which ones are there was looked up by eye.
 #[test]
 fn what_is_still_to_be_collected() {
@@ -220,13 +234,22 @@ fn what_is_still_to_be_collected() {
         let long = r.length_ms();
         let mut h = host(Turning { of: r, by }, &plugin, &state);
         if let Some(s) = shown { h.hub().slots.get_mut("silver").unwrap().store.set("shown", Some(s.as_bytes())).unwrap(); }
-        h.step(long);
+        // All of them were marked before, rightly or not. Those with a sign are put back as he comes by.
+        let _collect = collecting(&mut h, &[&LEFT[..], &TAKEN].concat());
+        let mut left = std::collections::BTreeSet::new();
+        let (mut at, mut taken) = (400, vec![]);
+        while at < long {
+            h.step(500);
+            at += 500;
+            let Some(v) = h.hub().facts.get("taken@1").map(|f| serde_json::from_str::<serde_json::Value>(&f.payload).unwrap()) else { continue };
+            let of = |k: &str| v[k].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect::<Vec<_>>();
+            left.extend(of("left"));
+            taken = of("taken");
+        }
         assert!(h.hub().reports.is_empty(), "{}", h.summary());
-        let hub = h.hub();
-        let v: serde_json::Value = serde_json::from_str(&hub.facts["taken@1"].payload).unwrap();
-        let of = |k: &str| { let mut all: Vec<String> = v[k].as_array().unwrap().iter().map(|i| i.as_str().unwrap().into()).collect(); all.sort(); all };
-        println!("{v}\n{}", hub.slots["silver"].store.get("shown").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default());
-        (of("left"), of("taken"))
+        let got: Vec<String> = serde_json::from_slice(&h.hub().slots["collect"].store.get("got").unwrap()).unwrap();
+        taken.sort();
+        (left.into_iter().collect::<Vec<_>>(), taken, got)
     };
     let known = |kinds: &[&str]| serde_json::Value::Object(kinds.iter().map(|k| (k.to_string(), serde_json::json!({ "ids": ["X", "Y"], "near": 40 }))).collect()).to_string();
     // Of no kind were two seen, so nothing is said to be taken.
@@ -235,11 +258,12 @@ fn what_is_still_to_be_collected() {
         let (a, b, c) = (s.spawn(|| run(None, 0.0)), s.spawn(|| run(Some(&all), 0.0)), s.spawn(|| run(Some(&all), TURNING)));
         (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
     });
-    let left = ["CL0403", "FC0408", "LP0406", "SS0401", "XPG0403"];
-    assert_eq!((first.0, first.1.len()), (left.map(String::from).to_vec(), 0));
+    assert_eq!((first.0, first.1.len()), (LEFT.map(String::from).to_vec(), 0));
     // Both were marked by the player long before. FC0406 has no sign either, but its puzzle is not solved.
-    assert_eq!(second, (left.map(String::from).to_vec(), vec!["BC0408".to_string(), "CL0402".into()]));
-    assert_eq!(turning, second);
+    assert_eq!((&second.0[..], &second.1[..]), (&LEFT.map(String::from)[..], &TAKEN.map(String::from)[..]));
+    assert_eq!((&turning.0, &turning.1), (&second.0, &second.1));
+    // FC0408 only comes by at the rim, for less than two seconds: that is not enough to put it back.
+    for r in [first.2, second.2, turning.2] { assert_eq!(r, ["FC0408", TAKEN[0], TAKEN[1]]); }
 }
 
 /// What a player's log holds of a moment is enough to find the same place again on another PC.

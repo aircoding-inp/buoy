@@ -36,7 +36,10 @@ fn text(h: HWND, f: unsafe fn(HWND, &mut [u16]) -> i32) -> String {
 /// The whole title, without spaces and in small letters: a page about the game is not the game.
 fn plain(t: &str) -> String { t.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect() }
 
-impl Window { fn fits(&self, class: &str, title: &str) -> bool { self.class == class && self.title.iter().any(|t| plain(t) == plain(title)) } }
+impl Window {
+    /// A game whose class is not known goes by its title alone; a folder of that name, or a page, is not the game.
+    fn fits(&self, class: &str, title: &str) -> bool { (if self.class.is_empty() { crate::package::private(class, &[]).is_none() } else { self.class == class }) && self.title.iter().any(|t| plain(t) == plain(title)) }
+}
 
 /// Where the picture of a window is on the screen; None while there is none.
 pub fn client(h: HWND) -> Option<Rect> {
@@ -170,6 +173,12 @@ mod tests {
         let w = Window { class: "UnrealWindow".into(), title: vec!["白银之城".into(), "SilverPalace".into()], apps: vec![] };
         assert!(w.fits("UnrealWindow", "SilverPalace  ") && w.fits("UnrealWindow", "Silver Palace") && w.fits("UnrealWindow", "白银之城"));
         assert!(!w.fits("Chrome_WidgetWin_1", "白银之城") && !w.fits("UnrealWindow", "白银之城 攻略") && !w.fits("UnrealWindow", "SilverPalaceLauncher"));
+    }
+    #[test]
+    fn a_title_alone_does_not_find_a_folder() {
+        let w = Window { class: String::new(), title: vec!["燕云十六声".into()], apps: vec![] };
+        assert!(w.fits("a7f3c2", "燕云十六声") && w.fits("Another", "燕云 十六声"));
+        assert!(!w.fits("CabinetWClass", "燕云十六声") && !w.fits("Chrome_WidgetWin_1", "燕云十六声") && !w.fits("a7f3c2", "燕云十六声 地图"));
     }
     /// As when a game shows a window of the same name while it starts, and then opens the one it plays in.
     #[test]

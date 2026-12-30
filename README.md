@@ -36,16 +36,19 @@
 
 ## 地图数据
 
-第一次进入一个游戏时点「下载地图」。程序直接从下面这些地方下载，只存在自己电脑上，这里不转存。
+第一次进入一个游戏时点「下载」。程序直接从下面这些地方下载，只存在自己电脑上，这里不转存。
 
 | 游戏 | 点位 | 已知的缺口 |
 |---|---|---|
 | 白银之城 | [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)，图标来自[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion) | |
-| 原神 | 官方大地图，随官方更新 | 地下各层认不出；小地图要设成固定朝北 |
+| 原神 | 官方大地图，随官方更新；每个点的说明来自 [genshin-map-data](https://github.com/kxxoling/genshin-map-data)（MIT） | 地下有三分之一认不出位置；小地图要设成固定朝北 |
 | 鸣潮 | 官方大地图，随官方更新 | |
-| 终末地 | 官方大地图，随官方更新 | |
-| 崩坏：星穹铁道 | [StarRailMap](https://github.com/CodeNomad42-0/StarRailMap) 保存的官方地图 | 没有二相乐园和千星城；翁法罗斯同一座城的两个时期分不清；距离是估计的 |
+| 终末地 | 官方大地图，随官方更新；谷地像差的底图来自 [Endfield-Map-CLS](https://github.com/Lemon-miaow/Endfield-Map-CLS)（MIT） | |
+| 崩坏：星穹铁道 | [StarRailMap](https://github.com/CodeNomad42-0/StarRailMap) 保存的官方地图 | 没有千星城；星穹列车、晖长石号、以太战线等几处认不出位置 |
 | 无限暖暖 | 官方大地图，随官方更新 | 没有星海和家园 |
+| 蓝色星原：旅谣 | [素素地图](https://lsxy.susudesu.com)（CC BY-NC 4.0），随它更新 | |
+| 燕云十六声 | [17173 大地图](https://map.17173.com/yysls)，底图来自官网 | 没有猫戏和碧水；秦川和皇宫里还认不出位置 |
+| 异环 | [MaaNTE-Map](https://github.com/Maa-NTE/MaaNTE-Map)（AGPL-3.0），泊暮区和东岛的底图来自 [MapSource](https://github.com/Maa-NTE/MapSource) | 实景图只有丢失的钱包有 |
 
 绝区零没有插件：没有找到公开的收集点位坐标。
 

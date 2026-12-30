@@ -53,7 +53,7 @@ impl Https {
     fn with(proxy: WINHTTP_ACCESS_TYPE, tls: bool, most: u64, begin: Duration) -> Result<Https, String> {
         // SAFETY: no pointer outlives the call.
         unsafe {
-            // Without a name: whom it serves is nobody's business.
+            // Without a name: whom it serves is nobody's business. `named` is for the servers that ask.
             let session = Handle::new(WinHttpOpen(PCWSTR::null(), proxy, PCWSTR::null(), PCWSTR::null(), 0))?;
             WinHttpSetTimeouts(session.0, SILENT_MS, SILENT_MS, SILENT_MS, SILENT_MS).map_err(why)?;
             Ok(Https { session, tls, most, begin })
@@ -62,8 +62,9 @@ impl Https {
 }
 
 impl Net for Https {
-    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.ask(w!("GET"), url, "", so_far) }
-    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.ask(w!("POST"), url, body, &mut |_| ()) }
+    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.ask(w!("GET"), url, "", false, so_far) }
+    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.ask(w!("POST"), url, body, false, &mut |_| ()) }
+    fn named(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, String> { self.ask(if body.is_some() { w!("POST") } else { w!("GET") }, url, body.unwrap_or(""), true, &mut |_| ()) }
     fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> {
         let (r, _to) = self.open(w!("GET"), url)?;
         // SAFETY: nothing is handed over.
@@ -119,21 +120,26 @@ impl Https {
             Ok((r, to))
         }
     }
-    fn ask(&self, how: PCWSTR, url: &str, body: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+    fn ask(&self, how: PCWSTR, url: &str, body: &str, named: bool, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         let begun = Instant::now();
         let (r, _to) = self.open(how, url)?;
         // SAFETY: every pointer is to something that lives through its call, and lengths are those of the buffers.
         unsafe {
-            let kind: Vec<u16> = "Content-Type: application/json".encode_utf16().collect();
-            let (head, data) = if body.is_empty() { (None, None) } else { (Some(&kind[..]), Some(body.as_ptr().cast())) };
-            WinHttpSendRequest(r.0, head, data, body.len() as u32, body.len() as u32, 0).map_err(why)?;
+            // Lists of places come packed at a tenth of their size, if one asks. Not from every Windows 8; there they come as they are.
+            let _ = WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DECOMPRESSION, Some(&WINHTTP_DECOMPRESSION_FLAG_GZIP.to_ne_bytes()));
+            let mut head = vec![];
+            if named { head.push("User-Agent: Buoy"); }
+            if !body.is_empty() { head.push("Content-Type: application/json"); }
+            let head: Vec<u16> = head.join("\r\n").encode_utf16().collect();
+            WinHttpSendRequest(r.0, Some(&head[..]).filter(|h| !h.is_empty()), Some(body.as_ptr().cast()).filter(|_| !body.is_empty()), body.len() as u32, body.len() as u32, 0).map_err(why)?;
             WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(why)?;
 
             let status = header(&r, WINHTTP_QUERY_STATUS_CODE).unwrap_or_default();
             if status != "200" { return Err(format!("the server answers {status}")); }
             // A page instead of the file is a message of somebody on the way.
             if header(&r, WINHTTP_QUERY_CONTENT_TYPE).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html")) { return Err("the server answers with a web page".into()); }
-            let long: Option<u64> = header(&r, WINHTTP_QUERY_CONTENT_LENGTH).and_then(|l| l.trim().parse().ok());
+            // Of what came packed the length says nothing.
+            let long: Option<u64> = header(&r, WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| header(&r, WINHTTP_QUERY_CONTENT_ENCODING).is_none()).and_then(|l| l.trim().parse().ok());
             let large = || format!("larger than {} MB", self.most >> 20);
             if long.is_some_and(|l| l > self.most) { return Err(large()); }
 
@@ -207,6 +213,31 @@ mod tests {
         assert_eq!(get(answer("200 OK\r\nTransfer-Encoding: chunked", b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")).unwrap(), b"abcde");
     }
 
+    fn packed(b: &[u8]) -> Vec<u8> { let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::default()); e.write_all(b).unwrap(); e.finish().unwrap() }
+
+    #[test]
+    fn a_list_comes_packed() {
+        let body = r#"{"id":1,"name":"宝箱"},"#.repeat(20_000);
+        let p = packed(body.as_bytes());
+        assert!(p.len() * 20 < body.len());
+        for head in [format!("200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}", p.len()), "200 OK\r\nContent-Encoding: gzip".into()] {
+            let (at, asked) = serve(answer(&head, &p), Duration::ZERO);
+            assert!(net(1 << 20, BEGIN).get(&(at + "/x"), &mut |_| ()).unwrap() == body.as_bytes());
+            assert!(asked.join().unwrap().contains("Accept-Encoding: gzip"));
+        }
+    }
+
+    #[test]
+    fn a_server_that_asks_is_told_the_name_and_no_more() {
+        for body in [None, Some(r#"{"a":1}"#)] {
+            let (at, asked) = serve(answer("200 OK\r\nContent-Length: 2", b"ok"), Duration::ZERO);
+            assert_eq!(net(1 << 20, BEGIN).named(&(at + "/x"), body).unwrap(), b"ok");
+            let asked = asked.join().unwrap();
+            assert!(asked.contains("User-Agent: Buoy\r\n") && asked.starts_with("POST") == body.is_some() && asked.contains("application/json") == body.is_some(), "{asked}");
+            for name in ["cookie", "referer", "authorization"] { assert!(!asked.to_ascii_lowercase().contains(name), "{asked}"); }
+        }
+    }
+
     #[test]
     fn a_question_goes_along_with_a_post() {
         let (at, asked) = serve(answer("200 OK\r\nContent-Length: 2", b"ok"), Duration::ZERO);
@@ -264,6 +295,11 @@ mod tests {
         assert!(bad(answer("302 Found\r\nLocation: http://127.0.0.1:1/other\r\nContent-Length: 0", b"")).contains("302"), "it goes nowhere else");
         assert!(bad(answer("200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\nContent-Length: 6", b"<html>")).contains("web page"));
         assert!(bad(answer("200 OK\r\nContent-Length: 0", b"")).contains("empty"));
+        // One that was packed and is not whole, and one that is larger than it looks.
+        let half = packed(&vec![7; 100_000]);
+        bad(answer(&format!("200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}", half.len()), &half[..half.len() / 2]));
+        let large = packed(&vec![7; 3_000_000]);
+        assert!(bad(answer(&format!("200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}", large.len()), &large)).contains("larger"));
         assert!(bad(answer("200 OK\r\nContent-Length: 10", b"half")).contains("broke off"));
         bad(answer("200 OK\r\nTransfer-Encoding: chunked", b"9\r\nabc"));
         assert!(bad(answer("200 OK\r\nContent-Length: 2000000", b"")).contains("larger"), "before it is read");

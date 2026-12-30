@@ -4,12 +4,14 @@
 //! All charts share one frame, metres from the top left of the city's map; the sewers lie in it where they lie below the
 //! streets. The map is a player's work: the host fetches it from its author, and what others want to know of it is made here.
 mod arrow;
+mod known;
 mod map;
 mod places;
 mod rim;
 mod signs;
 
 use arrow::Arrow;
+use known::Known;
 use rim::Rim;
 use signs::Signs;
 use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer, touch};
@@ -22,6 +24,9 @@ const PHOTOS: &str = "photos.txt";
 const SCRIPTS: [&str; 3] = ["map/data.js", "map/indoor-data.js", "map/surface-routes.js"];
 /// Kept: of which kinds the game is known to show signs.
 const SHOWN: &str = "shown";
+/// Kept: where there was no sign though there should have been one, and which ground was looked at.
+const EMPTY: &str = "empty";
+const KNOWN: &str = "known";
 
 /// The minimap with all of its rim, in a picture 1440 high: its top left, and how large it is drawn. All other lengths are those of the
 /// PC, where it is as large as here in every size of the picture; the phone has the same one, only larger. Measured on ten places.
@@ -173,6 +178,7 @@ struct Silver {
     /// Where he was, which way he looked, what pointed up in the minimap, and the other charts it may have been.
     told: Option<(Seen, f32, f32, Vec<usize>)>,
     signs: Signs,
+    known: Known,
     /// The minimap in colour as the search under way sees it; and when signs were looked at last.
     colours: Option<Vec<u8>>,
     looked: u64,
@@ -183,7 +189,7 @@ buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
-        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), told: None, signs: Signs::default(), colours: None, looked: 0, map: map::Map::default() };
+        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, moved: 0, last: None, following: false, facing: 0.0, away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), told: None, signs: Signs::default(), known: Known::read(store::get(KNOWN)), colours: None, looked: 0, map: map::Map::default() };
         // The page waits for the places, and nobody yet for the map.
         s.places();
         s.load();
@@ -384,10 +390,20 @@ impl Silver {
     }
 
     fn signs(&mut self, now: u64, at: (f64, f64), up: f32, px: &[u8]) {
-        if !self.signs.look(now, at, (HALF + ASIDE.0, HALF + ASIDE.1), CHARTS[0].sight, up, px) { return }
-        if let Err(e) = store::set(SHOWN, Some(self.signs.shown().to_string().as_bytes())) { log(&format!("{SHOWN}: {e}")); }
+        let Some(new) = self.signs.look(now, at, (HALF + ASIDE.0, HALF + ASIDE.1), CHARTS[0].sight, up, px) else { return };
+        if self.known.look(now, at, CHARTS[0].sight, self.signs.sure()) {
+            if let Err(e) = store::set(KNOWN, Some(self.known.bits())) { log(&format!("{KNOWN}: {e}")); }
+            self.ground();
+        }
+        if !new { return }
+        let empty = self.signs.empty().to_string();
+        if store::get(EMPTY).as_deref() != Some(empty.as_bytes()) && let Err(e) = store::set(EMPTY, Some(empty.as_bytes())) { log(&format!("{EMPTY}: {e}")); }
+        let shown = self.signs.shown().to_string();
+        if store::get(SHOWN).as_deref() != Some(shown.as_bytes()) && let Err(e) = store::set(SHOWN, Some(shown.as_bytes())) { log(&format!("{SHOWN}: {e}")); }
         if let Err(e) = facts::publish("taken@1", Some(&self.signs.fact().to_string()), false) { log(&format!("publish: {e}")); }
     }
+
+    fn ground(&self) { if let Err(e) = facts::publish("known@1", Some(&self.known.fact(CHARTS[0].name, &self.signs.kinds()).to_string()), false) { log(&format!("publish: {e}")); } }
 
     /// The list itself is a file; the fact changes with it.
     fn places(&mut self) {
@@ -401,7 +417,8 @@ impl Silver {
         if let Err(e) = facts::publish("photos@1", (!made.photos.is_empty()).then_some("{}"), false) { log(&format!("publish: {e}")); }
         if let Err(e) = facts::publish("places@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
         let shown = store::get(SHOWN).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
-        match json::from_slice(&list) { Ok(all) => self.signs = Signs::read(&all, &shown), Err(e) => log(&format!("{PLACES}: {e}")) }
+        let empty = store::get(EMPTY).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
+        match json::from_slice(&list) { Ok(all) => { self.signs = Signs::read(&all, &shown, &empty); self.ground(); } Err(e) => log(&format!("{PLACES}: {e}")) }
     }
 
     fn unknown(&mut self) {

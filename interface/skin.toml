@@ -72,6 +72,9 @@ later = 0.5                              # how much is left of it behind the fir
 alone = 0                                # above 0: a round view shows no marks, only the path, which stops this far from each of
                                          # them; for a game whose minimap has signs of its own there
 
+[veil]                                   # over ground that a plugin covers, on maps that are not round
+color = "#1a212ba0"
+
 # Marks on a map. The image lies on the disc.
 [stop]
 size = 20

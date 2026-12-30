@@ -21,7 +21,7 @@ id = "city"
 name = "城"
 version = "0.1.0"
 interface = "0.3"
-gives = ["position@1", "places@1", "taken@1", "map@1", "photos@1"]
+gives = ["position@1", "places@1", "taken@1", "known@1", "map@1", "photos@1"]
 [[data]]
 id = "photos"
 from = "https://example.org/city"
@@ -43,7 +43,7 @@ fn life(state: &Folder, at: Player) -> Life {
     let areas = ["tower", "harbour", "tower-sewer"];
     let shape = |x: f64| json!([[x, 0], [x + 220.0, 0], [x + 220.0, 220], [x, 220]]);
     let f = json!({
-        "charts": [{ "id": "surface" }, { "id": "tower-sewer", "floor": "B1", "area": "tower-sewer" }],
+        "charts": [{ "id": "surface", "picture": "surface.json" }, { "id": "tower-sewer", "floor": "B1", "area": "tower-sewer" }],
         "kinds": KINDS.iter().map(|k| json!({ "id": k.0, "name": k.1, "group": k.2, "image": format!("icons/{}.png", k.0) })).collect::<Vec<_>>(),
         "areas": [{ "id": "tower", "name": "中心环塔", "shape": shape(0.0) }, { "id": "harbour", "name": "旧港", "shape": shape(220.0) }, { "id": "tower-sewer", "name": "下水道", "in": "tower" }],
         "entrances": [{ "id": "E1", "chart": "surface", "x": ENTRANCE.0, "y": ENTRANCE.1, "to": "tower-sewer" }],
@@ -215,7 +215,7 @@ fn collecting() {
     assert!(l.led(), "the arrow is right as soon as the game is back");
 }
 
-/// What the game shows counts like a key pressed, until the player says no. It never takes a mark away.
+/// What the game shows counts like a key pressed, until the player says no.
 #[test]
 fn what_the_game_shows() {
     let state = Folder::new("state-shown");
@@ -235,7 +235,16 @@ fn what_the_game_shows() {
     show(&mut l, &[2, 3], &[first, 5]);
     assert_eq!(got(&l), ids(&[first, 5, 2]));
     l.b.host.hub().page("collect", "import", r#"{"collectedIds":["P007"]}"#).unwrap();
+    l.b.host.step(400);
+    // One far off whose sign he comes to see, for a while: it was marked by mistake. If he marks it again it stays.
     show(&mut l, &[2, 3, 7], &[first, 5]);
+    assert_eq!(got(&l), ids(&[first, 5, 2, 7]));
+    l.b.host.step(2000);
+    assert_eq!((got(&l), l.number()), (ids(&[first, 5, 2]), json!([3, 30])));
+    let told = |l: &Life| l.b.panels().iter().flat_map(|p| p.texts().map(String::from).collect::<Vec<_>>()).find(|t| t.contains("已放回"));
+    assert!(told(&l).is_some_and(|t| t.starts_with("「木箱」还没收集，已放回")), "{:?}", told(&l));
+    l.b.host.hub().page("collect", "import", r#"{"collectedIds":["P007"]}"#).unwrap();
+    for left in [&[2, 3][..], &[2, 3, 7]] { show(&mut l, left, &[first, 5]); l.b.host.step(4000); }
     assert_eq!(got(&l), ids(&[first, 5, 2, 7]));
     l.b.host.hub().page("collect", "back", &json!({ "id": name(5) }).to_string()).unwrap();
     show(&mut l, &[3], &[first, 5, 2]);
@@ -256,6 +265,44 @@ fn what_the_game_shows() {
     show(&mut l, &[3, next], &[first, 2, 8]);
     show(&mut l, &[3], &[first, 2, 8, next]);
     assert_eq!(got(&l), ids(&[first, 2, 7, 8, next]));
+    assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
+/// Fault 20: a chest that was never opened was marked. Its sign brings it back, but not the sign that has yet to go.
+#[test]
+fn what_was_marked_by_mistake() {
+    let state = Folder::new("state-mistake");
+    let show = |l: &mut Life, left: &[u16], taken: &[u16]| { let ids = |all: &[u16]| all.iter().map(|i| name(*i)).collect::<Vec<_>>(); l.b.fact("city", "taken@1", Some(json!({ "left": ids(left), "taken": ids(taken) }))); l.b.host.step(300); };
+    let got = |l: &Life| -> Vec<String> { serde_json::from_slice(&l.b.host.hub().slots["collect"].store.get("got").unwrap_or(&b"[]".to_vec())).unwrap() };
+    let go = |l: &mut Life, x: f64, y: f64| { (l.at.x, l.at.y) = (x, y); l.tell(); l.b.host.step(400); };
+    let mut l = life(&state, Player { x: 38.0, y: 34.0, turn: 0.0, below: false });
+    go(&mut l, 38.0, 34.0);
+    assert_eq!(l.next(), Some(1));
+    // The game is quicker than his key.
+    show(&mut l, &[2], &[1]);
+    l.b.key("collect", "collect");
+    assert_eq!(got(&l), [name(1)]);
+    // Marked where he stands. Its sign goes only later, and is seen again for a moment.
+    go(&mut l, 92.0, 28.0);
+    l.b.key("collect", "collect");
+    assert_eq!(got(&l), [name(1), name(2)]);
+    for left in [&[2][..], &[], &[2]] { show(&mut l, left, &[1]); l.b.host.step(5000); }
+    assert_eq!(got(&l), [name(1), name(2)]);
+    // He walks away and comes back, and there it is, now or after the program has been closed.
+    for again in [false, true] {
+        if again { l.b.host.hub().page("collect", "import", r#"{"collectedIds":["P007"]}"#).unwrap(); l.b.host.step(400); drop(l); l = life(&state, Player { x: 26.0, y: 100.0, turn: 0.0, below: false }); }
+        let (id, near) = if again { (7, (26.0, 110.0)) } else { (2, (80.0, 28.0)) };
+        go(&mut l, 180.0, 77.0);
+        show(&mut l, &[], &[1]);
+        go(&mut l, near.0, near.1);
+        show(&mut l, &[id], &[1]);
+        assert!(got(&l).contains(&name(id)));
+        l.b.host.step(2500);
+        assert!(!got(&l).contains(&name(id)), "{id}");
+        // Taken at last, that counts.
+        show(&mut l, &[], &[1, id]);
+        assert!(got(&l).contains(&name(id)), "{id}");
+    }
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
 }
 
@@ -400,6 +447,62 @@ fn the_opened_map_shows_all_that_is_left_there() {
     l.b.open("city:map", false);
     l.b.host.step(200);
     assert!(l.marked().is_empty());
+}
+
+/// Two rows of the surface are known, the upper one of cells of 10 m; the key takes the cover away and brings it back.
+#[test]
+fn unknown_ground_is_covered_on_the_opened_map() {
+    let state = Folder::new("state-veil");
+    let mut l = life(&state, Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    let known = |b: &str| Some(json!({ "chart": "surface", "x": 0.0, "y": 0.0, "cell": 10.0, "wide": 48, "bits": b.to_string() + &"A".repeat(192 - b.len()), "kinds": [] }));
+    let covered = |l: &Life| l.b.host.hub().scene().marks.iter().filter_map(|m| m.2.veil.as_ref()).map(|v| v.cells.iter().filter(|c| **c > 0).count()).sum::<usize>();
+    l.b.fact("city", "known@1", known(""));
+    l.b.host.step(200);
+    assert_eq!(covered(&l), 0, "only while the map is open");
+    l.b.open("city:map", true);
+    l.b.host.step(200);
+    // 44 x 22 cells of areas, and three more for the streets around them, but for the corner.
+    assert_eq!(covered(&l), 47 * 24 - 3);
+    l.b.fact("city", "known@1", known("////////"));
+    l.b.host.step(200);
+    assert_eq!(covered(&l), 47 * 23 - 3);
+    l.b.key("collect", "veil");
+    l.b.host.step(200);
+    assert_eq!(covered(&l), 0);
+    drop(l);
+    let mut l = life(&state, Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    l.b.fact("city", "known@1", known(""));
+    l.b.open("city:map", true);
+    l.b.host.step(200);
+    assert_eq!(covered(&l), 0, "as he left it");
+    l.b.key("collect", "veil");
+    l.b.host.step(200);
+    assert_eq!(covered(&l), 47 * 24 - 3);
+}
+
+/// What the page draws its map from, and what the player does there.
+#[test]
+fn the_map_of_the_page() {
+    let state = Folder::new("state-map");
+    let mut l = life(&state, Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    l.tell();
+    l.b.open("city:map", true);
+    l.b.host.step(600);
+    let map = |l: &Life| l.b.page("collect", "map@1");
+    let tell = |l: &mut Life, what: &str, v: Value| { l.b.host.hub().page("collect", what, &v.to_string()).unwrap(); l.b.host.step(200); };
+    assert_eq!(map(&l), json!({ "file": "places.json", "version": "1", "got": "AAAAAA==", "ground": null, "veil": true }));
+    assert!(l.marked().contains(&9) && l.marked().contains(&1), "{:?}", l.marked());
+    // The ninth of the places, and the first.
+    for id in [name(9), name(1)] { tell(&mut l, "mark", json!({ "id": id, "got": true })); }
+    assert_eq!((&map(&l)["got"], l.number()), (&json!("gIAAAA=="), json!([2, 30])));
+    tell(&mut l, "mark", json!({ "id": name(9), "got": true }));
+    tell(&mut l, "mark", json!({ "id": name(1), "got": false }));
+    tell(&mut l, "mark", json!({ "id": "nowhere", "got": true }));
+    assert_eq!((&map(&l)["got"], l.number(), l.marked().contains(&9), l.marked().contains(&1)), (&json!("AIAAAA=="), json!([1, 30]), false, true));
+    let known = json!({ "chart": "surface", "x": 0.0, "y": 0.0, "cell": 10.0, "wide": 8, "bits": "gA==", "kinds": [] });
+    l.b.fact("city", "known@1", Some(known.clone()));
+    tell(&mut l, "veil", json!({ "on": false }));
+    assert_eq!((&map(&l)["ground"], &map(&l)["veil"]), (&known, &json!(false)));
 }
 
 #[test]

@@ -153,11 +153,12 @@ public final class Side {
         a.c.setUseCaches(false);
         // Else it would tell the phone's kind.
         a.c.setRequestProperty("User-Agent", "");
-        a.c.setRequestProperty("Accept-Encoding", "identity");
         return a;
     }
-    static Object ask(String url, String body, int silent) throws Exception {
+    /** Android asks for it packed by itself, and then tells no length. */
+    static Object ask(String url, String body, String name, int silent) throws Exception {
         Asked a = to(url, silent);
+        if (!name.isEmpty()) a.c.setRequestProperty("User-Agent", name);
         if (!body.isEmpty()) {
             a.c.setDoOutput(true);
             a.c.setRequestProperty("Content-Type", "application/json");

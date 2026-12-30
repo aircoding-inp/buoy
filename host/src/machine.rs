@@ -12,6 +12,19 @@ pub use made::*;
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// Short work after a sleep too, and nothing for the sleep.
+    #[test]
+    fn a_threads_time_is_what_it_worked() {
+        let (from, mut worked) = (super::cpu(), 0.0);
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let t = std::time::Instant::now();
+            while t.elapsed().as_micros() < 2000 { std::hint::spin_loop(); }
+            worked += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        let told = (super::cpu() - from) as f64 / 1e6;
+        assert!(told > worked * 0.5 && told < worked * 1.15, "{told:.1} ms for {worked:.1}");
+    }
     #[test]
     fn what_this_pc_is() {
         let t = super::about();

@@ -59,8 +59,14 @@ pub struct Data { pub id: String, /// What the player reads when he is asked whe
     #[serde(default)] pub name: String, pub from: From, pub list: String,
     /// Without it the plugin can do nothing: it starts when all of it is there.
     #[serde(default)] pub whole: bool,
+    /// With `whole`: what of it cannot be fetched does not keep the plugin from starting.
+    #[serde(default)] pub spare: bool,
     /// Its author changes it in place: it is fetched again now and then.
     #[serde(default)] pub live: bool,
+    /// Its server gives nothing to a program that does not say what it is: it is told "Buoy", and no more.
+    #[serde(default)] pub named: bool,
+    /// Its files are JSON that anybody may write into: whatever in a list has one of these words in it is left out before anything is kept.
+    #[serde(default)] pub without: Vec<String>,
     /// Only while this setting has this value.
     pub when: Option<(String, String)> }
 /// One address, or several that have the same; the next one is tried when one fails.
@@ -75,7 +81,8 @@ pub struct Game { pub id: String, pub window: Window, pub skin: Option<String>,
     #[serde(default)] pub inset: f32 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Window { pub class: String, pub title: Vec<String>, /// On a phone: the names of its packages.
+pub struct Window { /// Empty if it is another one each time the game starts.
+    #[serde(default)] pub class: String, pub title: Vec<String>, /// On a phone: the names of its packages.
     #[serde(default)] pub apps: Vec<String> }
 
 /// Whether a plugin made for this version of the interface runs here.

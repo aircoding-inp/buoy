@@ -27,8 +27,9 @@ const GLOW: f32 = 0.05;
 const REST: u32 = 200;
 /// Score, and how far ahead of any other place. On about 100 pictures of five games the right place mostly had 0.75 and more, and
 /// 0.55 to 0.65 where clouds lay on what the player has not explored; wrong ones had up to 0.68, but the next was as good, and one
-/// bare square room had 0.62 with 0.21 less for the next.
-const SURE: [(f32, f32); 2] = [(0.65, 0.1), (0.55, 0.25)];
+/// bare square room had 0.62 with 0.21 less for the next. From the first score on, a game may ask for a longer lead: `Game::AHEAD`.
+const SURE: [f32; 2] = [0.65, 0.55];
+const FAR_AHEAD: f32 = 0.25;
 /// Other screens rest too. Each time none of the maps was like it, twice as long passes before the next search; but not where a map was
 /// seen since the minimap went: that is the map, whatever lies on it for now.
 const WAIT: u64 = 2000;
@@ -92,11 +93,12 @@ impl<G: Game> Reader<G> {
 
     /// How the sheets are made: a map each, coarser than the small map if there is much of it.
     pub(crate) fn plan_open(&mut self) {
-        let all: u64 = self.charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).sum();
-        let largest = self.charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).max().unwrap_or(0);
+        let charts = &self.charts[..self.inside.outside];
+        let all: u64 = charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).sum();
+        let largest = charts.iter().map(|c| c.small.size.0 as u64 * c.small.size.1 as u64).max().unwrap_or(0);
         self.big.by = (0..5).map(|i| 1 << i).find(|by: &u32| { let by = (*by as u64).pow(2); all / by <= MOST && largest / by <= MOST }).unwrap_or(32);
         self.big.around = G::LOOK.open.ground.zip(self.charts.first()).map_or(0, |(g, c)| (g.1 / c.small.per) as u32 / self.big.by * self.big.by);
-        for (i, c) in self.charts.iter().enumerate() { crate::keep(&format!("open-{i}.json"), c.small.coarse(self.big.by, self.big.around, G::LOOK.open.ground.map(|g| g.0)).as_bytes()); }
+        for (i, c) in charts.iter().enumerate() { crate::keep(&format!("open-{i}.json"), c.small.coarse(self.big.by, self.big.around, G::LOOK.open.ground.map(|g| g.0), G::OPEN_GAPS, c.drawn).as_bytes()); }
     }
 
     /// The minimap is gone, or back.
@@ -118,6 +120,7 @@ impl<G: Game> Reader<G> {
             if std::mem::take(&mut self.big.told) {
                 if let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
                 self.big.closed = now;
+                self.map_clue(now, None);
             }
         }
     }
@@ -132,6 +135,8 @@ impl<G: Game> Reader<G> {
     pub(crate) fn open_rests(&mut self, now: u64) {
         if !self.big.watched || self.covered || self.charts.is_empty() || self.big.busy.is_some() && self.big.since == now { return }
         let before = self.big.last.or(self.last.filter(|_| self.big.opened.is_none()).map(|l| Spot { chart: l.chart, x: l.x, y: l.y, around: 0.0 }));
+        // On a floor: where that is on the ground.
+        let before = before.map(|s| Spot { chart: if s.chart < self.inside.outside { s.chart } else { (0..self.inside.outside).find(|c| self.floors(*c, s.chart)).unwrap_or(0) }, ..s });
         (self.big.beside, self.big.since) = (false, now);
         self.open_seek(now, before.zip(self.big.zoom));
     }
@@ -143,7 +148,7 @@ impl<G: Game> Reader<G> {
     fn open_seek(&mut self, now: u64, near: Option<(Spot, f64)>) {
         if now < self.big.wait { return timer::after("open-again", (self.big.wait - now) as u32) }
         if self.big.sheets.is_none() {
-            let files: Vec<String> = (0..self.charts.len()).map(|i| format!("open-{i}.json")).collect();
+            let files: Vec<String> = (0..self.inside.outside).map(|i| format!("open-{i}.json")).collect();
             self.big.sheets = atlas::Sheets::open(&files).ok();
         }
         let (Some(on), Some(frame)) = (&self.big.sheets, capture::look(self.looked().0)) else { return };
@@ -155,7 +160,7 @@ impl<G: Game> Reader<G> {
         let per = |metres: f64| metres * (area.w * 1440.0 / size.0 as f32) as f64 / (self.charts[0].small.per * self.big.by as f64);
         let near: Vec<atlas::Place> = near.iter().map(|(s, zoom)| {
             let (by, more, at) = (self.big.by as f64, self.big.around as f64, self.charts[s.chart].small.pixel(s.x - left * zoom, s.y));
-            atlas::Place { sheet: s.chart as u32, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0].0 / 0.8, runner_up: 0.0 }
+            atlas::Place { sheet: s.chart as u32, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0] / 0.8, runner_up: 0.0 }
         }).collect();
         let (least, most) = G::LOOK.open.metres;
         atlas::survey(&id, on, &frame, &near, per(least), per(most));
@@ -180,7 +185,7 @@ impl<G: Game> Reader<G> {
             let same = |o: &atlas::Place| { let (o, _) = spot(o); self.floors(o.chart, s.chart) && buoy::far(o.x - s.x, o.y - s.y) < s.around / 4.0 };
             let next = all.iter().skip(1).filter(|o| !same(o)).map(|o| o.score).fold(b.runner_up, f32::max);
             let (least, most) = G::LOOK.open.metres;
-            (SURE.iter().any(|(enough, lead)| b.score >= *enough && b.score >= next + lead) && (least * 0.9..most * 1.1).contains(&metres)).then_some((s, metres))
+            ([(SURE[0], G::AHEAD), (SURE[1], FAR_AHEAD)].iter().any(|(enough, lead)| b.score >= *enough && b.score >= next + lead) && (least * 0.9..most * 1.1).contains(&metres)).then_some((s, metres))
         });
         let Some((s, metres)) = best else {
             // A panel may lie on it.
@@ -201,6 +206,7 @@ impl<G: Game> Reader<G> {
         let round = |v: f64| (v * 10.0).round() / 10.0;
         let fact = json::json!({ "chart": c.id, "x": round(x), "y": round(s.y), "wide": round(metres * area.w as f64 * 1440.0), "high": round(metres * area.h as f64 * 1440.0) });
         if let Err(e) = facts::publish("map@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
+        self.map_clue(now, Some((s.chart, area, x, s.y, metres)));
     }
 
     /// What the opened map showed, on the parts of the small map.

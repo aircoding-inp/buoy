@@ -37,7 +37,7 @@ pub fn scene(skin: Arc<Skin>, photo: Option<&Image>) -> Scene {
     ];
     let view = View { chart: "c".into(), on: at(Corner::Middle, -0.16, -0.24, 0.32, 0.32), round: true, origin: Point { x: 0.0, y: 0.0 }, scale: 1000.0, turn: 0.0 };
     let mark = |x, y, look, image: &str| Mark { x, y, look, image: image.into() };
-    let marks = Marks { chart: "c".into(), path: true, items: vec![mark(20.0, -40.0, "next", ICON), mark(70.0, -70.0, "stop", ""), mark(95.0, 0.0, "way", ICON), mark(40.0, 70.0, "stop", ICON), mark(-60.0, 60.0, "stop", ICON)] };
-    let far = Marks { chart: "c".into(), path: false, items: vec![mark(-400.0, -300.0, "next", "")] };
+    let marks = Marks { chart: "c".into(), path: true, veil: None, items: vec![mark(20.0, -40.0, "next", ICON), mark(70.0, -70.0, "stop", ""), mark(95.0, 0.0, "way", ICON), mark(40.0, 70.0, "stop", ICON), mark(-60.0, 60.0, "stop", ICON)] };
+    let far = Marks { chart: "c".into(), path: false, veil: None, items: vec![mark(-400.0, -300.0, "next", "")] };
     Scene { serial: 1, pictures: Arc::new(photo.map(pictures).unwrap_or_default()), own: Default::default(), skin, panels, views: vec![(String::new(), "v".into(), view)], marks: vec![(String::new(), "m".into(), Arc::new(marks)), (String::new(), "f".into(), Arc::new(far))], player: Some(("c".into(), 0.0, 0.0)) }
 }

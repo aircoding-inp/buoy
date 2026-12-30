@@ -5,25 +5,31 @@
 //! large one only a window around him is fetched and kept.
 mod arrow;
 mod big;
+mod inside;
+pub mod clues;
+pub mod heights;
 mod printed;
 pub mod map;
 
 pub use buoy;
 use big::Spot;
 pub use big::Open;
+pub use clues::{Clue, Count, See, Shown, Told};
 pub use map::{Chart, Grid, Made, Tile};
 pub use printed::{Line, Stroke};
-use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer};
+use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer, touch};
 
 /// How the minimap looks. Lengths in pixels of a picture 1440 high; the game draws it alike in every size.
 pub struct Look {
-    /// Its middle, from this corner; several if the game's interface comes in more than one form.
-    pub corner: Corner, pub at: &'static [(f32, f32)],
+    /// Its middle, from this corner, and how large it is there, 1 as the lengths below say; several if the game's interface comes in more
+    /// than one form, as for a controller or on a phone.
+    pub corner: Corner, pub at: &'static [(f32, f32, f32)],
     /// How far it shows nothing but the map, and from where on, with the arrow and what surrounds it in the middle.
     pub outer: f32, pub inner: f32,
     /// Metres in a pixel; several if the game changes that.
     pub metres: &'static [f64],
-    /// How many of these, the first ones, he is looked for with everywhere: looking with all of them takes longer.
+    /// How many of these, the first ones, he is looked for with everywhere: looking with all of them takes longer. The others
+    /// have their turn after that if the game says so: `Game::IN_TURN`.
     pub first: usize,
     /// Signs drawn on the map, which are not compared.
     pub sign: fn([i32; 3]) -> bool,
@@ -44,8 +50,25 @@ pub struct Arrow { pub is: fn([i32; 3]) -> bool, pub reach: f32, pub size: (f32,
 pub fn light([r, g, b]: [i32; 3]) -> i32 { (r * 77 + g * 151 + b * 28) >> 8 }
 
 pub type Lists = &'static [(&'static str, &'static str)];
-pub trait Game: 'static {
+pub trait Game: Default + 'static {
     const LOOK: Look;
+    /// The same as `at` for a phone, if it is another there, as in a game without a camera in its screen: how far it keeps away from that
+    /// is found out by the arrow.
+    const PHONE: &'static [(f32, f32, f32)] = &[];
+    /// Where the minimap shows too little for the small map: how many pixels wide it is on the maps seen from afar, and from which score on and by how
+    /// much of a lead a place counts then. So little is shown that much is alike: of 541 made minimaps, 162 of them on no map, a lead of 0.1 gave 11
+    /// wrong places, 0.15 two, and 0.2 none.
+    const AFAR: f64 = 12.5;
+    const LEADS: (f32, f32) = (PROVEN, 0.2);
+    /// The opened map shows something else than the minimap where the official one has nothing: that is left out there.
+    const OPEN_GAPS: bool = false;
+    /// How far the opened map has to be ahead of any other place to be taken for it, from a score of 0.65 on.
+    const AHEAD: f32 = 0.1;
+    /// When the first zooms found nothing everywhere, the others are tried, in turn: for a game that shows them for long. More zooms are
+    /// more that looks alike: in 星穹铁道 three more pictures of 60 were placed right that way, and four wrong.
+    const IN_TURN: bool = false;
+    /// How far the middle of the arrow's patch lies towards its tip from the point it turns around, in pixels of a picture 1440 high.
+    const LEANS: f32 = 0.0;
     /// Where the game prints the player's place on the screen, if it does: in the metres of its charts.
     const PRINTED: Option<Line> = None;
     /// The lists of the pictures of the kinds, and how the addresses on each begin: its source.
@@ -53,8 +76,18 @@ pub trait Game: 'static {
     /// The same for the pictures of the small map, which the host fetches as a whole, and of the large one, fetched when needed.
     const SMALL: Lists = &[("small.txt", "")];
     const LARGE: Lists = &[("large.txt", "")];
+    /// The same for the photos of the places, each fetched when it is needed, if there are any.
+    const PHOTOS: Lists = &[];
     /// What the files of its data sources come to.
-    fn read(file: &dyn Fn(&str) -> Result<Vec<u8>, String>, settings: &Settings) -> Result<Made, String>;
+    fn read(&mut self, file: &dyn Fn(&str) -> Result<Vec<u8>, String>, settings: &Settings) -> Result<Made, String>;
+    /// Where else on the screen the game tells what is collected, while the minimap is there.
+    const CLUES: &'static [Clue] = &[];
+    /// The same on a phone, if they lie elsewhere there.
+    const PHONE_CLUES: &'static [Clue] = Self::CLUES;
+    /// The clue of this id has changed, or the time that was asked for has passed.
+    fn clue(&mut self, _id: &str, _see: &See) -> Told { Told::default() }
+    /// The large map is open and rests; anew each time it has moved. `None`: it was closed.
+    fn opened(&mut self, _shown: Option<&Shown>, _see: &See) -> Told { Told::default() }
 }
 
 const PLACES: &str = "places.json";
@@ -74,18 +107,19 @@ const LEAST: f64 = 26.0;
 const WIDE: u32 = 2048;
 
 /// Where the minimap shows too little for the small map, the maps are looked through in cuts of so many pixels of the one between, which
-/// lap over each other by more than the minimap is wide. First from afar, so coarse that the minimap is `CELLS` pixels wide; that only
+/// lap over each other by more than the minimap is wide. First from afar, so coarse that the minimap is `AFAR` pixels wide; that only
 /// sorts out, so of the best places of all cuts `CLOSER` are looked at on the map between, so many of its pixels around. The host takes
 /// `AT_ONCE` of them at a time.
 const CUT: u32 = 512;
 const CUT_LAP: u32 = 48;
-const CELLS: f64 = 12.5;
 const CLOSER: usize = 32;
 const AT_ONCE: usize = 16;
 const NEAR: f32 = 6.0;
-/// By how much it has to lead there: so little is shown that much is alike. Of 541 made minimaps, 162 of them on no map, a lead of 0.1
-/// gave 11 wrong places, 0.15 two, and 0.2 none.
-const FAR_LEAD: f32 = 0.2;
+
+/// How often to look on a phone how far the interface keeps away from the camera, in milliseconds, and how far that may be, in pixels of
+/// a picture 1440 high.
+const ASIDE: u32 = 900;
+const MOST_ASIDE: f32 = 240.0;
 
 /// What he can cover in a second, and a little for what the last place was off; in metres.
 const SPEED: f64 = 40.0;
@@ -97,6 +131,7 @@ const LEAD: f32 = 0.1;
 const FOLLOWS: f32 = 0.36;
 /// Or this share of what the last one had: he may have gone further than he can walk. Then so many metres around are searched, and what
 /// is found there has to be as good as before and to lead: he may as well be on another map, and somewhere here it is always a little alike.
+/// As good it has to be too once the minimap was gone for a while, as when he travelled.
 const DROP: f32 = 0.6;
 const ALIKE: f32 = 0.85;
 /// What was good a moment ago counts so much less with every picture.
@@ -130,6 +165,8 @@ const STAYS: f64 = 60.0;
 /// How often what is printed is read while the minimap tells the place, and while it tells nothing, in milliseconds.
 const CHECKS: u64 = 1000;
 const READS: u32 = 250;
+/// And while nobody knows yet where on a phone it begins: to look everywhere takes 40 ms on a PC, ten times as long as to read it again.
+const SEEKS: u64 = 1500;
 /// So long the last place holds after the last time that could be read: a bright spot behind it is soon passed.
 const HOLDS: u64 = 2000;
 /// How often he is looked for around the last place and the opened map while the search everywhere waits.
@@ -143,22 +180,24 @@ enum Busy { No, Near { at: u64, window: bool, wide: bool }, Whole { at: u64, how
 /// Where he is looked for. `Wide`: further around than he can have walked. Once he is lost, `All`: everywhere, and if that does not tell,
 /// where the `Opened` map was, and then `Fine`, as if the minimap showed less. If it can show so little that the small map is too coarse
 /// for it, all scales are tried on the large one before that, for only there the right one can win: `Back` around the last place, and
-/// where the opened map was `Shown`. `Printed`: where the game says he is, on every chart that has such a place.
+/// where the opened map was `Shown`. `Here`: on the floors where he was; `Inside`: on all floors. `Printed`: where the game says he is, on every chart that has such a place.
 #[derive(Clone, Copy, PartialEq)]
-enum How { Near, Wide, Printed, Back, Shown, All, Opened, Fine }
-struct Window { file: &'static str, chart: usize, x: u32, y: u32, sheets: Option<atlas::Sheets> }
+enum How { Near, Wide, Printed, Here, Back, Shown, All, Opened, Fine, Inside }
+/// `mid`: of the map between instead, and only as much of it as a cut has.
+struct Window { file: &'static str, chart: usize, x: u32, y: u32, sheets: Option<atlas::Sheets>, mid: bool }
 
 /// Of a chart, of its small map or of its large one: from where and how large.
 struct Part { chart: usize, from: (u32, u32), size: (u32, u32) }
 
-/// The search from afar and then closer, with one picture: the best places so far, their cuts, and where in metres.
-struct Fine { what: atlas::Patch, round: usize, tops: Vec<(f32, Seen)>, tried: Vec<usize>, on: Option<atlas::Sheets>, found: Vec<atlas::Place> }
+/// The search from afar and then closer, with one picture: the best places so far, their cuts, and where in metres. First on the ground, and if that
+/// does not tell, on the floors `inside` too: what was found on the ground counts against them.
+struct Fine { what: atlas::Patch, inside: bool, round: usize, tops: Vec<(f32, Seen)>, tried: Vec<usize>, on: Option<atlas::Sheets>, found: Vec<atlas::Place> }
 
 pub struct Reader<G: Game> {
     charts: Vec<Chart>,
     parts: Vec<Part>,
     small: Option<atlas::Sheets>,
-    /// The cuts, on the map between; and seen from afar, for each length a pixel can have that is too short for the small map.
+    /// The cuts, on the map between, those of floors last; and those of the ground seen from afar, for each length a pixel can have that is too short for the small map.
     cuts: Vec<Part>,
     far: Vec<atlas::Sheets>,
     fine: Option<Fine>,
@@ -172,6 +211,17 @@ pub struct Reader<G: Game> {
     narrow: bool,
     /// Which of the places it can have on the screen the minimap was last seen at.
     form: usize,
+    /// The search under way is for where he was before he was brought elsewhere.
+    outdated: bool,
+    /// The only charts he can be on, as the game's plugin has read; empty if nothing says so.
+    only: Vec<usize>,
+    /// How far the game's interface keeps away from the edge on a phone, and what was just seen of that.
+    aside: f32,
+    /// Whether `slide` is about to look.
+    sliding: bool,
+    slid: Option<f32>,
+    /// Where there the text of the printed place begins.
+    prints: Option<printed::Lies>,
     seeing: bool,
     covered: bool,
     busy: Busy,
@@ -187,24 +237,33 @@ pub struct Reader<G: Game> {
     /// As good as it has just been: one picture after the other a wrong place may get a little worse without being noticed.
     good: f32,
     turn: f32,
-    /// The best place that did not count yet, and how often it has moved along.
-    maybe: Option<(Seen, u32)>,
+    /// The best place that did not count yet, and how often it has moved along; one for each way he is looked for, as `others` says.
+    maybe: [Option<(Seen, u32)>; 2],
+    /// The place that is not certain yet was found on the small map.
+    coarse: bool,
     fails: u32,
+    /// Whether he is looked for next as the minimap seldom is.
+    others: bool,
     wait: u64,
     /// Until then not even around the last place.
     soon: u64,
     blind: bool,
+    /// The minimap was gone for a while: he may be somewhere else since.
+    away: bool,
+    /// When he was found after he had been lost.
+    came: u64,
     /// It is told that he walks; how often the minimap has changed with the arrow on it; and what is seen now may be something else.
     walks: bool,
     stirs: u32,
     stirred: bool,
     bare: bool,
-    told: Option<(Seen, f32)>,
+    told: Option<(Seen, f32, Option<f64>)>,
     /// The last place that the game printed and that counts, and when that was.
     printed: Option<(f64, f64, u64)>,
     shapes: Option<printed::Shapes>,
     /// Where he was in the last moments.
     track: printed::Track,
+    height: printed::Height,
     tally: printed::Tally,
     /// When that was last tried.
     tried: u64,
@@ -215,7 +274,10 @@ pub struct Reader<G: Game> {
     /// The best score anywhere, while it is looked closer.
     top: f32,
     big: big::Big,
-    of: std::marker::PhantomData<G>,
+    inside: inside::Inside,
+    /// The game, and what it has shown of its places so far.
+    game: G,
+    known: clues::Known,
 }
 
 /// Makes this game's reader the plugin.
@@ -227,8 +289,9 @@ fn keep(name: &str, b: &[u8]) { if store::get(name).is_none_or(|old| old != b) &
 
 impl<G: Game> buoy::Plugin for Reader<G> {
     fn start(_: u64, settings: Settings) -> Self {
-        let mut s = Reader { charts: vec![], parts: vec![], small: None, cuts: vec![], far: vec![], fine: None, resting: false, window: None, back: None, shown: None, narrow: false, form: 0, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, maybe: None, fails: 0, wait: 0, soon: 0, blind: false, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, shapes: None, track: Default::default(), tally: Default::default(), tried: 0, reads: false, or: vec![], top: 0.0, big: Default::default(), of: std::marker::PhantomData };
-        match G::read(&|f| store::file(f).map_err(|e| format!("{f}: {e}")), &settings) { Ok(m) => s.know(m), Err(e) => log(&e) }
+        let mut s = Reader { charts: vec![], parts: vec![], small: None, cuts: vec![], far: vec![], fine: None, resting: false, window: None, back: None, shown: None, narrow: false, form: 0, outdated: false, only: vec![], inside: Default::default(), aside: 0.0, sliding: false, slid: None, prints: None, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, maybe: [None; 2], coarse: false, fails: 0, others: false, wait: 0, soon: 0, blind: false, away: false, came: 0, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, shapes: None, track: Default::default(), height: Default::default(), tally: Default::default(), tried: 0, reads: false, or: vec![], top: 0.0, big: Default::default(), game: G::default(), known: Default::default() };
+        match s.game.read(&|f| store::file(f).map_err(|e| format!("{f}: {e}")), &settings) { Ok(m) => s.know(m), Err(e) => log(&e) }
+        s.recall();
         s
     }
     fn handle(&mut self, now: u64, events: Vec<Event>) {
@@ -238,10 +301,13 @@ impl<G: Game> buoy::Plugin for Reader<G> {
                 ("game", _, "front") => { self.covered = false; self.sight(now, true) }
                 ("changed", "minimap", _) => { self.stirred = true; self.changed(now); self.go(now) }
                 ("changed", "printed", _) if self.reads => { self.changed(now); self.go(now) }
+                ("changed", "printed", _) => self.rises(now),
+                ("changed" | "timer", id, _) if id.starts_with(clues::CLUE) => self.clue(now, &id[clues::CLUE.len()..]),
                 ("timer", "again", _) => self.go(now),
+                ("timer", "aside", _) => self.slide(now),
                 ("timer", "rest", _) => self.rest(),
                 ("timer", "bare", _) => self.walk(false),
-                ("timer", "blind", _) => { self.walk(false); self.unknown(); (self.fails, self.wait) = (0, 0); self.watch_open(now, true) }
+                ("timer", "blind", _) => { self.away = true; self.walk(false); self.unknown(); (self.fails, self.wait) = (0, 0); self.watch_open(now, true) }
                 ("changed", "open", _) => self.open_moved(),
                 ("changed", "open-rests", _) | ("timer", "open-again", _) => self.open_rests(now),
                 ("changed", "open-panel", _) => self.open_panel(now),
@@ -250,6 +316,7 @@ impl<G: Game> buoy::Plugin for Reader<G> {
                 ("timer", "files", _) => { self.open(); self.changed(now); self.go(now) }
                 ("found", "near", _) => self.near(now),
                 ("found", "whole", _) => self.whole(now),
+                ("found", id, _) if id.starts_with("inside-") => self.compared(now, id),
                 // They come one after the other. What failed the host will have tried again after a minute.
                 ("file", _, how) => timer::after("files", if how == "failed" { 61_000 } else { 300 }),
                 _ => {}
@@ -260,9 +327,11 @@ impl<G: Game> buoy::Plugin for Reader<G> {
 
 impl<G: Game> Reader<G> {
     const SIZE: f32 = G::LOOK.outer * 2.0;
+    fn forms() -> &'static [(f32, f32, f32)] { if !G::PHONE.is_empty() && touch() { G::PHONE } else { G::LOOK.at } }
+    fn clues() -> &'static [Clue] { if touch() { G::PHONE_CLUES } else { G::CLUES } }
     fn minimap(form: usize) -> Area {
-        let (x, y) = G::LOOK.at[form];
-        Area { origin: G::LOOK.corner, x: (x - G::LOOK.outer) / 1440.0, y: (y - G::LOOK.outer) / 1440.0, w: Self::SIZE / 1440.0, h: Self::SIZE / 1440.0 }
+        let (x, y, size) = Self::forms()[form];
+        Area { origin: G::LOOK.corner, x: (x - G::LOOK.outer * size) / 1440.0, y: (y - G::LOOK.outer * size) / 1440.0, w: Self::SIZE * size / 1440.0, h: Self::SIZE * size / 1440.0 }
     }
 
     fn know(&mut self, m: Made) {
@@ -271,23 +340,26 @@ impl<G: Game> Reader<G> {
         let lists = |all: Lists, files: &[(&str, &str)]| for (list, from) in all { keep(list, files.iter().filter_map(|(n, a)| Some(format!("{n}\t{}\n", a.strip_prefix(from)?))).collect::<String>().as_bytes()); };
         fn named(t: &Tile) -> (&str, &str) { (&t.name, &t.address) }
         lists(G::ICONS, &m.icons.iter().map(|(n, a)| (n.as_str(), a.as_str())).collect::<Vec<_>>());
-        lists(G::LARGE, &m.charts.iter().filter_map(|c| c.large.as_ref()).flat_map(|g| &g.tiles).map(named).collect::<Vec<_>>());
+        lists(G::LARGE, &m.charts.iter().flat_map(|c| [c.large.as_ref().filter(|g| c.mid.as_ref().is_none_or(|m| m.per != g.per)), c.fine.as_ref()]).flatten().flat_map(|g| &g.tiles).map(named).collect::<Vec<_>>());
+        lists(G::PHOTOS, &m.photos.iter().map(|(n, a)| (n.as_str(), a.as_str())).collect::<Vec<_>>());
+        if !m.told.is_empty() { keep("told.txt", m.told.iter().map(|(n, a)| format!("{n}\t{a}\n")).collect::<String>().as_bytes()); }
+        if !G::PHOTOS.is_empty() && let Err(e) = facts::publish("photos@1", (!m.photos.is_empty()).then_some("{}"), false) { log(&format!("publish: {e}")); }
+        for (i, c) in m.charts.iter().enumerate() { keep(&format!("chart-{i}.json"), c.picture().as_bytes()); }
         self.charts = m.charts;
-        self.parts = self.charts.iter().enumerate().flat_map(|(chart, c)| c.small.parts(PART, LAP).into_iter().map(move |(from, size)| Part { chart, from, size })).collect();
+        self.parts = self.charts.iter().enumerate().filter(|(_, c)| !c.inside).flat_map(|(chart, c)| c.small.parts(PART, LAP).into_iter().map(move |(from, size)| Part { chart, from, size })).collect();
         for (i, p) in self.parts.iter().enumerate() { keep(&format!("part-{i}.json"), self.charts[p.chart].small.plan(p.from, p.size).as_bytes()); }
-        self.cuts = self.charts.iter().enumerate().filter_map(|(chart, c)| Some((chart, c.mid.as_ref()?))).flat_map(|(chart, g)| g.parts(CUT, CUT_LAP).into_iter().map(move |(from, size)| Part { chart, from, size })).collect();
-        for (i, p) in self.cuts.iter().enumerate() {
-            let c = &self.charts[p.chart];
-            let Some(mid) = &c.mid else { continue };
-            keep(&format!("cut-{i}.json"), mid.plan(p.from, p.size).as_bytes());
-            for (k, m) in self.short().into_iter().enumerate() { keep(&format!("far-{k}-{i}.json"), c.small.plan_of(mid, p.from, p.size, self.afar(m)).as_bytes()); }
-        }
+        let cuts = |inside: bool| self.charts.iter().enumerate().filter(move |(_, c)| c.inside == inside).filter_map(|(chart, c)| Some((chart, c.mid.as_ref()?))).flat_map(|(chart, g)| g.parts(CUT, CUT_LAP).into_iter().map(move |(from, size)| Part { chart, from, size }));
+        let ground: Vec<Part> = cuts(false).collect();
+        self.inside.cuts = ground.len();
+        self.cuts = ground.into_iter().chain(cuts(true)).collect();
+        for i in 0..self.inside.cuts { self.plan_cut(i); self.plan_far(i, false); }
         // A map that was not made so small has the same pictures for both.
         let mut had = std::collections::HashSet::new();
         let all: Vec<&Tile> = self.charts.iter().flat_map(|c| c.small.tiles.iter().chain(c.mid.iter().flat_map(|m| &m.tiles))).filter(|t| had.insert(&t.name)).collect();
         lists(G::SMALL, &all.into_iter().map(named).collect::<Vec<_>>());
         if let Err(e) = facts::publish("places@1", Some(&json::json!({ "file": PLACES, "version": version(&places) }).to_string()), false) { log(&format!("publish: {e}")); }
         self.narrow = !self.short().is_empty();
+        self.plan_inside();
         self.plan_open();
         self.open();
     }
@@ -296,15 +368,25 @@ impl<G: Game> Reader<G> {
         let small = self.charts.first().map_or(1.0, |c| c.small.per);
         G::LOOK.metres.iter().copied().filter(|m| (Self::SIZE as f64 * m / small) < LEAST).collect()
     }
+    /// Those with which he is looked for from afar: on a floor all of them, for the small map has none.
+    fn lengths(&self, inside: bool) -> Vec<f64> { if inside { G::LOOK.metres.to_vec() } else { self.short() } }
+    fn plan_cut(&self, i: usize) { let p = &self.cuts[i]; if let Some(mid) = &self.charts[p.chart].mid { keep(&format!("cut-{i}.json"), mid.plan(p.from, p.size).as_bytes()); } }
+    fn plan_far(&self, i: usize, inside: bool) {
+        let p = &self.cuts[i];
+        let c = &self.charts[p.chart];
+        let Some(mid) = &c.mid else { return };
+        for (k, m) in self.lengths(inside).into_iter().enumerate() { keep(&format!("far-{k}-{i}.json"), c.small.plan_of(mid, p.from, p.size, self.afar(m)).as_bytes()); }
+    }
+    fn open_far(&self, cuts: std::ops::Range<usize>, inside: bool) -> Vec<atlas::Sheets> {
+        let open = |k: usize| atlas::Sheets::open(&cuts.clone().map(|i| format!("far-{k}-{i}.json")).collect::<Vec<_>>()).ok();
+        (0..self.lengths(inside).len()).map(open).collect::<Option<_>>().unwrap_or_default()
+    }
     /// Metres in a pixel of the maps seen from afar, never fewer than the small map has.
-    fn afar(&self, metres: f64) -> f64 { let small = self.charts.first().map_or(1.0, |c| c.small.per); let per = Self::SIZE as f64 * metres / CELLS; if per < small * 1.05 { small } else { per } }
+    fn afar(&self, metres: f64) -> f64 { let small = self.charts.first().map_or(1.0, |c| c.small.per); let per = Self::SIZE as f64 * metres / G::AFAR; if per < small * 1.05 { small } else { per } }
     /// Whether the cuts are there to be looked through. They are laid only when needed.
     fn reaches(&mut self) -> bool {
-        if self.cuts.is_empty() { return false }
-        if self.far.is_empty() {
-            let open = |k: usize| atlas::Sheets::open(&(0..self.cuts.len()).map(|i| format!("far-{k}-{i}.json")).collect::<Vec<_>>()).ok();
-            self.far = (0..self.short().len()).map(open).collect::<Option<Vec<_>>>().unwrap_or_default();
-        }
+        if self.inside.cuts == 0 { return false }
+        if self.far.is_empty() { self.far = self.open_far(0..self.inside.cuts, false); }
         !self.far.is_empty()
     }
     /// The sheets that are not open yet. What is missing for one is on its way then, and a `file` event tells of it.
@@ -314,6 +396,7 @@ impl<G: Game> Reader<G> {
             self.small = atlas::Sheets::open(&files).ok();
         }
         for w in [&mut self.window, &mut self.back, &mut self.shown].into_iter().flatten().filter(|w| w.sheets.is_none()) { w.sheets = atlas::Sheets::open(&[w.file.into()]).ok(); }
+        self.open_inside();
     }
     /// Once he has been followed for a while on the large map alone.
     fn rest(&mut self) {
@@ -321,29 +404,33 @@ impl<G: Game> Reader<G> {
         if !self.proven || self.window.as_ref().is_none_or(|w| w.sheets.is_none()) { return timer::after("rest", REST) }
         (self.small, self.fine, self.resting) = (None, None, true);
         self.far.clear();
+        self.inside.rest();
     }
     /// The part of the large map he is on.
     fn follow(&mut self, s: Seen) {
         if self.window.as_ref().is_some_and(|w| self.holds(w, s.chart, s.x, s.y)) { return }
         // A place that is not certain yet does not take away the map around the last one that was.
         if !self.proven && self.back.is_none() && let Some(b) = self.sure { self.back = self.window.take_if(|w| w.sheets.is_some() && w.chart == b.chart); }
-        if let Some(w) = self.around(WINDOW, s.chart, s.x, s.y) { self.window = Some(w); self.open(); }
+        if let Some(w) = self.around(WINDOW, s.chart, s.x, s.y, false) { self.window = Some(w); self.open(); }
     }
+    /// Which size of its chart a window is a part of, and how much of that at most.
+    fn grid(&self, chart: usize, mid: bool) -> Option<&Grid> { let c = &self.charts[chart]; if mid { c.mid.as_ref() } else { c.large.as_ref() } }
+    fn widest(mid: bool) -> u32 { if mid { CUT } else { WIDE } }
     /// Whether that lies in it, and not close to its edge.
     fn holds(&self, w: &Window, chart: usize, x: f64, y: f64) -> bool {
-        let Some(g) = self.charts[chart].large.as_ref().filter(|_| w.chart == chart) else { return false };
+        let Some(g) = self.grid(chart, w.mid).filter(|_| w.chart == chart) else { return false };
         let at = g.pixel(x, y);
-        let inside = |p: f64, from: u32, all: u32| { let size = all.min(WIDE); let edge = size as f64 / 6.0; (p - from as f64 > edge || from == 0) && ((from + size) as f64 - p > edge || from + size >= all) };
+        let inside = |p: f64, from: u32, all: u32| { let size = all.min(Self::widest(w.mid)); let edge = size as f64 / 6.0; (p - from as f64 > edge || from == 0) && ((from + size) as f64 - p > edge || from + size >= all) };
         inside(at.x, w.x, g.size.0) && inside(at.y, w.y, g.size.1)
     }
-    /// The part of the large map around this place, not open yet.
-    fn around(&self, file: &'static str, chart: usize, x: f64, y: f64) -> Option<Window> {
-        let g = self.charts[chart].large.as_ref()?;
+    /// The part of the large map around this place, or of the one between, not open yet.
+    fn around(&self, file: &'static str, chart: usize, x: f64, y: f64, mid: bool) -> Option<Window> {
+        let (g, wide) = (self.grid(chart, mid)?, Self::widest(mid));
         let at = g.pixel(x, y);
-        let start = |p: f64, all: u32| (p - all.min(WIDE) as f64 / 2.0).clamp(0.0, (all - all.min(WIDE)) as f64) as u32;
+        let start = |p: f64, all: u32| (p - all.min(wide) as f64 / 2.0).clamp(0.0, (all - all.min(wide)) as f64) as u32;
         let (x, y) = (start(at.x, g.size.0), start(at.y, g.size.1));
-        keep(file, g.plan((x, y), (g.size.0.min(WIDE), g.size.1.min(WIDE))).as_bytes());
-        Some(Window { file, chart, x, y, sheets: None })
+        keep(file, g.plan((x, y), (g.size.0.min(wide), g.size.1.min(wide))).as_bytes());
+        Some(Window { file, chart, x, y, sheets: None, mid })
     }
     /// Where he is looked for with all scales, and how far around: the last place, or what the opened map showed.
     fn beside(&mut self, now: u64, how: How) -> Option<(Spot, f64)> {
@@ -353,7 +440,7 @@ impl<G: Game> Reader<G> {
         };
         if how == How::Back && self.back.is_none() { self.back = self.window.take_if(|w| w.sheets.is_some() && w.chart == spot.chart); }
         let old = if how == How::Back { self.back.take() } else { self.shown.take() };
-        let new = match old.filter(|w| self.holds(w, spot.chart, spot.x, spot.y)) { Some(w) => Some(w), None => self.around(if how == How::Back { BACK } else { SHOWN }, spot.chart, spot.x, spot.y) };
+        let new = match old.filter(|w| self.holds(w, spot.chart, spot.x, spot.y)) { Some(w) => Some(w), None => self.around(if how == How::Back { BACK } else { SHOWN }, spot.chart, spot.x, spot.y, false) };
         *(if how == How::Back { &mut self.back } else { &mut self.shown }) = new;
         self.open();
         Some((spot, far))
@@ -364,16 +451,18 @@ impl<G: Game> Reader<G> {
         if on {
             if let Err(e) = capture::watch("minimap", Self::minimap(self.form), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
             if let Some(line) = G::PRINTED && let Err(e) = capture::watch("printed", line.area(), EVERY, 0.0, 0) { log(&format!("watch: {e}")); }
+            for c in Self::clues() { if let Err(e) = capture::watch(&format!("{}{}", clues::CLUE, c.id), c.at, c.every, c.change, c.still) { log(&format!("watch: {e}")); } }
             (self.fails, self.wait) = (0, 0);
             self.changed(now);
             self.go(now);
         } else {
+            for c in Self::clues() { capture::unwatch(&format!("{}{}", clues::CLUE, c.id)); }
             capture::unwatch("minimap");
             if G::PRINTED.is_some() { capture::unwatch("printed"); }
             if let Some(l) = self.tally.sum(now, true) { log(&l); }
             self.reads = false;
             timer::cancel("again");
-            self.busy = Busy::No;
+            (self.busy, self.outdated) = (Busy::No, false);
             self.unknown();
             self.watch_open(now, false);
         }
@@ -392,7 +481,7 @@ impl<G: Game> Reader<G> {
     }
     /// The minimap with its arrow. Without one it is covered, or this is another screen.
     fn arrow(&mut self) -> Option<(usize, capture::Frame, f32)> {
-        let forms = G::LOOK.at.len();
+        let forms = Self::forms().len();
         for form in (self.form..self.form + forms).map(|f| f % forms) {
             let Some(frame) = capture::look(Self::minimap(form)) else { return None };
             let Some(turn) = arrow::read(&frame, &G::LOOK) else { continue };
@@ -401,8 +490,37 @@ impl<G: Game> Reader<G> {
             return Some((form, frame, turn));
         }
         self.stale = false;
+        if !G::PHONE.is_empty() && touch() { self.slide_in(ASIDE); }
         if !std::mem::replace(&mut self.blind, true) { timer::after("blind", BLIND); }
         None
+    }
+    /// While he walks the minimap changes all the time, and none of that may put it off.
+    fn slide_in(&mut self, ms: u32) { if !std::mem::replace(&mut self.sliding, true) { timer::after("aside", ms); } }
+    /// On a phone: where along the edge the arrow is now. The same place twice, and everything the game draws at the sides lies so far in.
+    fn slide(&mut self, now: u64) {
+        self.sliding = false;
+        if !self.seeing || self.covered || self.following { return }
+        let reach = G::LOOK.arrow.reach;
+        let left = matches!(G::LOOK.corner, Corner::TopLeft | Corner::Left | Corner::BottomLeft);
+        let found = Self::forms().iter().find_map(|(x, y, size)| {
+            let side = reach * size;
+            // As if nothing were known yet of how far it keeps away.
+            let from = if left { x - side - self.aside } else { x - side - MOST_ASIDE + self.aside };
+            let frame = capture::look(Area { origin: G::LOOK.corner, x: from / 1440.0, y: (y - side) / 1440.0, w: (2.0 * side + MOST_ASIDE) / 1440.0, h: 2.0 * side / 1440.0 })?;
+            let at = arrow::along(&frame, &G::LOOK, MOST_ASIDE / size, G::LEANS)? * size;
+            Some(if left { at } else { MOST_ASIDE - at })
+        });
+        let Some(by) = found else { self.slid = None; return self.slide_in(ASIDE) };
+        match self.slid.replace(by) {
+            Some(old) if (old - by).abs() < 3.0 => {
+                (self.slid, self.prints) = (None, None);
+                self.aside = (old + by) / 2.0;
+                capture::aside(self.aside / 1440.0);
+                self.changed(now);
+                timer::after("again", 200);
+            }
+            _ => self.slide_in(ASIDE / 3),
+        }
     }
     fn seek(&mut self, now: u64, mut how: How) {
         let alone = self.following && self.last.is_some_and(|l| self.window.as_ref().is_some_and(|w| w.chart == l.chart && w.sheets.is_some()));
@@ -426,7 +544,7 @@ impl<G: Game> Reader<G> {
             return self.seek(now, How::Near);
         }
         if how == How::Near && !self.following && printed.is_some() { how = How::Printed; }
-        if how == How::Near && !(self.following && self.last.is_some()) { how = if self.narrow { How::Back } else { How::All }; }
+        if how == How::Near && !(self.following && self.last.is_some()) { how = if self.inside.ready() && self.sure.is_some() { How::Here } else if self.narrow { How::Back } else { How::All }; }
         // Without the map there, or while it is on its way, the next is tried.
         let mut beside = None;
         for (this, next) in [(How::Back, How::Shown), (How::Shown, How::All)] {
@@ -447,6 +565,8 @@ impl<G: Game> Reader<G> {
         // Little is needed to follow him.
         let near = self.following && self.last.is_some();
         let Some(what) = patch(&frame, &G::LOOK, if near { 0.0 } else { G::LOOK.left }) else { self.later(now); return self.watch_open(now, true) };
+        if how == How::Here && self.seek_here(now, &what) { return }
+        if how == How::Inside { return self.seek_inside(now, what) }
         let cell = (Self::SIZE / SIDE as f32) as f64;
         let search = |per: f64, near: Vec<atlas::Place>, radius: f64| atlas::Search { turns: vec![0.0], scales: G::LOOK.metres.iter().map(|m| (m * cell / per) as f32).collect(), near, radius: (radius / per) as f32 };
         let place = |sheet: usize, at: Point, from: (u32, u32)| atlas::Place { sheet: sheet as u32, at: Point { x: at.x - from.0 as f64, y: at.y - from.1 as f64 }, scale: 0.0, turn: 0.0, score: 0.0, runner_up: 0.0 };
@@ -467,18 +587,21 @@ impl<G: Game> Reader<G> {
                 Some((w, on, g)) => atlas::locate("near", on, &what, &search(g.per, vec![place(0, g.pixel(l.x, l.y), (w.x, w.y))], radius)),
                 None => if let Some(small) = &self.small { atlas::locate("near", small, &what, &search(c.small.per, self.parts.iter().enumerate().filter(|(_, p)| p.chart == l.chart).map(|(i, p)| (p, place(i, c.small.pixel(l.x, l.y), p.from))).filter(|(p, at)| (0.0..p.size.0 as f64).contains(&at.at.x) && (0.0..p.size.1 as f64).contains(&at.at.y)).map(|(_, at)| at).collect(), radius)) },
             }
-            self.busy = Busy::Near { at: now, window: window.is_some(), wide };
+            let on_window = window.is_some();
+            if on_window && self.proven && !wide { self.compares(now, &what, l, radius); }
+            self.busy = Busy::Near { at: now, window: on_window, wide };
         } else {
             // Every chart has as many metres in a pixel of its small map, and of its large one.
             let wide = |scale: f32, per: f64| scale as f64 * SIDE as f64 >= LEAST && per > 0.0;
             let mut search_all = search(self.charts[0].small.per, vec![], 0.0);
-            search_all.scales.truncate(G::LOOK.first);
             if how == How::Fine {
-                self.fine = Some(Fine { what, round: 0, tops: vec![], tried: vec![], on: None, found: vec![] });
+                self.fine = Some(Fine { what, inside: false, round: 0, tops: vec![], tried: vec![], on: None, found: vec![] });
                 self.busy = Busy::Whole { at: now, how };
                 return self.from_afar();
             }
             if let Some(small) = &self.small {
+                // Around a place that is known all of them cost little.
+                if how == How::All { if self.others { search_all.scales.drain(..G::LOOK.first); } else { search_all.scales.truncate(G::LOOK.first); } }
                 search_all.scales.retain(|s| wide(*s, 1.0));
                 if matches!(how, How::Opened | How::Printed) {
                     let hints = if how == How::Opened { self.hinted(now) } else { self.on_parts(self.printed_spots(now)) };
@@ -495,10 +618,11 @@ impl<G: Game> Reader<G> {
     fn near(&mut self, now: u64) {
         let Busy::Near { at, window, wide } = self.busy else { return };
         self.busy = Busy::No;
+        if std::mem::take(&mut self.outdated) { return self.go(now) }
         let chart = self.last.map_or(0, |l| l.chart);
         // As a minimap begins to show less, all it is compared with fits a little worse each time, until something else fits better.
         let was = if self.narrow { self.good } else { self.score };
-        let best = Self::answer("near").into_iter().next().filter(|p| p.score >= if window && !self.proven { PROVEN } else if wide { ENOUGH.max(self.good * ALIKE).max(p.runner_up + LEAD) } else { FOLLOWS.max(was * DROP) }).filter(|p| !wide || self.covered(false, p, at));
+        let best = Self::answer("near").into_iter().next().filter(|p| p.score >= if window && !self.proven { PROVEN } else if wide { ENOUGH.max(self.good * ALIKE).max(p.runner_up + LEAD) } else if self.away { FOLLOWS.max(was * ALIKE) } else { FOLLOWS.max(was * DROP) }).filter(|p| !wide || self.covered(false, p, at));
         if best.is_none() && self.proven {
             self.read(now, true);
             if self.told_by_print(now, at) { return self.go(now) }
@@ -516,7 +640,12 @@ impl<G: Game> Reader<G> {
                 self.found(now, s, p.score, true);
             }
             (Some(p), _) => { let s = self.seen_on(false, &p, at); self.found(now, s, p.score, self.proven) }
-            (None, _) if !self.proven => { self.following = false; self.later(now) }
+            (None, _) if !self.proven => {
+                self.following = false;
+                // On a small map something is soon alike that he is not at, and he may stand where it shows nothing of him.
+                if std::mem::take(&mut self.coarse) && self.reaches() { self.changed(at); return self.seek(now, How::Fine) }
+                self.later(now)
+            }
             (None, _) if !wide => { self.changed(at); return self.seek(now, How::Wide) }
             // Then everywhere, on a new picture.
             (None, _) => { (self.following, self.proven) = (false, false); self.unknown(); self.changed(at) }
@@ -527,9 +656,9 @@ impl<G: Game> Reader<G> {
     fn from_afar(&self) {
         let Some(f) = &self.fine else { return };
         let cell = (Self::SIZE / SIDE as f32) as f64;
-        let short = self.short();
+        let (short, far) = (self.lengths(f.inside), if f.inside { &self.inside.far } else { &self.far });
         let search = |per: f64, metres: &[f64], near: Vec<atlas::Place>| atlas::Search { turns: vec![0.0], scales: metres.iter().map(|m| (m * cell / per) as f32).collect(), near, radius: NEAR };
-        if let Some(m) = short.get(f.round) { return atlas::locate("whole", &self.far[f.round], &f.what, &search(self.afar(*m), &[*m], vec![])) }
+        if let Some(m) = short.get(f.round) { return atlas::locate("whole", &far[f.round], &f.what, &search(self.afar(*m), &[*m], vec![])) }
         let (Some(on), Some(mid)) = (&f.on, &self.charts[0].mid) else { return };
         let near = f.tops.iter().skip((f.round - short.len()) * AT_ONCE).take(AT_ONCE).filter_map(|(_, s)| { let (cut, at) = self.cut(s)?; Some(atlas::Place { sheet: f.tried.iter().position(|t| *t == cut)? as u32, at, scale: 0.0, turn: 0.0, score: 0.0, runner_up: 0.0 }) }).collect();
         atlas::locate("whole", on, &f.what, &search(mid.per, &short, near));
@@ -544,22 +673,23 @@ impl<G: Game> Reader<G> {
     /// What that found; nothing yet if it goes on.
     fn fine_found(&mut self, at: u64) -> Option<Vec<atlas::Place>> {
         let mut f = self.fine.take()?;
-        let found = Self::answer("whole");
-        let Some(m) = self.short().get(f.round).copied() else {
+        let (found, lengths) = (Self::answer("whole"), self.lengths(f.inside));
+        let Some(m) = lengths.get(f.round).copied() else {
             f.found.extend(found.into_iter().map(|p| atlas::Place { sheet: f.tried[p.sheet as usize] as u32, ..p }));
             f.round += 1;
-            if (f.round - self.short().len()) * AT_ONCE < f.tops.len() { return self.goes_on(f, at) }
+            if (f.round - lengths.len()) * AT_ONCE < f.tops.len() { return self.goes_on(f, at) }
             f.found.sort_by(|a, b| b.score.total_cmp(&a.score));
-            return Some(f.found);
+            return Some(self.fine_ends(f));
         };
+        let from = if f.inside { self.inside.cuts } else { 0 };
         for p in found {
-            let part = &self.cuts[p.sheet as usize];
+            let part = &self.cuts[from + p.sheet as usize];
             let Some(from) = self.charts[part.chart].mid.as_ref().map(|g| g.metres(Point { x: part.from.0 as f64, y: part.from.1 as f64 })) else { continue };
             let (x, y) = (from.0 + p.at.x * self.afar(m), from.1 + p.at.y * self.afar(m));
             if self.charts[part.chart].small.covers(x, y, G::LOOK.outer as f64 * m) >= COVERED { f.tops.push((p.score, Seen { chart: part.chart, x, y, at, metres: m })); }
         }
         f.round += 1;
-        if f.round == self.short().len() {
+        if f.round == lengths.len() {
             f.tops.sort_by(|a, b| b.0.total_cmp(&a.0));
             let mut best: Vec<(f32, Seen)> = vec![];
             for (score, s) in f.tops {
@@ -568,11 +698,28 @@ impl<G: Game> Reader<G> {
             }
             f.tops = best;
             for (_, s) in &f.tops { if let Some((cut, _)) = self.cut(s) && !f.tried.contains(&cut) { f.tried.push(cut); } }
-            if f.tried.is_empty() { return Some(vec![]) }
+            if f.inside { for i in &f.tried { self.plan_cut(*i); } }
             f.on = atlas::Sheets::open(&f.tried.iter().map(|i| format!("cut-{i}.json")).collect::<Vec<_>>()).ok();
-            if f.on.is_none() { return Some(vec![]) }
+            if f.tried.is_empty() || f.on.is_none() { return Some(self.fine_ends(f)) }
         }
         self.goes_on(f, at)
+    }
+    /// All that was found; after the ground the floors may follow.
+    fn fine_ends(&mut self, f: Fine) -> Vec<atlas::Place> {
+        let found = f.found.clone();
+        self.fine = (!f.inside && self.inside.cuts < self.cuts.len()).then_some(Fine { inside: true, round: 0, tops: vec![], tried: vec![], on: None, ..f });
+        found
+    }
+    fn goes_inside(&mut self, at: u64) -> bool {
+        let Some(f) = self.fine.take() else { return false };
+        if self.inside.far.is_empty() {
+            let cuts = self.inside.cuts..self.cuts.len();
+            for i in cuts.clone() { self.plan_far(i, true); }
+            self.inside.far = self.open_far(cuts, true);
+        }
+        let open = !self.inside.far.is_empty();
+        if open { self.goes_on(f, at); }
+        open
     }
     fn goes_on(&mut self, f: Fine, at: u64) -> Option<Vec<atlas::Place>> {
         self.fine = Some(f);
@@ -583,10 +730,14 @@ impl<G: Game> Reader<G> {
     fn whole(&mut self, now: u64) {
         let Busy::Whole { at, how } = self.busy else { return };
         self.busy = Busy::No;
+        if std::mem::take(&mut self.outdated) { self.fine = None; return self.go(now) }
         if matches!(how, How::Back | How::Shown) { return self.beside_found(now, at, how) }
+        if how == How::Here { return self.here_found(now, at) }
+        if how == How::Inside { return self.inside_found(now, at) }
         let fine = how == How::Fine;
         if how == How::Printed { return self.printed_found(now, at, Self::answer("whole")) }
-        let Some(all) = (if fine { self.fine_found(at) } else { Some(Self::answer("whole")) }) else { return };
+        let Some(mut all) = (if fine { self.fine_found(at) } else { Some(Self::answer("whole")) }) else { return };
+        if !self.only.is_empty() { all.retain(|p| self.may(self.seen_on(fine, p, at).chart)); }
         if how == How::All { self.top = all.first().map_or(0.0, |b| b.score); }
         // Where parts lap over each other the same spot is found twice.
         let next = |b: &atlas::Place| {
@@ -594,22 +745,23 @@ impl<G: Game> Reader<G> {
             let same = |p: &atlas::Place| { let o = self.seen_on(fine, p, at); (o.chart == s.chart || self.floors(o.chart, s.chart)) && buoy::far(o.x - s.x, o.y - s.y) < G::LOOK.outer as f64 * s.metres / 4.0 };
             all.iter().filter(|p| !std::ptr::eq(*p, b)).map(|p| if same(p) { p.runner_up } else { p.score }).fold(b.runner_up, f32::max)
         };
-        let best = all.iter().find(|b| self.covered(fine, b, at)).filter(|b| b.score >= match how { How::Opened => ENOUGH.max(self.top * ALIKE), How::Fine => PROVEN, _ => ENOUGH });
+        let best = all.iter().find(|b| self.covered(fine, b, at)).filter(|b| b.score >= match how { How::Opened => ENOUGH.max(self.top * ALIKE), How::Fine => G::LEADS.0, _ => ENOUGH });
         let rival = best.map_or(0.0, next);
         let second = all.first().map_or(0.0, next);
-        let sure = best.is_some_and(|b| b.score >= rival + if fine { FAR_LEAD } else { LEAD });
+        let sure = best.is_some_and(|b| b.score >= rival + if fine { G::LEADS.1 } else { LEAD });
         let along = best.filter(|_| how == How::All).map(|b| {
             let s = self.seen_on(fine, b, at);
-            let times = self.maybe.map_or(0, |(old, times)| {
+            let times = self.maybe[self.others as usize].map_or(0, |(old, times)| {
                 let way = buoy::far(s.x - old.x, s.y - old.y);
                 if old.chart != s.chart || way > SPEED * (at - old.at) as f64 / 1000.0 + SLACK { 0 } else { times + (way >= MOVED) as u32 }
             });
             // As long as he stands, what is compared stays the same.
-            match self.maybe { Some((old, before)) if times > 0 && times == before => (old, times), _ => (s, times) }
+            match self.maybe[self.others as usize] { Some((old, before)) if times > 0 && times == before => (old, times), _ => (s, times) }
         });
-        if how == How::All { self.maybe = along; }
+        if how == How::All { self.maybe[self.others as usize] = along; }
         match best.filter(|_| sure || along.is_some_and(|a| a.1 >= MOVES)) {
             Some(p) => {
+                (self.fine, self.coarse) = (None, !fine);
                 let mut s = self.seen_on(fine, p, at);
                 self.or = all.iter().filter(|o| o.score >= p.score - LEAD).map(|o| self.seen_on(fine, o, at)).filter(|o| self.floors(o.chart, s.chart) && buoy::far(o.x - s.x, o.y - s.y) < G::LOOK.outer as f64 * s.metres / 4.0).map(|o| o.chart).collect();
                 // Of floors that look the same he is on the one that was open.
@@ -622,13 +774,19 @@ impl<G: Game> Reader<G> {
             }
             None if how == How::All && !self.hinted(now).is_empty() => return self.seek(now, How::Opened),
             None if !fine && self.reaches() => return self.seek(now, How::Fine),
+            None if fine && self.goes_inside(at) => return,
             None => {
                 if self.fails == 0 && let Some(b) = all.first() { let s = self.seen_on(fine, b, at); log(&format!("nowhere: at best {:.2} on {} at {:.0} {:.0}, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, second)); }
-                self.later(now);
-                self.watch_open(now, true);
+                if self.may_inside(now) { self.changed(now); return self.seek(now, How::Inside) }
+                self.nowhere(now);
             }
         }
         self.go(now);
+    }
+
+    fn nowhere(&mut self, now: u64) {
+        self.later(now);
+        self.watch_open(now, true);
     }
 
     /// On the large map it is certain at once, if it leads all others there.
@@ -653,6 +811,8 @@ impl<G: Game> Reader<G> {
         self.reads = true;
         self.unknown();
         self.fails += 1;
+        // What has moved along once has to do so again.
+        if self.maybe[self.others as usize].is_none_or(|m| m.1 == 0) { self.others = G::IN_TURN && !self.others && G::LOOK.metres.len() > G::LOOK.first; }
         let wait = 250 << self.fails.min(5);
         self.wait = now + wait;
         self.soon = now + SOON;
@@ -663,19 +823,23 @@ impl<G: Game> Reader<G> {
     /// What the game prints now. A line that cannot be read, on bright ground, tells nothing, and neither does one that is not there.
     /// Its picture is not kept: nobody can tell what else a game may print there one day.
     fn read(&mut self, now: u64, must: bool) {
-        let Some(line) = G::PRINTED.filter(|_| now >= self.tried + if must || self.track.waits(now) { EVERY as u64 } else { CHECKS }) else { return };
+        let every = if self.prints.is_none() && touch() { SEEKS } else if must || self.track.waits(now) { EVERY as u64 } else { CHECKS };
+        let Some(line) = G::PRINTED.filter(|_| now >= self.tried + every) else { return };
         self.tried = now;
         let shapes = self.shapes.get_or_insert_with(|| line.shapes());
         let known = [self.printed, self.sure.map(|s| (s.x, s.y, s.at))].into_iter().flatten().max_by_key(|p| p.2);
         let near = known.map(|(x, y, at)| (x, y, SPEED * now.saturating_sub(at) as f64 / 1000.0 + SLACK));
         let Some(f) = capture::look(line.area()) else { return };
         let (w, h) = f.size();
-        match line.read(shapes, &f.read(Cut { x: 0, y: 0, w, h }, printed::SIZE, capture::Format::Gray8), near) {
+        // How far the interface keeps away from the side of a phone the arrow tells to a few pixels; the print itself says it better.
+        let lies = self.prints.unwrap_or(if touch() { line.about() } else { line.lies() });
+        match line.read_about(shapes, &f.read(Cut { x: 0, y: 0, w, h }, printed::SIZE, capture::Format::Gray8), near, lies) {
             None => self.tally.unread(),
-            Some((x, y)) => {
+            Some(((x, y, z), lies)) => {
+                if !lies.dated && self.prints.is_none() { self.prints = Some(lies); }
                 let than = self.track.at();
                 match self.track.check(now, x, y) {
-                    Ok(()) => { self.tally.taken(); self.printed = Some((x, y, now)); }
+                    Ok(()) => { if let Some(z) = z { self.height.read(now, z); } self.tally.taken(); self.printed = Some((x, y, now)); }
                     Err(why) => if let Some(l) = self.tally.not(now, Some(why), (x, y), than) { log(&l); }
                 }
             }
@@ -731,7 +895,7 @@ impl<G: Game> Reader<G> {
     /// On the small maps.
     fn covered(&self, fine: bool, p: &atlas::Place, at: u64) -> bool {
         let s = self.seen_on(fine, p, at);
-        self.charts[s.chart].small.covers(s.x, s.y, G::LOOK.outer as f64 * s.metres) >= COVERED
+        self.charts[s.chart].has(s.x, s.y) && self.charts[s.chart].small.covers(s.x, s.y, G::LOOK.outer as f64 * s.metres) >= COVERED
     }
     fn found(&mut self, now: u64, s: Seen, score: f32, proven: bool) {
         if let Some((x, y, at)) = self.printed.filter(|p| s.at.abs_diff(p.2) <= HOLDS) {
@@ -747,23 +911,38 @@ impl<G: Game> Reader<G> {
         if proven { self.track.begin(s.at, s.x, s.y); }
         self.tell(now, s, score, proven);
     }
+    /// Going up or down changes nothing on the minimap.
+    fn rises(&mut self, now: u64) {
+        if self.busy != Busy::No || now < self.tried + CHECKS { return }
+        let (Some(l), Some(t)) = (self.last.filter(|_| self.following && self.proven), self.told) else { return };
+        self.read(now, false);
+        if self.height.at(now) != t.2 { self.publish(now, l, self.score); }
+    }
     fn tell(&mut self, now: u64, s: Seen, score: f32, proven: bool) {
-        (self.last, self.following, self.proven, self.maybe, self.good, self.score) = (Some(s), true, proven, None, if self.following { score.max(self.good - FADES) } else { score }, score);
+        self.away = false;
+        if !self.following { self.came = now; }
+        (self.last, self.following, self.proven, self.maybe, self.good, self.score) = (Some(s), true, proven, [None; 2], if self.following { score.max(self.good - FADES) } else { score }, score);
         if proven { self.sure = Some(s); }
         self.follow(s);
         if !proven { return }
+        self.lies_here(now, s);
         (self.back, self.shown) = (None, None);
         (self.fails, self.wait) = (0, 0);
         self.watch_open(now, false);
         self.big.over();
+        self.publish(now, s, score);
+    }
+    fn publish(&mut self, now: u64, s: Seen, score: f32) {
+        let high = self.height.at(now);
         let turned = |from: f32| ((from - self.turn + 540.0).rem_euclid(360.0) - 180.0).abs();
-        if self.told.is_some_and(|(t, turn)| t.chart == s.chart && buoy::far(t.x - s.x, t.y - s.y) < 0.05 && turned(turn) < 0.5) { return }
-        self.told = Some((s, self.turn));
+        if self.told.is_some_and(|(t, turn, z)| z == high && t.chart == s.chart && buoy::far(t.x - s.x, t.y - s.y) < 0.05 && turned(turn) < 0.5) { return }
+        self.told = Some((s, self.turn, high));
         let c = &self.charts[s.chart];
         let round = |v: f64| (v * 100.0).round() / 100.0;
-        let fact = json::json!({ "chart": c.id, "floor": c.floor, "or": self.or.iter().map(|o| self.charts[*o].id.as_str()).collect::<Vec<_>>(), "x": round(s.x), "y": round(s.y), "turn": round(self.turn as f64), "sure": round(score as f64) });
+        let mut fact = json::json!({ "chart": c.known(), "floor": c.floor, "or": self.or.iter().map(|o| self.charts[*o].known()).filter(|o| *o != c.known()).collect::<Vec<_>>(), "x": round(s.x), "y": round(s.y), "turn": round(self.turn as f64), "sure": round(score as f64) });
+        if let Some(z) = high { fact["z"] = z.into(); }
         if let Err(e) = facts::publish("position@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
-        overlay::view("minimap", &c.id, Self::minimap(self.form), true, Point { x: s.x, y: s.y }, s.metres * 1440.0, 0.0);
+        overlay::view("minimap", c.known(), Self::minimap(self.form), true, Point { x: s.x, y: s.y }, s.metres * 1440.0 / Self::forms()[self.form].2 as f64, 0.0);
         self.walk(true);
     }
     /// Whether the minimap is there, though nobody may know what it shows.
@@ -778,6 +957,16 @@ impl<G: Game> Reader<G> {
         if !on { (self.stirs, self.bare) = (0, false); timer::cancel("bare"); }
         if on == std::mem::replace(&mut self.walks, on) { return }
         if let Err(e) = facts::publish("walking@1", on.then_some("{}"), false) { log(&format!("publish: {e}")); }
+    }
+    fn may(&self, chart: usize) -> bool { self.only.is_empty() || self.only.contains(&chart) }
+    fn forget(&mut self, now: u64) {
+        (self.following, self.proven, self.last, self.maybe) = (false, false, None, [None; 2]);
+        (self.sure, self.back) = (None, None);
+        (self.fails, self.wait) = (0, 0);
+        self.outdated = self.busy != Busy::No;
+        self.unknown();
+        self.changed(now);
+        self.go(now);
     }
     fn unknown(&mut self) {
         self.blind = false;

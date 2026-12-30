@@ -54,6 +54,7 @@ impl Every {
         atlas::align("a", s, &f, &near);
         atlas::survey("s", s, &f, &near, 0.8, 1.25);
         capture::keep(&f);
+        capture::aside(0.0);
         capture::unwatch("w");
     }
 }
@@ -74,6 +75,8 @@ fn draw() {
     overlay::end_view("u");
     let marks: Vec<_> = ["stop", "next", "way"].map(|l| overlay::Mark { at: Point { x: 1.0, y: 2.0 }, image: "".into(), look: l.into() }).into();
     overlay::marks("m", "city", true, &marks);
+    for id in ["m", "n"] { overlay::veil(id, "city", Point { x: 1.0, y: 2.0 }, 8.0, 2, &[0, 128, 255, 0]); }
+    overlay::veil("n", "city", Point { x: 1.0, y: 2.0 }, 8.0, 2, &[]);
 }
 
 fn keep() {

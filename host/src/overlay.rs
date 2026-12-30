@@ -91,10 +91,31 @@ impl Own {
 #[derive(Clone, Debug)]
 pub struct View { pub chart: String, pub on: Area, pub round: bool, pub origin: Point, pub scale: f64, pub turn: f32 }
 
+/// Before the id of a veil among the lists of marks: they have ids of their own.
+pub const VEIL: &str = "\u{1}veil ";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark { pub x: f64, pub y: f64, pub image: String, pub look: &'static str }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Marks { pub chart: String, pub path: bool, pub items: Vec<Mark> }
+pub struct Marks { pub chart: String, pub path: bool, pub items: Vec<Mark>, /// Set by `overlay.veil`, which gives nothing else.
+    pub veil: Option<Veil> }
+/// How strongly each cell of the ground is covered. The first one has its corner at (x, y), `cell` is as wide as one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Veil { pub x: f64, pub y: f64, pub cell: f64, pub wide: usize, pub cells: Vec<u8> }
+impl Veil {
+    /// Between the middles of four cells, from 0 to 1. Beyond the cells there is nothing.
+    pub fn at(&self, x: f64, y: f64) -> f32 {
+        // Never less than 0, so that cutting off is rounding down: that is asked for a hundred thousand points of a map, and `floor` is a call.
+        let (x, y) = ((x - self.x) / self.cell + 0.5, (y - self.y) / self.cell + 0.5);
+        if x < 0.0 || y < 0.0 || x >= self.wide as f64 + 1.0 { return 0.0 }
+        let (i, j) = (x as usize, y as usize);
+        let (a, b) = ((x - i as f64) as f32, (y - j as f64) as f32);
+        let of = |i: usize, j: usize| if i == 0 || j == 0 || i > self.wide { 0 } else { self.cells.get((j - 1) * self.wide + i - 1).copied().unwrap_or(0) };
+        let [p, q, r, s] = [of(i, j), of(i + 1, j), of(i, j + 1), of(i + 1, j + 1)];
+        if p == q && q == r && r == s { return p as f32 / 255.0 }
+        let [p, q, r, s] = [p, q, r, s].map(|c| c as f32 / 255.0);
+        (p * (1.0 - a) + q * a) * (1.0 - b) + (r * (1.0 - a) + s * a) * b
+    }
+}
 impl Marks { pub fn images(&self) -> impl Iterator<Item = &str> { self.items.iter().map(|i| i.image.as_str()).filter(|i| !i.is_empty()) } }
 
 /// By plugin and name, where the pictures are that something shows. The number is another one whenever the picture is.
@@ -145,6 +166,7 @@ impl std::fmt::Display for Scene {
         for (_, p) in &self.panels { writeln!(f, "panel {p}")?; }
         for (_, id, v) in &self.views { writeln!(f, "view {id} of {} on {}{}: {:.1} {:.1} scale {:.1} turn {:.0}°", v.chart, area(&v.on), if v.round { " round" } else { "" }, v.origin.x, v.origin.y, v.scale, v.turn)?; }
         for (_, id, m) in &self.marks {
+            if let Some(v) = &m.veil { writeln!(f, "veil {} on {}: {} of {} cells", id.trim_start_matches(VEIL), m.chart, v.cells.iter().filter(|c| **c > 0).count(), v.cells.len())?; continue; }
             write!(f, "marks {id} on {}{}:", m.chart, if m.path { " with a path" } else { "" })?;
             for i in m.items.iter().take(12) { write!(f, " {} {:.0},{:.0}", i.look, i.x, i.y)?; }
             writeln!(f, "{}", if m.items.len() > 12 { format!(" and {} more", m.items.len() - 12) } else { String::new() })?;

@@ -54,8 +54,14 @@ default = true                       # or a number or a text; the plugin gets it
 #                                    # it fetched from `from`: a plugin sees the screen, and with such a list it could send what it saw as an address
 # whole = true                       # nothing works without it: the player is asked at once, and the plugin starts when all of it is there, as do
 #                                    # those that need its facts. If the plugin makes the list, it starts without them, and all on it are fetched at once
-# live = true                        # 0.3.1: its author changes it in place. Asked for again once a day and when the player wants it; if it differs,
+# spare = true                       # 0.3.10, with `whole`: if it cannot be fetched the plugin starts all the same, and it is tried again next time
+# live = true                        # 0.3.1: its author changes it in place. Asked for again once a day, when the player wants it, and when
+#                                    # the list of a new version asks otherwise for a file of the same name (since the program 0.3.4); if it differs,
 #                                    # the plugin begins anew with it. The list has to lie in the plugin's folder
+# named = true                       # 0.3.11: its server gives nothing to a program without a name, so it is told "Buoy" and no more. A server that
+#                                    # wants a browser, a sign-in or a key does not want programs: leave it alone
+# without = ["<script", "cookie"]    # 0.3.11: its files are JSON that strangers write into. Whatever in a list has one of these words in it, in any
+#                                    # case, is left out before the file is kept; a file that cannot be read as JSON is not kept at all
 # when = ["hint", "long"]            # 0.3.1: only while that setting has that value, so the player can choose between sources; with another choice
 #                                    # the plugin begins anew
 #
@@ -68,7 +74,7 @@ default = true                       # or a number or a text; the plugin gets it
 #
 # [game]
 # id = "silver"
-# window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }   # the whole title; spaces and case do not count
+# window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }   # the whole title; spaces and case do not count. Without `class` (0.3.10) by the title alone: only if it is another one each time
 #                                                                              # apps = ["com.example.game"]: its packages on a phone (0.3.6)
 # inset = 0.15                       # 0.3.7: on a phone the game's interface keeps away from the left and right edge, because of the camera there, as
 #                                    # far as this at most, a part of the height. The host finds out how far by the looks; from then on every area

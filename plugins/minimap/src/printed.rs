@@ -1,10 +1,12 @@
 //! Some games print where the player is into a corner of the picture: "x,y,height  yyyy-mm-dd hh:mm:ss+8", faint and over whatever is
-//! behind it. All digits are equally wide, so a line has few forms, and the date tells where the numbers end.
+//! behind it. All digits are equally wide, so a line has few forms, and the date tells where the numbers end. On a phone there is no
+//! date, and the line lies a few pixels elsewhere on each.
 use buoy::{Area, Corner};
 
 /// `corner`, `x`, `y`: where it is cut out, in pixels of a picture 1080 high; `from`: where its text begins in there.
 /// `signs`: how the ten digits, "-", "," and ":" are written, drawn by us and not cut from any game. The rest is how far the next sign is from each.
-pub struct Line { pub corner: Corner, pub x: f32, pub y: f32, pub from: f32, pub top: usize, pub signs: [&'static [Stroke]; 13], pub digit: f32, pub minus: f32, pub comma: f32, pub colon: f32, pub space: f32, pub gap: f32 }
+pub struct Line { pub corner: Corner, pub x: f32, pub y: f32, pub from: f32, pub top: usize, /// `from` and `top` on a phone, about.
+    pub phone: (f32, usize), pub signs: [&'static [Stroke]; 13], pub digit: f32, pub minus: f32, pub comma: f32, pub colon: f32, pub space: f32, pub gap: f32 }
 
 /// Half as wide as it is, and its points; or the middle of an ellipse, half its width and height, and from which degree to which, clockwise
 /// from the right. All from the top left of the sign, in pixels of a picture 1080 high.
@@ -33,15 +35,40 @@ const BEHIND: f32 = 0.1;
 const FAR: f64 = 60.0;
 const CLOSE: f64 = 4.0;
 
+/// Where the text lies in what is cut out: where it begins, so many pixels to either side, and its first row, or so many higher or lower,
+/// both in halves: a phone's picture is seldom a whole number of times as high.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lies { pub from: f32, pub off: f32, pub top: usize, pub up: usize, pub dated: bool }
+/// Without a date a line is as long as its signs are more alike than this.
+const NOTHING: f32 = 0.55;
+
 impl Line {
+    pub fn lies(&self) -> Lies { Lies { from: self.from, off: 1.0, top: 2 * self.top, up: 0, dated: true } }
+    /// On a phone, as long as it was not read once.
+    pub fn about(&self) -> Lies { Lies { from: self.phone.0, off: 5.0, top: 2 * self.phone.1, up: 6, dated: false, ..self.lies() } }
     pub fn area(&self) -> Area { Area { origin: self.corner, x: self.x / 1080.0, y: self.y / 1080.0, w: SIZE.0 as f32 / 1080.0, h: SIZE.1 as f32 / 1080.0 } }
 
-    /// The place, from a picture of SIZE in grey. `near`: where he can be and how far around, if that is known.
-    pub fn read(&self, shapes: &Shapes, gray: &[u8], near: Option<(f64, f64, f64)>) -> Option<(f64, f64)> {
+    /// The place and, if that can be read too, how high it is, from a picture of SIZE in grey. `near`: where he can be and how far around, if that is known.
+    #[cfg(test)]
+    fn read(&self, shapes: &Shapes, gray: &[u8], near: Option<(f64, f64, f64)>) -> Option<(f64, f64, Option<f64>)> { self.read_about(shapes, gray, near, self.lies()).map(|r| r.0) }
+    /// Where it really lies comes with it.
+    pub fn read_about(&self, shapes: &Shapes, gray: &[u8], near: Option<(f64, f64, f64)>, at: Lies) -> Option<((f64, f64, Option<f64>), Lies)> {
         let flat = flatten(&gray.iter().map(|g| *g as f32).collect::<Vec<_>>(), W);
-        let mut l = Look { line: self, shapes, flat: &flat, digits: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
-        let f = [-1.0, -0.5, 0.0, 0.5, 1.0].into_iter().map(|shift| l.best(self.from + shift)).max_by(|a, b| a.score.total_cmp(&b.score))?;
-        if f.numbers >= LINE && f.worst >= SIGN && f.lead >= LEAD { return Some((f.x, f.y)) }
+        let half: Vec<f32> = if at.dated { vec![] } else { flat.iter().zip(flat[W..].iter().chain(&flat[W * (H - 1)..])).map(|(a, b)| (a + b) / 2.0).collect() };
+        let good = |f: &Found| f.numbers >= LINE && f.worst >= SIGN && f.lead >= LEAD;
+        let mut look = |top: usize| {
+            let mut l = Look { line: self, shapes, flat: if top % 2 == 0 { &flat } else { &half }, top: top / 2, dated: at.dated, digits: vec![None; W * 2], best: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
+            let f = (0..=(4.0 * at.off) as u32).map(|i| l.best((at.from - at.off + i as f32 / 2.0).max(0.0))).max_by(|a, b| good(a).cmp(&good(b)).then(a.score.total_cmp(&b.score)))?;
+            Some((top, l, f))
+        };
+        let better = |a: &(usize, Look, Found), b: &(usize, Look, Found)| good(&a.2).cmp(&good(&b.2)).then(a.2.score.total_cmp(&b.2.score));
+        let most = 2 * (H - HIGH) - 1;
+        // Whole rows, then the halves beside the best one.
+        let mut best = (at.top - at.up..=(at.top + at.up).min(most)).step_by(if at.up > 1 { 2 } else { 1 }).filter_map(&mut look).max_by(better)?;
+        if at.up > 1 { let top = best.0; for t in [top - 1, (top + 1).min(most)] { if let Some(o) = look(t) && better(&o, &best).is_gt() { best = o; } } }
+        let (top, mut l, f) = best;
+        let lies = Lies { from: f.from, off: 1.0, top, up: at.up.min(1), ..at };
+        if good(&f) { return Some(((f.x, f.y, f.z), lies)) }
         let (x, y, far) = near.filter(|n| n.2 <= FAR)?;
         let span = |v: f64| (v - far).ceil() as i64..=(v + far).floor() as i64;
         let mut all = vec![];
@@ -50,7 +77,7 @@ impl Line {
         // Which of two spots close to each other it is matters little.
         let next = all.iter().filter(|o| (o.3 - best.3).hypot(o.4 - best.4) > CLOSE).map(|o| o.0).fold(-1.0, f32::max);
         // One digit that differs is a small part of all.
-        (best.0 >= NEAR_LINE && best.2 >= NEAR_SIGN && best.5 <= BEHIND && (best.0 - next) * best.1 >= NEAR_LEAD).then_some((best.3, best.4))
+        (best.0 >= NEAR_LINE && best.2 >= NEAR_SIGN && best.5 <= BEHIND && (best.0 - next) * best.1 >= NEAR_LEAD).then_some(((best.3, best.4, f.z.filter(|_| (f.x, f.y) == (best.3, best.4))), lies))
     }
 }
 
@@ -114,6 +141,24 @@ impl Track {
     pub fn begin(&mut self, now: u64, x: f64, y: f64) { *self = Track { at: Some((now, x, y)), before: vec![] }; }
 }
 
+/// How high he is by what is printed. One reading alone may have a wrong digit, so it counts once the next one agrees with it.
+#[derive(Default)]
+pub struct Height { at: Option<(u64, f64)>, before: Option<(u64, f64)> }
+/// How fast anything goes up or down, in metres a second, and what that may be off; and so long the last one holds, in milliseconds.
+const FALLS: f64 = 40.0;
+const HIGHER: f64 = 2.0;
+const KEEPS: u64 = 5000;
+impl Height {
+    pub fn read(&mut self, now: u64, z: f64) {
+        let agrees = |b: (u64, f64)| now > b.0 && now < b.0 + KEEPS && (z - b.1).abs() <= FALLS * (now - b.0) as f64 / 1000.0 + HIGHER;
+        // The longer ago, the more would agree.
+        let near = |b: (u64, f64)| now < b.0 + LASTS && agrees(b);
+        if self.before.is_some_and(near) || self.at.is_some_and(|a| near(a) && (z - a.1).abs() <= HIGHER) { self.at = Some((now, z)); }
+        self.before = Some((now, z));
+    }
+    pub fn at(&self, now: u64) -> Option<f64> { self.at.filter(|a| now < a.0 + KEEPS).map(|a| a.1) }
+}
+
 /// What became of what was printed, for the log: how else could be seen how well that works in a game? Numbers only.
 #[derive(Default)]
 pub struct Tally { taken: u32, unread: u32, not: [(u32, u64); 4], sum: f64, most: f64, both: u32, since: u64 }
@@ -148,9 +193,13 @@ impl Tally {
     }
 }
 
-struct Found { score: f32, numbers: f32, worst: f32, lead: f32, x: f64, y: f64, from: f32 }
+/// The line up to here: where it goes on, how alike its signs are, all together, how many there are, the least alike, and the least lead; and the last number.
+#[derive(Clone, Copy)]
+struct Part { x: f32, sum: f32, n: u32, worst: f32, lead: f32, value: i64 }
+impl Part { fn add(&mut self, s: f32, step: f32) { (self.sum, self.n, self.worst, self.x) = (self.sum + s, self.n + 1, self.worst.min(s), self.x + step); } }
+struct Found { score: f32, numbers: f32, worst: f32, lead: f32, x: f64, y: f64, z: Option<f64>, from: f32 }
 /// `flat`: as `flatten` makes it. What was compared once is kept, for every half pixel.
-struct Look<'a> { line: &'a Line, shapes: &'a Shapes, flat: &'a [f32], digits: Vec<Option<[f32; 10]>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
+struct Look<'a> { line: &'a Line, shapes: &'a Shapes, flat: &'a [f32], top: usize, dated: bool, digits: Vec<Option<[f32; 10]>>, best: Vec<Option<(i64, f32, f32)>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
 
 impl Look<'_> {
     fn alike(&self, x: f32, shape: usize) -> f32 {
@@ -160,7 +209,7 @@ impl Look<'_> {
         let n = (w * HIGH) as f32;
         let (mut sums, mut squares, mut both, mut shapes) = (0.0, 0.0, 0.0, 0.0);
         for r in 0..HIGH { for c in 0..w {
-            let at = (self.line.top + r) * W + i + c;
+            let at = (self.top + r) * W + i + c;
             let v = self.flat[at] * (1.0 - f) + self.flat[at + 1] * f;
             let s = shape[r * w + c];
             (sums, squares, both, shapes) = (sums + v, squares + v * v, both + v * s, shapes + s * s);
@@ -175,9 +224,14 @@ impl Look<'_> {
     }
     /// The digit there, how alike it is, and how much more than the next.
     fn digit(&mut self, x: f32) -> (i64, f32, f32) {
+        let q = (x * 2.0).round().max(0.0) as usize;
+        if q >= self.best.len() { return (0, 0.0, 0.0) }
+        if let Some(b) = self.best[q] { return b }
         let all = self.digits(x);
         let best = (1..10).fold(0, |b, i| if all[i] > all[b] { i } else { b });
-        (best as i64, all[best], all[best] - (0..10).filter(|i| *i != best).map(|i| all[i]).fold(-1.0, f32::max))
+        let b = (best as i64, all[best], all[best] - (0..10).filter(|i| *i != best).map(|i| all[i]).fold(-1.0, f32::max));
+        self.best[q] = Some(b);
+        b
     }
     fn sign(&mut self, x: f32, sign: usize) -> f32 {
         let q = (x * 2.0).round().max(0.0) as usize;
@@ -206,30 +260,41 @@ impl Look<'_> {
     }
     fn best(&mut self, from: f32) -> Found {
         let l = self.line;
-        let mut best = Found { score: -9.0, numbers: 0.0, worst: 0.0, lead: 0.0, x: 0.0, y: 0.0, from };
-        // Whether each number has a "-", and how many digits.
-        for form in 0..8 * 5 * 5 * 4 {
-            let forms = [(form & 1, form / 8 % 5 + 1), (form >> 1 & 1, form / 40 % 5 + 1), (form >> 2 & 1, form / 200 + 1)];
-            let (mut x, mut sum, mut n, mut worst, mut lead, mut values) = (from, 0.0, 0, 1.0f32, 1.0f32, [0i64; 3]);
-            for (k, (minus, count)) in forms.into_iter().enumerate() {
-                let mut one = |s: f32| { sum += s; n += 1; if k < 2 { worst = worst.min(s); } };
-                if minus == 1 { one(self.sign(x, MINUS)); x += l.minus; }
-                for i in 0..count {
-                    let (d, s, ahead) = self.digit(x);
-                    one(s);
-                    if i == 0 && count > 1 && d == 0 { one(-1.0); }
-                    if k < 2 { lead = lead.min(ahead); }
-                    values[k] = values[k] * 10 + d;
-                    x += l.digit;
-                }
-                if minus == 1 { values[k] = -values[k]; }
-                if k < 2 { one(self.sign(x, COMMA)); x += l.comma; }
+        let mut best = Found { score: -9.0, numbers: 0.0, worst: 0.0, lead: 0.0, x: 0.0, y: 0.0, z: None, from };
+        let begin = Part { x: from, sum: 0.0, n: 0, worst: 1.0, lead: 1.0, value: 0 };
+        for (a, b) in self.numbers(begin, 5, true).into_iter().flat_map(|a| self.numbers(a, 5, true).into_iter().map(move |b| (a, b))).collect::<Vec<_>>() {
+            // The third number is judged by itself.
+            for c in self.numbers(Part { worst: 1.0, lead: 1.0, ..b }, 4, false) {
+                let numbers = c.sum / c.n as f32;
+                let score = if self.dated { numbers + self.date(c.x + l.gap) } else { c.sum - NOTHING * c.n as f32 };
+                if score > best.score { best = Found { score, numbers, worst: b.worst, lead: b.lead, x: a.value as f64, y: b.value as f64, z: (c.worst >= SIGN && c.lead >= LEAD).then_some(c.value as f64), from }; }
             }
-            let numbers = sum / n as f32;
-            let score = numbers + self.date(x + l.gap);
-            if score > best.score { best = Found { score, numbers, worst, lead, x: values[0] as f64, y: values[1] as f64, from }; }
         }
         best
+    }
+    /// What the next number may be: with a "-" or without, and of one digit up to so many; behind it a "," or not.
+    fn numbers(&mut self, before: Part, most: usize, comma: bool) -> Vec<Part> {
+        let l = self.line;
+        let mut all = vec![];
+        for minus in [false, true] {
+            let mut p = Part { value: 0, ..before };
+            if minus { p.add(self.sign(p.x, MINUS), l.minus); }
+            let mut first = 1;
+            for i in 0..most {
+                let (d, s, ahead) = self.digit(p.x);
+                p.add(s, l.digit);
+                p.lead = p.lead.min(ahead);
+                p.value = p.value * 10 + d;
+                if i == 0 { first = d; }
+                let mut q = p;
+                // No number begins with a 0.
+                if i > 0 && first == 0 { q.add(-1.0, 0.0); }
+                if comma { q.add(self.sign(q.x, COMMA), l.comma); }
+                if minus { q.value = -q.value; }
+                all.push(q);
+            }
+        }
+        all
     }
     /// How alike the signs of these two numbers are to the line, all together, how many there are, the least alike, and how far
     /// one is behind the digit that is most alike there.
@@ -327,7 +392,7 @@ mod tests {
     mod signs {
         include!("../../wuwa/src/signs.rs");
     }
-    fn line() -> Line { Line { corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, signs: signs::SIGNS, digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5 } }
+    fn line() -> Line { Line { corner: Corner::BottomLeft, x: 0.0, y: -35.0, from: 40.5, top: 11, phone: (37.5, 5), signs: signs::SIGNS, digit: 12.9, minus: 8.2, comma: 6.4, colon: 6.2, space: 4.0, gap: 15.5 } }
     /// A picture with that text in it, `scale` times as wide as the game prints it.
     fn printed(numbers: &str, scale: f32) -> Vec<u8> {
         let l = line();
@@ -352,22 +417,57 @@ mod tests {
     #[test]
     fn it_reads_what_is_printed_and_nothing_else() {
         let (l, shapes) = (line(), line().shapes());
-        let (mut alone, mut near) = (0, 0);
+        let (mut alone, mut near, mut heights) = (0, 0, 0);
         for i in 0..40i64 {
             let (x, y) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500);
-            let (text, at) = (format!("{x},{y},{}", i * 13 % 300 - 60), (x as f64, y as f64));
+            let high = i * 13 % 300 - 60;
+            let (text, at) = (format!("{x},{y},{high}"), (x as f64, y as f64));
             let g = printed(&text, 1.0);
             // It may refuse: a 0 is much like a 9.
             for (n, r) in [(&mut alone, l.read(&shapes, &g, None)), (&mut near, l.read(&shapes, &g, Some((at.0 + 9.0, at.1 - 7.0, 20.0))))] {
-                assert!(r.is_none_or(|r| r == at), "{text} is read as {r:?}");
+                assert!(r.is_none_or(|r| (r.0, r.1) == at && r.2.is_none_or(|z| z == high as f64)), "{text} is read as {r:?}");
+                heights += r.is_some_and(|r| r.2.is_some()) as i32;
                 *n += r.is_some() as i32;
             }
             assert_eq!(l.read(&shapes, &printed(&text, 1.25), Some((at.0, at.1, 20.0))), None, "{text}, larger");
         }
         assert!(alone >= 20 && near >= alone, "{alone} and {near} of 40 are read");
+        assert!(heights * 3 >= (alone + near) * 2, "{heights} heights with {} places", alone + near);
         assert_eq!(l.read(&shapes, &vec![60; W * H], Some((-1246.0, 656.0, 20.0))), None);
         // Known to be far from there: what is printed counts, not what was expected.
-        assert_eq!(l.read(&shapes, &printed("-1246,656,108", 1.0), Some((-1200.0, 600.0, 20.0))), Some((-1246.0, 656.0)));
+        assert_eq!(l.read(&shapes, &printed("-1246,656,108", 1.0), Some((-1200.0, 600.0, 20.0))), Some((-1246.0, 656.0, Some(108.0))));
+    }
+    #[test]
+    fn a_phone_has_no_date_and_the_line_lies_elsewhere() {
+        let (l, shapes) = (line(), line().shapes());
+        let mut n = 0;
+        for i in 0..40i64 {
+            let (x, y, high) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500, i * 13 % 300 - 60);
+            let text = format!("{x},{y},{high}");
+            let mut g = printed(&text, 1.0);
+            // Neither the date nor anything of it, and all of it 3 pixels nearer and 4 higher.
+            let end = l.from + text.bytes().map(|c| match c { b'-' => l.minus, b',' => l.comma, _ => l.digit }).sum::<f32>() + 4.0;
+            for r in g.chunks_mut(W) { r[end as usize..].fill(60); r.rotate_left(3); }
+            g.rotate_left(4 * W);
+            let r = l.read_about(&shapes, &g, None, l.about());
+            assert!(r.is_none_or(|r| (r.0.0, r.0.1) == (x as f64, y as f64) && r.0.2.is_none_or(|z| z == high as f64) && (r.1.from - l.from + 3.0).abs() <= 1.0 && r.1.top.abs_diff(2 * (l.top - 4)) <= 1), "{text} is read as {r:?}");
+            n += r.is_some() as i32;
+        }
+        assert!(n >= 20, "{n} of 40 are read");
+        assert_eq!(l.read_about(&shapes, &vec![60; W * H], None, l.about()), None);
+    }
+    #[test]
+    fn a_height_counts_with_the_second_that_agrees() {
+        let mut h = Height::default();
+        h.read(1000, 108.0);
+        assert_eq!(h.at(1000), None);
+        h.read(2000, 109.0);
+        assert_eq!(h.at(2000), Some(109.0));
+        h.read(3000, 189.0);
+        assert_eq!(h.at(3000), Some(109.0), "a digit is wrong");
+        h.read(4000, 110.0);
+        h.read(5000, 111.0);
+        assert_eq!((h.at(5000), h.at(11_000)), (Some(111.0), None));
     }
     #[test]
     fn one_wrong_digit_moves_nobody() {

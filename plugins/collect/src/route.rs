@@ -1,6 +1,6 @@
 //! Leads from place to place: finishes one district before the next, in a short order that is made anew as the player moves,
 //! and does not jump to and fro between two places. Nothing here draws or stores.
-use crate::data::{Data, Spot};
+use crate::data::{Data, LEVEL, Spot};
 use crate::plan;
 use std::rc::Rc;
 
@@ -23,8 +23,6 @@ const WALKED_OFF: f64 = 98.0;
 const SPEED: f64 = 10.0;
 /// Away from the target the key means another place only if that is so much nearer.
 const CLEARLY: f64 = 4.7;
-/// Differences in height below this are not worth telling.
-const LEVEL: f64 = 3.0;
 /// Whoever has come so far away from where something fled, or has not caught it in so long, has given it up.
 const GIVEN_UP: f64 = 400.0;
 const CHASE_MS: u64 = 120_000;
@@ -32,6 +30,9 @@ const PHOTO_MS: u64 = 8000;
 const NOTICE_MS: u64 = 3000;
 /// So long after another place was collected by mistake and taken back the key means the target.
 const MEANT_MS: u64 = 10_000;
+/// So long after the game itself has shown a place as collected the key may still be about that one; and so long before that he may have stood there.
+const LATE_MS: u64 = 8000;
+const BEEN_MS: u64 = 20_000;
 /// Who has done so many of a kind knows how.
 const LEARNED: usize = 2;
 /// How often a new order, and one that only follows the player, is disturbed to find a better one.
@@ -77,10 +78,14 @@ pub struct View {
     pub locked: bool,
     /// Clockwise from where the player looks.
     pub turn: f64,
-    /// Higher than the last place that was collected.
+    /// Higher than he is, if that is known.
+    pub above: Option<i32>,
+    /// Else: higher than the last place that was collected.
     pub climb: Option<i32>,
     pub left: usize,
     pub tips: Vec<String>,
+    /// A file with one more of them.
+    pub told: Option<String>,
     pub photo: Option<String>,
     pub notice: Option<String>,
 }
@@ -115,6 +120,10 @@ pub struct Route {
     photo: Option<bool>,
     notice: Option<(u64, String)>,
     meant: Option<(u64, Spot)>,
+    /// Where he has stood lately, and when.
+    been: Vec<(u64, usize)>,
+    /// The place that he was about when it was marked without him, and until when the key means it.
+    ahead: Option<(u64, usize)>,
     from: Option<usize>,
     closest: f64,
     planned: Option<(u64, Spot)>,
@@ -122,7 +131,7 @@ pub struct Route {
 
 impl Route {
     pub fn new(d: Rc<Data>) -> Route {
-        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, own: false, always: false, begun: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, from: None, closest: f64::INFINITY, planned: None }
+        Route { d, area: None, order: vec![], later: 0, history: vec![], here: None, here_ms: 0, turn: 0.0, fresh: false, arrived: false, chase: None, locked: false, own: false, always: false, begun: false, through: false, near: None, photo_until: 0, photo: None, notice: None, meant: None, been: vec![], ahead: None, from: None, closest: f64::INFINITY, planned: None }
     }
     fn at(&self, i: usize) -> &Spot { &self.d.places[i].at }
     /// So near to a place he has arrived; if it may lie anywhere around that spot, as soon as he can be beside it.
@@ -157,6 +166,9 @@ impl Route {
 
         // What a puzzle unlocks is no stop of its own until the puzzle is done.
         let open: Vec<bool> = (0..d.places.len()).map(|i| m.open(i) && !d.places[i].opened_by.is_some_and(|p| m.left(p))).collect();
+        let stands: Vec<usize> = (0..open.len()).filter(|&i| self.fresh && open[i] && here.flat(self.at(i)) <= self.reach(i) && d.away(&here, self.at(i)) <= self.reach(i)).collect();
+        self.been.retain(|b| now < b.0 + BEEN_MS && !stands.contains(&b.1));
+        self.been.extend(stands.into_iter().map(|i| (now, i)));
         let before = self.target();
         self.order.retain(|&i| open[i]);
         if self.target() != before { self.begin_leg(); }
@@ -226,13 +238,17 @@ impl Route {
         let d = &self.d;
         let has = |a: &usize| (0..open.len()).any(|i| open[i] && d.places[i].area == *a);
         let nearest = || (0..open.len()).filter(|&i| open[i]).map(|i| (d.walk_to(here, i), d.places[i].area)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1);
-        let around = d.area_at(here).filter(has).or_else(|| if d.has_shapes() { None } else { nearest() });
+        // The way to every place there is: only when it matters where he is.
+        let around = || d.area_at(here).filter(has).or_else(|| if d.has_shapes() { None } else { nearest() });
         if let Some(now) = self.area.filter(has) {
-            if self.held() { return Some(now); }
-            let off = self.target().is_some_and(|t| d.apart(here, self.at(t)) && around.or_else(nearest).is_some_and(|a| a != now)) || self.target().is_some_and(|t| around.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF);
-            if !off { return Some(now); }
+            let Some(t) = self.target().filter(|_| !self.held()) else { return Some(now) };
+            let apart = d.apart(here, self.at(t));
+            if !apart && d.walk_to(here, t) <= self.closest + WALKED_OFF { return Some(now); }
+            let new = around();
+            if apart && new.or_else(nearest).is_some_and(|a| a != now) || new.is_some_and(|a| a != now) && d.walk_to(here, t) > self.closest + WALKED_OFF { return new.or_else(nearest); }
+            return Some(now);
         }
-        around.or_else(nearest)
+        around().or_else(nearest)
     }
 
     fn short(&self, from: &Spot, stops: &[usize], kicks: usize) -> Vec<usize> {
@@ -283,22 +299,36 @@ impl Route {
         if self.arrived && self.d.kinds[self.d.places[t].kind].flees { self.chase = Some((now, *here)); }
     }
 
-    /// What the key means: the target or, away from it, the place he stands at.
-    fn meant(&self, m: &Marked) -> Option<usize> {
+    /// These are being marked because the game shows them as collected. If he was about one of them, his key may come a moment later.
+    pub fn seen_taken(&mut self, now: u64, places: &[usize]) {
+        let last = self.been.iter().filter(|b| places.contains(&b.1)).max_by_key(|b| b.0).map(|b| b.1);
+        if let Some(i) = self.target().filter(|t| places.contains(t)).or(last) { self.ahead = Some((now + LATE_MS, i)); }
+    }
+    /// These are not collected after all: the game still shows them.
+    pub fn put_back(&mut self, now: u64, places: &[usize]) {
+        for s in &mut self.history { if let Undone::Collected { places: all, .. } = &mut s.undone { all.retain(|i| !places.contains(i)); } }
+        self.history.retain(|s| !matches!(&s.undone, Undone::Collected { places, .. } if places.is_empty()));
+        self.notice = match places { [] => return, [i] => Some((now + NOTICE_MS, format!("「{}」还没收集，已放回", self.d.places[*i].name))), all => Some((now + NOTICE_MS, format!("{} 处还没收集，已放回", all.len()))) };
+    }
+
+    /// What the key means: the target or, away from it, the place he stands at. That may be marked already.
+    fn meant(&self, now: u64, m: &Marked) -> Option<usize> {
         let (d, target) = (&self.d, self.target());
-        let Some(here) = self.here.filter(|_| self.fresh) else { return target };
+        let ahead = self.ahead.filter(|a| now < a.0 && m.got[a.1]).map(|a| a.1);
+        let Some(here) = self.here.filter(|_| self.fresh) else { return ahead.or(target) };
         let away = |i: usize| d.away(&here, self.at(i));
         if self.meant.is_some() || self.chase.is_some() || target.is_some_and(|t| away(t) <= self.reach(t)) { return target; }
         let reach = target.map_or(ARRIVE, |t| (away(t) - CLEARLY).min(ARRIVE));
         (0..d.places.len()).filter(|&i| m.left(i) && away(i) <= reach).min_by(|&a, &b| away(a).total_cmp(&away(b)))
             // At a chest that has opened, what unlocks it is done too.
-            .map(|i| d.places[i].opened_by.filter(|&p| m.left(p)).unwrap_or(i)).or(target)
+            .map(|i| d.places[i].opened_by.filter(|&p| m.left(p)).unwrap_or(i)).or(ahead).or(target)
     }
 
     /// The places that are collected now: the one that is meant, and what it unlocks if that is part of the same stop.
     pub fn collect(&mut self, now: u64, m: &Marked) -> Vec<usize> {
-        let Some(place) = self.meant(m) else { return vec![] };
+        let Some(place) = self.meant(now, m) else { return vec![] };
         let d = self.d.clone();
+        if m.got[place] { self.notice = Some((now + NOTICE_MS, format!("已标记「{}」", d.places[place].name))); return vec![]; }
         let here = self.here.filter(|_| self.fresh);
         let beside = |i: usize| [Some(*self.at(place)), here].iter().flatten().any(|s| d.away(s, self.at(i)) <= ARRIVE);
         let mut places = vec![place];
@@ -363,9 +393,9 @@ impl Route {
     /// The picture has only just come: its time begins now.
     pub fn photo_came(&mut self, now: u64) { if now < self.photo_until { self.photo_until = now + PHOTO_MS; } }
     /// Pictures that may be needed soon: of the entrance ahead and of the next places.
-    pub fn photos(&self, count: usize) -> Vec<String> {
+    pub fn files(&self, count: usize) -> Vec<String> {
         let gate = self.gate().map(|g| &self.d.entrances[g].photo);
-        gate.into_iter().chain(self.order.iter().take(count).map(|&i| &self.d.places[i].photo)).filter(|p| !p.is_empty()).cloned().collect()
+        gate.into_iter().chain(self.order.iter().take(count).flat_map(|&i| [&self.d.places[i].photo, &self.d.places[i].told])).filter(|p| !p.is_empty()).cloned().collect()
     }
 
     /// The next moment at which something changes by itself.
@@ -381,7 +411,7 @@ impl Route {
         let gate = d.gate_to(&here, target).filter(|_| !fled);
         let photo = self.photo_of(target, gate);
         let goal = gate.map_or(&p.at, |g| &d.entrances[g].at);
-        let mut tips = vec![];
+        let (mut tips, mut told) = (vec![], None);
         // Who asks for the photo also asks how it is done.
         let asked = self.photo == Some(true);
         match gate {
@@ -389,6 +419,7 @@ impl Route {
                 tips.push(&p.way);
                 if self.near.is_some() || asked {
                     tips.push(&p.tip);
+                    told = Some(p.told.clone()).filter(|t| !t.is_empty());
                     let done = (0..d.places.len()).filter(|&i| m.got[i] && d.places[i].skill == p.skill).count();
                     if asked || done < LEARNED { tips.extend(d.skills.get(&p.skill)); }
                 }
@@ -402,9 +433,10 @@ impl Route {
         Some(View {
             target, arrived: self.arrived, fled, locked: self.locked, gate, floors: if fled { 0 } else { d.floors(&here, &p.at).unwrap_or(0) }, metres: here.flat(goal),
             turn: ((goal.x - here.x).atan2(here.y - goal.y).to_degrees() - self.turn).rem_euclid(360.0),
-            climb: self.from.and_then(|f| Some((p.at.z? - self.at(f).z?).round() as i32)).filter(|c| c.abs() as f64 >= LEVEL),
+            above: p.at.z.zip(here.z).map(|(a, b)| (a - b).round() as i32).filter(|c| gate.is_none() && c.abs() as f64 >= LEVEL),
+            climb: self.from.filter(|_| here.z.is_none()).and_then(|f| Some((p.at.z? - self.at(f).z?).round() as i32)).filter(|c| c.abs() as f64 >= LEVEL),
             left: self.order.len() + self.later, apart: !fled && d.apart(&here, &p.at),
-            tips: tips.into_iter().filter(|t| !t.is_empty()).cloned().collect(),
+            told, tips: tips.into_iter().filter(|t| !t.is_empty()).cloned().collect(),
             photo: (self.photo_open(now, mode) && !photo.is_empty() && (!fled || asked)).then(|| photo.to_string()),
             notice: self.notice.as_ref().filter(|n| now < n.0).map(|n| n.1.clone()),
         })
@@ -479,6 +511,11 @@ mod tests {
             self
         }
         fn at(&mut self, x: f64, y: f64) -> &mut Self { self.go("street", x, y) }
+        fn up(&mut self, x: f64, y: f64, z: f64) -> &mut Self {
+            self.now += 2000;
+            self.r.tick(self.now, Some((Spot { x, y, z: Some(z), ..Spot::default() }, 0.0)), &self.m);
+            self
+        }
         fn stay(&mut self) { let h = self.r.here.unwrap(); let c = self.d.charts[h.chart].id.clone(); self.now -= 1990; self.go(&c, h.x, h.y); }
         fn collect(&mut self) -> Vec<String> {
             let all = self.r.collect(self.now, &self.m);
@@ -496,6 +533,60 @@ mod tests {
         fn target(&self) -> &str { self.r.target().map_or("", |i| &self.d.places[i].id) }
         fn view(&self) -> View { self.r.view(self.now, Photo::Near, &self.m).unwrap() }
         fn marks(&self, chart: &str) -> Vec<(f64, f64, bool)> { self.r.marks(9)[self.d.chart(chart).unwrap()].iter().map(|m| (m.x, m.y, m.what == What::Way)).collect() }
+    }
+
+    /// Fault 20: he had taken the package, the game showed it, and his key came 0.3 s later.
+    #[test]
+    fn a_key_after_the_game_itself() {
+        let all = || town(&[at("package", 146.5, 168.4), at("tower", 104.7, 146.5), at("letter", 90.2, 165.6)]);
+        let took = |p: &mut Player, id: &str| { let i = p.d.places.iter().position(|q| q.id == id).unwrap(); p.r.seen_taken(p.now, &[i]); p.m.got[i] = true; p.stay(); };
+        let walk = |p: &mut Player| for (x, y) in [(157.8, 181.6), (146.5, 168.4), (127.9, 156.7)] { p.at(x, y); };
+        let mut p = all();
+        walk(&mut p);
+        assert_eq!(p.target(), "package");
+        took(&mut p, "package");
+        let next = p.target().to_string();
+        for _ in 0..2 { assert_eq!((p.collect().len(), p.target(), p.view().notice), (0, &*next, Some("已标记「箱」".into()))); }
+        // At another one the key means that; and later the target again.
+        p.at(105.0, 147.0);
+        assert_eq!(p.collect(), ["tower"]);
+        let mut p = all();
+        walk(&mut p);
+        took(&mut p, "package");
+        p.now += LATE_MS;
+        p.at(127.9, 156.7);
+        let next = p.target().to_string();
+        assert_eq!(p.collect(), [next]);
+        // The same for one that he took on the way to the target, but not for one that he never was at.
+        for (id, other) in [("package", true), ("letter", false)] {
+            let mut p = all();
+            p.at(104.7, 175.0);
+            p.r.order.sort_by_key(|&i| i != 1);
+            p.r.turn_lock();
+            assert_eq!(p.target(), "tower");
+            for (x, y) in [(146.5, 168.4), (127.9, 156.7)] { p.at(x, y); }
+            took(&mut p, id);
+            assert_eq!(p.target(), "tower");
+            assert_eq!(p.collect(), if other { vec![] } else { vec!["tower".to_string()] });
+        }
+    }
+
+    #[test]
+    fn put_back() {
+        let mut p = town(&[at("a", 40.0, 200.0), at("b", 80.0, 200.0), at("c", 120.0, 200.0)]);
+        p.at(39.0, 200.0);
+        assert_eq!((p.collect(), p.target()), (vec!["a".to_string()], "b"));
+        p.at(79.0, 200.0);
+        assert_eq!(p.collect(), ["b"]);
+        p.m.got[1] = false;
+        p.r.put_back(p.now, &[1]);
+        p.stay();
+        assert_eq!(p.view().notice, Some("「箱」还没收集，已放回".into()));
+        assert_eq!(p.view().left, 2);
+        // What is taken back then is the one before.
+        assert!(p.undo());
+        assert_eq!(p.m.got, [false; 3]);
+        assert!(!p.undo());
     }
 
     #[test]
@@ -916,6 +1007,26 @@ mod tests {
         assert!(p.view().left < 4000 && t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 
+    /// Nothing says where the areas end: 原神 has 13500 places in 90 of them. Prints what one position costs: `cargo test -p collect steps_among -- --nocapture`.
+    #[test]
+    fn steps_among_all_of_a_game() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+        let places: Vec<Value> = (0..13500).map(|i| { let a = next(90); json!({ "id": format!("p{i}"), "kind": "chest", "area": format!("a{a}"), "chart": if i % 40 == 0 { "other" } else { "street" }, "x": (a % 10 * 900 + next(900)) as f64, "y": (a / 10 * 900 + next(900)) as f64 }) }).collect();
+        let areas: Vec<Value> = (0..90).map(|a| json!({ "id": format!("a{a}"), "name": "" })).collect();
+        let d = Rc::new(Data::read(json!({ "charts": [{ "id": "street", "world": "1" }, { "id": "other", "world": "2" }], "kinds": [{ "id": "chest", "name": "箱" }], "areas": areas, "places": places }).to_string().as_bytes()).unwrap());
+        let n = d.places.len();
+        let mut p = Player { r: Route::new(d.clone()), m: Marked { got: vec![false; n], later: vec![false; n], off: vec![false; n] }, d, now: 0 };
+        p.at(100.0, 100.0);
+        let t = std::time::Instant::now();
+        let areas: Vec<Option<usize>> = (0..300).map(|i| { p.now -= 1900; p.at(100.0 + i as f64 * 9.0, 100.0 + i as f64 * 7.0); if i % 40 == 9 { p.collect(); } p.r.area }).collect();
+        println!("{:.2} ms for a position", t.elapsed().as_secs_f64() * 1000.0 / 300.0);
+        // One district after the other, and never back.
+        let mut by = areas.clone();
+        by.dedup();
+        assert_eq!(by, [0, 1, 11, 12, 22, 23].map(Some));
+    }
+
     #[test]
     fn height_is_told_from_the_last_place() {
         let mut p = town(&[with(at("a", 100.0, 200.0), json!({ "z": 10 })), with(at("b", 120.0, 200.0), json!({ "z": 22.4 })), with(at("c", 150.0, 200.0), json!({ "z": 23 }))]);
@@ -925,5 +1036,20 @@ mod tests {
         assert_eq!(p.view().climb, Some(12));
         p.at(120.0, 200.0).collect();
         assert_eq!(p.view().climb, None, "level with it");
+    }
+
+    #[test]
+    fn who_knows_how_high_he_is_hears_what_is_above_him() {
+        let mut p = town(&[with(at("low", 100.0, 200.0), json!({ "z": 10 })), with(at("high", 103.0, 200.0), json!({ "z": 30 }))]);
+        p.up(101.0, 200.0, 11.0);
+        assert_eq!((p.view().above, p.view().arrived), (None, true), "level with it");
+        p.collect();
+        p.up(102.0, 200.0, 11.0);
+        assert_eq!((p.view().above, p.view().climb, p.view().arrived), (Some(19), None, false), "it is over his head");
+        p.up(102.0, 200.0, 28.0);
+        assert!(p.view().arrived);
+        let mut p = town(&[with(at("low", 100.0, 200.0), json!({ "z": 10 })), with(at("high", 101.0, 200.0), json!({ "z": 30 }))]);
+        p.up(100.0, 200.0, 30.0);
+        assert_eq!(p.collect(), ["high"], "the key means the one he stands at");
     }
 }

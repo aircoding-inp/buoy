@@ -61,8 +61,8 @@ fn a_name_that_is_none() { assert!(make::begin(&Folder::new("bad").0, "Meine").u
 fn more_than_it_says() {
     let f = plugin("every");
     let mut files = package::gather(&f.0).unwrap();
-    let m = buoy::manifest::Manifest::read(&String::from_utf8(files["plugin.toml"].clone()).unwrap().replace("0.3.9", "0.3.2"), For::Player).unwrap();
-    assert!(package::runs(&files, &m).unwrap_err().contains("0.3.3"));
+    let m = buoy::manifest::Manifest::read(&String::from_utf8(files["plugin.toml"].clone()).unwrap().replace("0.3.11", "0.3.2"), For::Player).unwrap();
+    assert!(package::runs(&files, &m).unwrap_err().contains("interface 0.3."));
     files.insert("plugin.wasm".into(), b"\0asm\x0d\0\x01\0".to_vec());
     assert!(package::runs(&files, &m).is_ok(), "an empty one asks for nothing");
 }

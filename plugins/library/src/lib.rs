@@ -49,6 +49,24 @@ impl Settings {
 /// How far that is. `f64::hypot` does the same 20 times slower here, because WebAssembly has only the square root.
 pub fn far(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
 
+/// Bytes as text and back, for facts and pages that hold a bit for each of many things.
+pub fn base64(b: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    b.chunks(3).flat_map(|c| {
+        let n = (c[0] as usize) << 16 | (*c.get(1).unwrap_or(&0) as usize) << 8 | *c.get(2).unwrap_or(&0) as usize;
+        (0..4).map(move |i| if i <= c.len() { LETTERS[n >> (18 - 6 * i) & 63] as char } else { '=' })
+    }).collect()
+}
+pub fn from_base64(t: &str) -> Option<Vec<u8>> {
+    let of = |c: u8| Some(match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None } as u32);
+    let mut out = Vec::with_capacity(t.len() / 4 * 3);
+    for c in t.trim_end_matches('=').as_bytes().chunks(4) {
+        let n = c.iter().try_fold(0, |n, c| Some(n << 6 | of(*c)?))? << (6 * (4 - c.len()));
+        out.extend(&n.to_be_bytes()[1..c.len()]);
+    }
+    Some(out)
+}
+
 /// Makes this type the plugin.
 #[macro_export]
 macro_rules! plugin {
@@ -70,4 +88,13 @@ macro_rules! plugin {
             $crate::raw::export!(Here with_types_in $crate::raw);
         };
     };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bytes_as_text() {
+        for (b, t) in [(&b"Man"[..], "TWFu"), (b"Ma", "TWE="), (b"M", "TQ=="), (b"", "")] { assert_eq!((super::base64(b), super::from_base64(t)), (t.to_string(), Some(b.to_vec()))); }
+        assert_eq!(super::from_base64("T!=="), None);
+    }
 }

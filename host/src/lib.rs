@@ -4,6 +4,7 @@ pub mod atlas;
 pub mod bell;
 pub mod community;
 pub mod contract;
+pub mod cut;
 pub mod draw;
 pub mod files;
 pub mod host;

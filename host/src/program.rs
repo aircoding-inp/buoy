@@ -184,6 +184,10 @@ pub struct Program {
     painted: BTreeMap<(String, String), (Arc<Panel>, Own, String, Value)>,
     /// Pictures of plugins that were found, and the numbers for new names.
     images: BTreeMap<(String, String), String>,
+    /// The list of places that a plugin's map is drawn from: its version, and its name for the page.
+    maps: BTreeMap<String, (String, String)>,
+    /// The pictures that the page needs for the part of a map that is seen.
+    wants: (String, BTreeSet<String>),
     names: u64,
     /// Which games have a window now.
     there: BTreeSet<String>,
@@ -215,7 +219,7 @@ impl Program {
         let crashed = world.journal.crashed();
         if says.0 > 0 { world.journal.say(|| format!("! {}", says.1)); }
         let origins = Origins::read(&world.data);
-        let mut p = Program { origins, world, line: line.clone(), shop: Default::default(), guests: Default::default(), feedback: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
+        let mut p = Program { origins, world, line: line.clone(), shop: Default::default(), guests: Default::default(), feedback: Default::default(), inbox: Some(inbox), kept, plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), maps: BTreeMap::new(), wants: Default::default(), names: 0, there: BTreeSet::new(), looked: None, told: (None, String::new()), says, crashed };
         // The list says which names are ours.
         p.remember();
         p.remember_guests();
@@ -285,7 +289,7 @@ impl Program {
     fn note_order(&self, v: &Value) {
         let short = |v: &Value| match v { Value::String(s) if s.len() > 60 => None, Value::String(s) => Some(s.clone()), Value::Bool(_) | Value::Number(_) => Some(v.to_string()), _ => None };
         // Those that the page sends by itself all the time, what the hub writes down anyway, and what the player writes.
-        if ["hello", "scan", "say", "page", "draft", "shot", "drawn", "fault"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
+        if ["hello", "scan", "say", "page", "draft", "shot", "drawn", "fault", "pictures"].contains(&v["do"].as_str().unwrap_or_default()) { return; }
         self.world.journal.say(|| format!("> {}{}", v["do"].as_str().unwrap_or("?"), ["game", "plugin", "id", "what", "how", "on", "value", "press", "size", "shade"].iter().filter_map(|k| Some(format!(" {k} {}", short(&v[*k])?))).collect::<String>()));
     }
 
@@ -335,7 +339,7 @@ impl Program {
         self.manifests().filter(|o| o.id != m.id).filter_map(|o| Some((o, o.game.as_ref()?))).find_map(|(o, of)| {
             if of.id == g.id { return Some(format!("「{}」已经带来了这个游戏", o.name)); }
             // Two that find the same window: the program would open one game for the other.
-            (origin.from != Via::Ours && of.window.class == g.window.class && of.window.title.iter().any(|t| g.window.title.iter().any(|u| plain(t) == plain(u)))).then(|| format!("「{}」认的是同一个游戏窗口", o.name))
+            (origin.from != Via::Ours && (of.window.class == g.window.class || of.window.class.is_empty() || g.window.class.is_empty()) && of.window.title.iter().any(|t| g.window.title.iter().any(|u| plain(t) == plain(u)))).then(|| format!("「{}」认的是同一个游戏窗口", o.name))
         })
     }
     /// Writes down where it came from. What another of that name has kept is put aside, and what this one had is there again; what it may
@@ -424,6 +428,8 @@ impl Program {
         drop(host);
         self.show_panels(false);
         self.images.clear();
+        self.maps.clear();
+        self.wants = Default::default();
         self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     /// The game is no longer in front, or no longer guided: what the window shows of it later is written down.
@@ -513,16 +519,17 @@ impl Program {
             let is_function = id != bringer;
             let added = !is_function || !self.of(&o.game).off.contains(&id);
             let fault = o.faults.get(&id).cloned();
-            let (stage, why, home, mut choice, settings, keys) = {
+            let (stage, why, home, mut choice, map, settings, keys) = {
                 let hub = h.hub();
                 let slot = hub.slots.get(&id);
                 let (stage, why) = match (fault, slot.map(|s| &s.stage)) { (Some(e), _) => ("stopped", e), (_, Some(Stage::Stopped(w))) => ("stopped", w.clone()), (_, Some(Stage::Runs)) => ("runs", String::new()), _ => ("starts", String::new()) };
                 let page = |form: &str| slot.and_then(|s| s.pages.get(form)).filter(|p| words::page(form, p).is_ok()).and_then(|p| serde_json::from_str::<Value>(p).ok());
                 let settings: Vec<Value> = m.setting.iter().filter(|s| hub.has(&s.with)).map(|s| json!({ "id": s.id, "name": s.name, "value": hub.setting(&id, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
                 let keys: Vec<Value> = m.key.iter().filter(|k| !self.world.phone && hub.has(&k.with)).map(|k| json!({ "id": k.id, "name": k.name, "press": hub.press(&id, &k.id).unwrap_or(&k.default), "taken": hub.held_by_others(&id, &k.id) })).collect();
-                (stage, why, page("home@1"), page("choice@1"), settings, keys)
+                (stage, why, page("home@1"), page("choice@1"), page("map@1"), settings, keys)
             };
             for f in choice.iter_mut().flat_map(images) { let new = f.as_str().filter(|f| !f.is_empty()).and_then(|f| self.image(h, &id, f)); *f = json!(new); }
+            let map = map.and_then(|mut m| { m["file"] = json!(self.map(h, &id, m["file"].as_str()?, m["version"].as_str()?)?); Some(m) });
             // Agreed to for all sources of a plugin at once.
             if added && !m.data.is_empty() {
                 let names = |whole: bool| { let mut all: Vec<&str> = m.data.iter().filter(|d| d.whole || !whole).map(|d| if d.name.is_empty() { m.name.as_str() } else { &d.name }).collect(); all.dedup(); all.join("、") };
@@ -535,25 +542,41 @@ impl Program {
                 let live = self.data_state(&o.game, &m);
                 asked.push(json!({ "plugin": id, "name": names(false), "from": from.join("、"), "on": self.of(&o.game).fetch.get(&id), "whole": names(true), "all": all, "missing": missing, "why": why, "live": live }));
             }
-            plugins.push(json!({ "id": id, "name": m.name, "function": is_function, "added": added, "stage": stage, "why": why, "home": home, "choice": choice, "settings": settings, "keys": keys }));
+            plugins.push(json!({ "id": id, "name": m.name, "function": is_function, "added": added, "stage": stage, "why": why, "home": home, "choice": choice, "map": map, "settings": settings, "keys": keys }));
         }
         let on = o.on.load(Relaxed);
         let state = match o.state { _ if !on => "off", Game::Gone => "gone", Game::Covered => "covered", Game::Front => "front" };
         let own: Vec<Value> = { let hub = h.hub(); hub.host_keys().into_iter().filter(|_| !self.world.phone).map(|(_, id)| json!({ "id": id, "press": hub.press("", &id), "taken": hub.held_by_others("", &id) })).collect() };
-        json!({ "game": o.game, "state": state, "plugins": plugins, "fetch": asked, "keys": own, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
+        let (of, wants) = self.wants.clone();
+        let pictures: serde_json::Map<_, _> = wants.into_iter().filter_map(|f| { let n = self.image(h, &of, &f)?; Some((f, json!(n))) }).collect();
+        json!({ "game": o.game, "state": state, "pictures": pictures, "plugins": plugins, "fetch": asked, "keys": own, "panels": if self.panels { self.panels(h, o) } else { vec![] } })
     }
     /// The page's name for a picture of a plugin.
     fn image(&mut self, h: &Host, plugin: &str, file: &str) -> Option<String> {
         let key = (plugin.to_string(), file.to_string());
         if let Some(n) = self.images.get(&key) { return Some(n.clone()); }
         let at = h.hub().file(plugin, file).ok()?;
-        let n = self.put(at);
+        let n = self.put(at, if file.ends_with(".json") { ".json" } else { "" });
         self.images.insert(key, n.clone());
         Some(n)
     }
-    fn put(&mut self, at: Where) -> String {
+    /// The same for a list of places, which is another one with each version.
+    fn map(&mut self, h: &Host, plugin: &str, file: &str, version: &str) -> Option<String> {
+        if let Some((v, n)) = self.maps.get(plugin) && v == version { return Some(n.clone()); }
+        let at = h.hub().file(plugin, file).ok()?;
+        let n = self.put(at, ".json");
+        if let Some(old) = self.maps.insert(plugin.into(), (version.into(), n.clone())) {
+            // With other places the charts may be others too.
+            let gone: Vec<_> = self.images.extract_if(.., |k, _| k.0 == plugin && k.1.ends_with(".json")).map(|i| i.1).chain([old.1]).collect();
+            let mut shelf = self.world.shelf.lock().unwrap_or_else(|e| e.into_inner());
+            for f in gone { shelf.remove(&f); }
+        }
+        Some(n)
+    }
+    /// `kind`: what its name ends with where the bytes do not tell what it is.
+    fn put(&mut self, at: Where, kind: &str) -> String {
         self.names += 1;
-        let n = format!("p{}", self.names);
+        let n = format!("p{}{kind}", self.names);
         self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).insert(n.clone(), at);
         n
     }
@@ -581,7 +604,7 @@ impl Program {
             if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, own)) {
                 let (image, at) = match self.paint(&scene, &plugin, &panel, own, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
                 let at = json!({ "x": at.x, "y": at.y, "w": at.w, "h": at.h, "wide": size.0, "high": size.1 });
-                let name = self.put(Where::Bytes(image.png().ok()?.into()));
+                let name = self.put(Where::Bytes(image.png().ok()?.into()), "");
                 if let Some(old) = self.painted.insert(key.clone(), (panel, own, name, at)) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
             }
             let p = self.painted.get(&key)?;
@@ -656,6 +679,7 @@ impl Program {
                     return self.go_on(open, own);
                 }
             }
+            "pictures" => self.wants = (plugin.into(), v["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).take(400).collect()),
             "data" => { let game = o.game.clone(); return self.data_again(&game, plugin, true); }
             "key" => host.hub().set_key(plugin, id, t("press"))?,
             "put" => {

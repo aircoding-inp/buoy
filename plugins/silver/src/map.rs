@@ -1,6 +1,7 @@
 //! The open world map: where it stands on the screen, so that all may draw on it.
 use crate::{CHARTS, Chart, KINDS};
-use buoy::{Area, Corner, Point, atlas, capture, log, overlay};
+use buoy::json::json;
+use buoy::{Area, Corner, Point, atlas, capture, facts, log, overlay};
 
 /// The part of the screen without the game's own panels, measured in a picture 1440 high.
 const PART: Area = Area { origin: Corner::Middle, x: -1152.0 / 1440.0, y: -576.0 / 1440.0, w: 2240.0 / 1440.0, h: 1152.0 / 1440.0 };
@@ -21,6 +22,8 @@ const ENOUGH: f32 = 0.7;
 pub struct Map {
     open: bool,
     shown: bool,
+    /// Whether others know what it shows.
+    told: bool,
     /// The kind of chart being searched on, and what is searched for.
     busy: Option<(usize, capture::Frame)>,
     /// The last answer; the map has seldom been moved far since.
@@ -37,6 +40,7 @@ impl Map {
         } else {
             for id in ["map", "map-rests"] { capture::unwatch(id); }
             self.moved();
+            if std::mem::take(&mut self.told) && let Err(e) = facts::publish("map@1", None, false) { log(&format!("publish: {e}")); }
         }
     }
     /// What is drawn on it would stand in the wrong place.
@@ -72,7 +76,11 @@ impl Map {
         let (w, h) = capture::size();
         let aside = |to: f32, start: f32, size: f32| (to / 2.0 - start - size / 2.0) as f64 * scale;
         let origin = Point { x: c.x + p.at.x * c.per + aside(-RIGHT, PART.x, PART.w), y: c.y + p.at.y * c.per + aside(TOP, PART.y, PART.h) };
-        overlay::view("map", c.name, Area { origin: Corner::Top, x: -w / 2.0, y: TOP, w: w - RIGHT, h: h - TOP }, false, origin, scale, 0.0);
-        self.shown = true;
+        let area = Area { origin: Corner::Top, x: -w / 2.0, y: TOP, w: w - RIGHT, h: h - TOP };
+        overlay::view("map", c.name, area, false, origin, scale, 0.0);
+        (self.shown, self.told) = (true, true);
+        let round = |v: f64| (v * 10.0).round() / 10.0;
+        let fact = json!({ "chart": c.name, "x": round(origin.x), "y": round(origin.y), "wide": round(scale * area.w as f64), "high": round(scale * area.h as f64) });
+        if let Err(e) = facts::publish("map@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
     }
 }

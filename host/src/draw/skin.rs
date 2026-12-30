@@ -44,6 +44,9 @@ pub struct Outline { pub color: Color, pub width: f32, pub shade: Color }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Path { pub color: Color, pub width: f32, pub edge: Color, pub edge_width: f32, pub later: f32, pub alone: f32 }
+/// What covers the ground on a map.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Veil { pub color: Color }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Mark { pub size: f32, pub fill: Color, pub color: Color, pub width: f32 }
 
@@ -54,7 +57,7 @@ pub struct Window { pub title: Vec<String>, pub number: Vec<String>, pub text: V
 #[derive(Clone, Debug, Deserialize)]
 pub struct Skin {
     pub plate: Plate, pub text: Text, pub title: Text, pub note: Text, pub number: Text, pub good: Text, pub warn: Text, pub key: Key,
-    pub line: Line, pub icon: Icon, pub photo: Photo, pub arrow: Arrow, pub pick: Outline, pub drop: Outline, pub path: Path, pub stop: Mark, pub next: Mark, pub way: Mark, pub window: Window,
+    pub line: Line, pub icon: Icon, pub photo: Photo, pub arrow: Arrow, pub pick: Outline, pub drop: Outline, pub path: Path, pub veil: Veil, pub stop: Mark, pub next: Mark, pub way: Mark, pub window: Window,
 }
 
 const PLAIN: &str = include_str!("../../../interface/skin.toml");

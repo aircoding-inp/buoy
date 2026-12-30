@@ -6,29 +6,35 @@ use std::rc::Rc;
 
 /// A metre up or down costs as much as this many more on the way.
 const CLIMB: f64 = 0.525;
+/// Differences in height below this are not worth telling.
+pub const LEVEL: f64 = 3.0;
 /// What it costs to go to the next floor, or through an entrance.
 const FLOOR: f64 = 23.4;
 /// Into another world no way leads: it comes after all of this one.
 const APART: f64 = 1e6;
 
 /// `world`: what is on charts of another one lies nowhere near, whatever its x and y.
-/// `group`: charts that are the floors of one place have the same one, `level` counts them from the top.
+/// `group`: charts that are the floors of one place have the same one, `level` counts them from the top. `drawn`: there is a picture of it. `aerial`: its
+/// file, if that shows the ground so well that a part of it stands in for a photo.
 #[derive(Default)]
-pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32, pub world: String }
+pub struct Chart { pub id: String, pub floor: String, pub area: Option<usize>, pub group: usize, pub level: i32, pub world: String, pub drawn: bool, pub aerial: String }
 /// `again`: grows again once it is taken, so it can never be complete. `aside`: counts only while the player has it switched on.
 /// `flees`: runs from whoever has come to it, so that nobody knows where it is then.
 #[derive(Default)]
 pub struct Kind { pub id: String, pub name: String, pub group: String, pub image: String, pub again: bool, pub aside: bool, pub flees: bool }
 #[derive(Default)]
-pub struct Area { pub id: String, pub name: String, pub within: String, shape: Vec<(f64, f64)> }
+pub struct Area { pub id: String, pub name: String, pub within: String, pub shape: Vec<(f64, f64)> }
 /// From a chart into the area of others; on which of its floors one comes out is not known.
 #[derive(Default)]
 pub struct Entrance { pub at: Spot, into: usize, pub photo: String, pub way: String, pub tip: String }
 pub struct Place {
     pub id: String, pub kind: usize, pub area: usize, pub name: Rc<str>, pub at: Spot,
     /// The place in words, how to get there, how it is done here, how its like are done.
-    pub words: String, pub way: String, pub tip: String, pub skill: String,
+    pub words: String, pub way: String, pub tip: String, pub skill: String, /// A file with a word on it.
+    pub told: String,
     pub code: Vec<String>, pub photo: String,
+    /// How many things it is, and ids that single ones of them once had: all of those collected mean this one is.
+    pub count: u32, pub of: Vec<String>,
     /// So far from there it may be; 0 if the spot is known.
     pub within: f64,
     /// The only entrance that is known to lead there.
@@ -59,7 +65,8 @@ impl Spot {
 
 #[derive(Default)]
 pub struct Data { /// How many metres a length is was only guessed.
-    pub rough: bool, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place>, pub progress: Progress }
+    pub rough: bool, /// Where in the file of a place's `told` that stands, as a JSON pointer.
+    pub told: String, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub entrances: Vec<Entrance>, pub places: Vec<Place>, pub progress: Progress }
 
 /// A file with the player's progress, as the map writes it that the places are from: `{"S7":true,"C3":false}`.
 /// `head`: what else has to be in it. `same`: ids of that map that mean one of these places.
@@ -69,21 +76,33 @@ pub struct Progress { head: json::Map<String, Value>, same: BTreeMap<String, Str
 
 /// The places are looked at one by one: all at once some ten thousand take many times what is kept of them.
 #[derive(serde::Deserialize)]
-struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(default)] progress: Progress, #[serde(borrow)] places: Vec<&'a RawValue> }
+struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(default)] progress: Progress, #[serde(default)] told: String, #[serde(borrow)] places: Vec<&'a RawValue> }
 #[derive(serde::Deserialize)]
 struct Named { id: String }
 
 fn text(v: &Value, key: &str) -> String { v[key].as_str().unwrap_or("").to_string() }
 fn texts(v: &Value, key: &str) -> Vec<String> { list(v, key).iter().filter_map(|t| t.as_str().map(str::to_string)).collect() }
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] { v[key].as_array().map_or(&[], |l| l) }
+/// What is around a spot, seen from above, with a ring where it is: 80 m wide. `map.js` in host/ui says the same.
+fn around(map: &str, at: &Spot) -> String { format!("{map}#{:.1},{:.1},80,45,o", at.x - 40.0, at.y - 22.5) }
 fn number(v: &Value, key: &str, of: &str) -> Result<f64, String> { v[key].as_f64().ok_or_else(|| format!("{of}: no `{key}`")) }
 
 impl Data {
+    /// For each area whether it is this one or lies within it.
+    pub fn under(&self, area: usize) -> Vec<bool> {
+        let mut own = vec![false; self.areas.len()];
+        own[area] = true;
+        loop {
+            let more: Vec<usize> = (0..own.len()).filter(|&a| !own[a] && !self.areas[a].within.is_empty() && self.areas.iter().zip(&own).any(|(b, in_it)| *in_it && b.id == self.areas[a].within)).collect();
+            if more.is_empty() { return own }
+            for a in more { own[a] = true; }
+        }
+    }
     pub fn read(b: &[u8]) -> Result<Data, String> {
         let e = |e: json::Error| e.to_string();
-        let Parts { rough, charts, kinds, areas, skills, entrances, progress, places: all } = json::from_slice(b).map_err(e)?;
+        let Parts { rough, charts, kinds, areas, skills, entrances, progress, told, places: all } = json::from_slice(b).map_err(e)?;
         let v = &json!({ "rough": rough, "charts": charts, "kinds": kinds, "areas": areas, "skills": skills, "entrances": entrances });
-        let mut d = Data { progress, ..Data::default() };
+        let mut d = Data { progress, told, ..Data::default() };
         let ids = |key: &str| -> HashMap<String, usize> { list(v, key).iter().enumerate().map(|(i, o)| (text(o, "id"), i)).collect() };
         let (charts, kinds, areas, entrances) = (ids("charts"), ids("kinds"), ids("areas"), ids("entrances"));
         let places = all.iter().enumerate().map(|(i, p)| Ok((json::from_str::<Named>(p.get()).map_err(e)?.id, i))).collect::<Result<HashMap<_, _>, String>>()?;
@@ -93,7 +112,7 @@ impl Data {
             let area = if c["area"].is_string() { Some(find(&areas, c, "area")?) } else { None };
             let group = d.charts.iter().position(|o| area.is_some() && o.area == area).unwrap_or(i);
             let level = d.charts.iter().filter(|o| o.group == group).count() as i32;
-            d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level, world: text(c, "world") });
+            d.charts.push(Chart { id: text(c, "id"), floor: text(c, "floor"), area, group, level, world: text(c, "world"), drawn: c["picture"].is_string(), aerial: if c["aerial"] == true { text(c, "picture") } else { String::new() } });
         }
         d.kinds = list(v, "kinds").iter().map(|k| Kind { id: text(k, "id"), name: text(k, "name"), group: text(k, "group"), image: text(k, "image"), again: k["again"] == true, aside: k["aside"] == true, flees: k["flees"] == true }).collect();
         d.areas = list(v, "areas").iter().map(|a| Area { id: text(a, "id"), name: text(a, "name"), within: text(a, "in"), shape: list(a, "shape").iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect() }).collect();
@@ -118,9 +137,11 @@ impl Data {
             let name = p["name"].as_str().map_or(names[kind].clone(), Rc::from);
             let opens = texts(p, "opens").iter().map(|o| places.get(o).copied().ok_or_else(|| format!("{}: `opens` {o} is not on the list", p["id"]))).collect::<Result<_, _>>()?;
             let by = if p["by"].is_string() { Some(find(&entrances, p, "by")?) } else { None };
+            let at = spot(p)?;
+            let photo = match (text(p, "photo"), &d.charts[at.chart].aerial) { (none, map) if none.is_empty() && !map.is_empty() => around(map, &at), (photo, _) => photo };
             d.places.push(Place {
-                id: text(p, "id"), kind, area: find(&areas, p, "area")?, name, at: spot(p)?, words: text(p, "at"), way: text(p, "way"), tip: text(p, "tip"), skill: text(p, "skill"),
-                code: texts(p, "code"), photo: text(p, "photo"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), by, opened_by: None, opens,
+                id: text(p, "id"), kind, area: find(&areas, p, "area")?, name, at, words: text(p, "at"), way: text(p, "way"), tip: text(p, "tip"), skill: text(p, "skill"), told: text(p, "told"),
+                code: texts(p, "code"), photo, count: p["count"].as_u64().unwrap_or(1).max(1) as u32, of: texts(p, "of"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), by, opened_by: None, opens,
             });
         }
         if places.len() != d.places.len() { return Err("two places have the same id".into()); }
@@ -137,7 +158,7 @@ impl Data {
             let marks = || file.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_bool()?)));
             (marks().map(|m| m.0).collect(), marks().filter(|m| m.1).map(|m| m.0).collect())
         };
-        let known: HashSet<&str> = self.places.iter().map(|p| p.id.as_str()).chain(p.same.keys().map(String::as_str)).collect();
+        let known: HashSet<&str> = self.places.iter().map(|p| p.id.as_str()).chain(p.same.keys().map(String::as_str)).chain(self.places.iter().flat_map(|p| p.of.iter().map(String::as_str))).collect();
         let on_map = all.iter().filter(|i| known.contains(*i)).count();
         if all.is_empty() || !known.is_empty() && on_map * 2 < all.len() { return Err(format!("{on_map} of its {} ids are on the map", all.len())); }
         Ok(got.into_iter().map(|i| p.same.get(i).map_or(i, String::as_str).to_string()).collect())
@@ -147,7 +168,19 @@ impl Data {
         let p = &self.progress;
         let there: HashSet<&str> = got.iter().map(String::as_str).collect();
         let same = p.same.iter().filter(|s| there.contains(s.1.as_str())).map(|s| s.0);
-        p.head.clone().into_iter().chain(got.iter().chain(same).map(|i| (i.clone(), true.into()))).collect::<json::Map<_, _>>().into()
+        p.head.clone().into_iter().chain(got.iter().chain(same).chain(self.places.iter().filter(|p| !p.of.is_empty() && there.contains(p.id.as_str())).flat_map(|p| &p.of)).map(|i| (i.clone(), true.into()))).collect::<json::Map<_, _>>().into()
+    }
+
+    /// Records that name what is one place now by the ids of its parts, or by an id it no longer has: those that are complete are changed.
+    pub fn renew(&self, got: &mut Vec<String>) -> bool {
+        let had: HashSet<String> = got.iter().cloned().collect();
+        let places: HashSet<&str> = self.places.iter().map(|p| p.id.as_str()).collect();
+        let mut now: HashMap<&str, &str> = self.progress.same.iter().filter(|(old, _)| !places.contains(old.as_str())).map(|(old, new)| (old.as_str(), new.as_str())).collect();
+        now.extend(self.places.iter().filter(|p| !p.of.is_empty() && p.of.iter().all(|o| had.contains(o))).flat_map(|p| p.of.iter().map(|o| (o.as_str(), p.id.as_str()))));
+        if !got.iter().any(|g| now.contains_key(g.as_str())) { return false }
+        let mut there = HashSet::new();
+        *got = std::mem::take(got).into_iter().map(|g| now.get(g.as_str()).map_or(g.clone(), |n| n.to_string())).filter(|g| there.insert(g.clone())).collect();
+        true
     }
 
     pub fn chart(&self, id: &str) -> Option<usize> { self.charts.iter().position(|c| c.id == id) }
@@ -160,7 +193,11 @@ impl Data {
     }
     pub fn beside(&self, from: &Spot, to: &Spot) -> bool { self.floors(from, to) == Some(0) }
     /// The way as the bird flies, on the same floor; else endless.
-    pub fn away(&self, from: &Spot, to: &Spot) -> f64 { if self.beside(from, to) { from.flat(to) } else { f64::INFINITY } }
+    /// What is above or below him, if that is known, is so much further away; a little more or less high is nothing.
+    pub fn away(&self, from: &Spot, to: &Spot) -> f64 {
+        let high = from.z.zip(to.z).map_or(0.0, |(a, b)| ((a - b).abs() - LEVEL).max(0.0));
+        if self.beside(from, to) { from.flat(to).hypot(high) } else { f64::INFINITY }
+    }
 
     /// The entrance to pass next, if there is one between them.
     pub fn gate(&self, from: &Spot, to: &Spot, by: Option<usize>) -> Option<usize> {
@@ -221,5 +258,22 @@ mod tests {
         v["places"][0]["kind"] = "hat".into();
         assert!(Data::read(v.to_string().as_bytes()).err().unwrap().contains("hat"));
         assert!(Data::read(b"{\"data\":[]}").err().unwrap().contains("charts"), "another file is not taken for an empty one");
+    }
+
+    /// A pile that takes the place of its parts, and a place whose id has changed.
+    #[test]
+    fn a_record_follows_places_that_are_named_anew() {
+        let d = Data::read(br#"{"charts":[{"id":"c"}],"kinds":[{"id":"k","name":"K"}],"areas":[{"id":"a","name":"A"},{"id":"b","name":"B","in":"a"},{"id":"o","name":"O"}],"progress":{"same":{"old":"new"}},
+            "places":[{"id":"p","kind":"k","area":"b","chart":"c","x":0,"y":0,"count":2,"of":["p1","p2"]},{"id":"new","kind":"k","area":"a","chart":"c","x":1,"y":0}]}"#).unwrap();
+        let of = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        let mut got = of(&["p1", "x"]);
+        assert!(!d.renew(&mut got), "one of two does not make the pile collected");
+        let mut got = of(&["p2", "x", "old", "p1"]);
+        assert!(d.renew(&mut got));
+        assert_eq!(got, of(&["p", "x", "new"]));
+        assert!(!d.renew(&mut got));
+        let file = d.file(&got);
+        assert!(["p", "p1", "p2", "old", "new"].iter().all(|i| file[*i] == true), "{file}");
+        assert_eq!((d.under(0), d.places[0].count), (vec![true, true, false], 2));
     }
 }

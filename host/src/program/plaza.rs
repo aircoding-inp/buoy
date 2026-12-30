@@ -263,14 +263,14 @@ impl Program {
         let folder = self.plugins.get(&m.id).map(|f| f.folder.clone()).unwrap_or_default();
         Files::new(folder, &m.sources(&settings), at.join("data"))
     }
-    /// Asks its authors for data that changes in place: when it is old, or because the player wants it.
+    /// Asks its authors for data that changes in place: when it is old, when the plugin now asks for something else, or because the player wants it.
     pub(super) fn data_again(&mut self, game: &str, id: &str, now: bool) -> Result<(), String> {
         let key = (game.to_string(), id.to_string());
         if self.shop.data.get(&key).is_some_and(|why| why.is_none()) || !now && self.kept.quiet { return Ok(()); }
         let Some(m) = self.plugins.get(id).and_then(|f| f.is.as_ref().ok()).filter(|m| m.data.iter().any(|d| d.live)) else { return Ok(()) };
         if self.kept.games.get(game).and_then(|o| o.fetch.get(id)) != Some(&true) { return Ok(()); }
-        let Some((all, when)) = self.data_of(game, m).live() else { return Ok(()) };
-        if !now && when.elapsed().is_ok_and(|e| e < DATA_OLD) { return Ok(()); }
+        let Some((all, when, other)) = self.data_of(game, m).live() else { return Ok(()) };
+        if !now && !other && when.elapsed().is_ok_and(|e| e < DATA_OLD) { return Ok(()); }
         self.task(Task::Data { what: format!("{game}/{id}"), all, to: self.world.data.join("new").join(format!("data-{game}-{id}")) })?;
         self.shop.data.insert(key, None);
         Ok(())
@@ -278,7 +278,7 @@ impl Program {
     /// For the page: when it was asked for, whether it is being asked for now, and why that failed.
     pub(super) fn data_state(&self, game: &str, m: &Manifest) -> Value {
         if !m.data.iter().any(|d| d.live) { return Value::Null; }
-        let Some((_, when)) = self.data_of(game, m).live() else { return Value::Null };
+        let Some((_, when, _)) = self.data_of(game, m).live() else { return Value::Null };
         let s = self.shop.data.get(&(game.to_string(), m.id.clone()));
         json!({ "at": when.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), "busy": s.is_some_and(|w| w.is_none()), "why": s.cloned().flatten() })
     }
@@ -317,7 +317,8 @@ impl Program {
                 let key = (game.to_string(), id.to_string());
                 let new = match new { Ok(n) => n, Err(e) => { self.shop.data.insert(key, Some(e)); return Ok(()) } };
                 self.shop.data.remove(&key);
-                if let Ok(m) = self.plugins.get(id).map_or(Err(()), |f| f.is.as_ref().map_err(|_| ())) && let Some((all, _)) = self.data_of(game, m).live() {
+                if let Ok(m) = self.plugins.get(id).map_or(Err(()), |f| f.is.as_ref().map_err(|_| ())) && let files = self.data_of(game, m) && let Some((all, ..)) = files.live() {
+                    files.asked();
                     // As old as this answer, also what has not changed.
                     for f in all { if let Ok(f) = std::fs::File::options().write(true).open(&f.to) { let _ = f.set_modified(std::time::SystemTime::now()); } }
                 }

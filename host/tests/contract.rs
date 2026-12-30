@@ -413,7 +413,7 @@ fn what_is_said_in_start_is_used_before_its_end() {
     assert!(!h.deliver("a"), "a kept fact may be old");
     h.publish("map", "places@1", Some(json!({ "file": "places.json", "version": "1" }).to_string()), false).unwrap();
     assert!(h.deliver("a"), "the places are there, the position comes when he plays");
-    h.done(&map, Ok(()), 1.0, 0);
+    h.done(&map, Ok(()), (1.0, 1.0), 0);
 }
 
 /// "So the order in which plugins start does not matter", also when a fact was kept.
@@ -522,7 +522,7 @@ fn panels_do_not_wait_for_images() {
     assert_eq!((drawn(&s), at(&s, "3.jpg")), (before, two));
     s.b.host.hub().hide(&p, "a");
     assert!(on(&s).is_empty() && s.b.host.hub().scene().pictures.is_empty());
-    let marks = |image: &str, n: usize| Marks { chart: "c".into(), path: false, items: (0..n).map(|_| Mark { x: 0.0, y: 0.0, image: image.into(), look: "stop" }).collect() };
+    let marks = |image: &str, n: usize| Marks { chart: "c".into(), path: false, veil: None, items: (0..n).map(|_| Mark { x: 0.0, y: 0.0, image: image.into(), look: "stop" }).collect() };
     s.b.host.hub().marks(&p, "m", marks("", 2));
     assert_eq!(s.b.marks_on("c").len(), 2);
     s.b.host.hub().marks(&p, "m", marks("", 0));
@@ -812,7 +812,7 @@ fn a_file_that_comes_during_start() {
     buoy::files::put(&far.to, b"x").unwrap();
     h.fetched(&far, Ok(()));
     h.set_setting("silver", "none", "").unwrap_err();
-    h.done(&me, Ok(()), 1.0, 0); // `start` returns
+    h.done(&me, Ok(()), (1.0, 1.0), 0); // `start` returns
     h.deliver("silver");
     let Order::Handle { events, .. } = orders.recv().unwrap() else { panic!() };
     let all: Vec<String> = events.iter().map(|e| e.to_string()).collect();
@@ -1179,11 +1179,14 @@ fn a_phones_game_keeps_away_from_the_camera() {
         s.dir.put("g.png", &png(108, 108, &(0..108 * 108u32).map(|i| field(i % 108, i / 108)).collect::<Vec<u8>>()));
         s.puppet("p", "[game]\nid = \"g\"\nwindow = { class = \"x\", title = [\"y\"] }\ninset = 0.2\n[[screen]]\nid = \"walking\"\nlooks = [{ at = [\"top-left\", 0.1, 0.0, 0.1, 0.1], file = \"g.png\", score = 0.9 }, { at = [\"top-right\", -0.2, 0.0, 0.1, 0.1], file = \"g.png\", score = 0.9 }]");
         s.b.host.step(2000);
-        let h = s.b.host.hub();
+        let mut h = s.b.host.hub();
         assert_eq!(h.open.contains("g:walking"), found.is_some(), "{by} on a phone: {phone}");
         let at = |origin| h.place(&Area { origin, x: 0.0, y: 0.0, w: 0.1, h: 0.1 }).x;
         let by = found.unwrap_or(0);
         assert_eq!((at(Corner::Left), at(Corner::Top), at(Corner::BottomRight)), (by, 1200, 2400 - by));
+        // A plugin that has found it out itself says so.
+        h.keep_aside(0.125);
+        assert_eq!((h.place(&Area { origin: Corner::Left, x: 0.0, y: 0.0, w: 0.1, h: 0.1 }).x, h.place(&Area { origin: Corner::TopRight, x: 0.0, y: 0.0, w: 0.1, h: 0.1 }).x), (135, 2400 - 135));
     }
 }
 
@@ -1229,7 +1232,7 @@ fn texts() {
     assert!(s.b.host.add(&r.0).unwrap_err().contains("buoy-dev build"));
     // Names that nothing answers to.
     let p = s.puppet("p", "awake-on = [\"g:walkin\"]");
-    s.b.host.hub().marks(&p, "m", Marks { chart: "nowhere".into(), path: false, items: vec![Mark { x: 0.0, y: 0.0, image: String::new(), look: "stop" }] });
+    s.b.host.hub().marks(&p, "m", Marks { chart: "nowhere".into(), path: false, veil: None, items: vec![Mark { x: 0.0, y: 0.0, image: String::new(), look: "stop" }] });
     s.b.open("g:walking", true);
     let t = s.b.host.summary();
     assert!(t.contains("unknown screen \"g:walkin\". Known: g:walking") && t.contains("chart \"nowhere\": no view has shown it"), "{t}");

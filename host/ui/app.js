@@ -1,6 +1,7 @@
 // The program's window. The host sends everything it knows as one value whenever something in it changes, see program.rs;
 // what the player does goes back as `{do: …}`.
 // Phones keep the browser part they came with for years: nothing here may need a later one than fault.js asks for.
+import { atlas } from './map.js';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const win = $('#win'), view = $('#view'), bar = $('#bar'), over = $('#over');
 const tell = m => chrome.webview.postMessage(m);
@@ -13,6 +14,8 @@ const clear = name => name.replace(/·/g, '');
 const GROUP = '1134761752';
 /** The page of a game on how it looks there; all its other pages are called after their plugin. */
 const SHOW = ':show';
+/** What the page of a function's map has after the function's name. */
+const MAP = ':map';
 
 /** What the host knows, and what only the window does. */
 let M = { games: [], open: null, says: [0, ''], shop: { games: [], bad: [], program: {} }, feedback: { pictures: [], runs: [], sends: null, why: null, code: null, log: null }, notes: { all: [], quiet: true }, guests: { all: [], now: null } };
@@ -29,8 +32,9 @@ const S = { view: 'pick', game: '', first: '', from: '', stuck: '', tab: '', pan
 const game = () => M.games.find(g => g.id === S.game), open = () => M.open?.game === S.game ? M.open : null;
 const plugins = () => (open()?.plugins || []).filter(p => p.added), functions = () => plugins().filter(p => p.function);
 /** The function whose page is seen, or the first that has something to choose: the foot stays the same on every page of a game. */
-const fn = () => functions().find(p => p.id === S.tab) || functions().find(p => p.choice) || functions()[0];
-const tab = () => S.tab === SHOW || !functions().length ? SHOW : fn().id;
+const fn = () => functions().find(p => p.id === S.tab.split(':')[0]) || functions().find(p => p.choice) || functions()[0];
+const tab = () => S.tab === SHOW || !functions().length ? SHOW : fn().id + (S.tab.endsWith(MAP) && fn().map ? MAP : '');
+const map = atlas({ tell, changed: () => render() }), mapped = () => S.view === 'game' && tab().endsWith(MAP);
 const running = () => !!open() && open().state !== 'off';
 /** What a plugin cannot do without and is not there yet. */
 const lacking = () => open()?.fetch.find(f => f.missing);
@@ -171,9 +175,9 @@ document.addEventListener('paste', e => { const all = [...e.clipboardData?.files
 
 /* ---- one game ---- */
 function page() {
-  const g = game(), now = tab(), tabs = [...functions().map(p => [p.id, p.name]), [SHOW, '游戏内显示']];
+  const g = game(), now = tab(), tabs = [...functions().flatMap(p => [[p.id, p.name], ...p.map ? [[p.id + MAP, '地图']] : []]), [SHOW, '游戏内显示']];
   return `<div class="game fill"><div class="hero">${pic(g)}<h1>${esc(g.name)}</h1><div class="tabs" role="tablist">${open() ? tabs.map(([id, name]) => `<button role="tab" data-tab="${esc(id)}" class="${id === now ? 'on' : ''}" aria-selected="${id === now}">${esc(name)}</button>`).join('') : ''}${now !== SHOW && open() && !lacking() && fn()?.choice ? sums(fn().choice) : ''}</div></div>
-   <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : body(fn())}</div>${foot()}</div>`;
+   <div class="body">${!open() ? S.stuck && `<div class="wait"><h2 title="${esc(S.stuck)}">打不开</h2><button class="btn" data-enter="${esc(g.id)}">重试</button></div>` : now === SHOW ? show() : now.endsWith(MAP) && !lacking() ? chart(fn()) : body(fn())}</div>${foot()}</div>`;
 }
 function body(p) {
   const f = lacking(), wait = inside => `<div class="wait">${inside}</div>`;
@@ -186,7 +190,7 @@ function foot() {
   const o = open(), c = fn()?.choice, f = lacking(), run = running(), stopped = plugins().find(p => p.stage === 'stopped');
   const starts = plugins().some(p => p.stage === 'starts');
   const state = !run ? '' : stopped ? `<span class="to bad" title="${esc(stopped.why)}">${esc(stopped.name)}出错了</span>` : `<span class="to live ${o.state === 'front' && !starts ? '' : 'waits'}">${starts ? '正在启动' : { gone: '等待游戏', covered: '游戏在后台', front: '引导中' }[o.state]}</span>`;
-  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载${esc(f.whole)}</button>` : `<button class="go" id="go" ${!o || f || (c ? !left(c) : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
+  const button = run ? '<button class="go stop" id="go">结束</button>' : f && !f.on ? `<button class="go" id="go">下载</button>` : `<button class="go" id="go" ${!o || f || (c ? !left(c) : stopped) ? 'disabled' : ''}>${ARROW}开始</button>`;
   return `<div class="foot">${c && !f ? `<button class="btn big" data-recent>${LIST}收集记录</button>` : ''}${state || '<span class="to"></span>'}${button}</div>`;
 }
 /** What is left of all that is chosen, and where. */
@@ -212,16 +216,32 @@ function areas(c) {
   return { all, chosen, rows };
 }
 function choice(c) {
+  // Some games have no icons at all: then no empty places for them either.
+  const icons = c.groups.some(g => g.kinds.some(k => k.image));
+  const kinds = c.groups.map((g, i) => `<div class="gh"><h3>${esc(g.name)}</h3><button class="lnk" data-group="${i}">${g.kinds.every(k => k.on) ? '全不选' : '全选'}</button></div><div class="grid">${g.kinds.map(k => `<button class="k ${k.on ? 'on' : ''} ${k.left ? '' : 'zero'}" data-kind="${esc(k.id)}" aria-pressed="${k.on}">${icons ? image(k.image) : ''}<span>${esc(k.name)}</span><b class="num">${k.left}</b></button>`).join('')}</div>`).join('');
+  // Of the areas he has chosen: where the game itself counts more or fewer.
+  const { all, chosen } = areas(c), odd = (all ? [] : chosen).flatMap(a => (a.differs || []).map(d => `<p><b>${esc(a.name)} · ${esc(d.name)}</b><span>游戏里已收 <b class="num">${d.game}</b></span><span>这里 <b class="num">${d.here}</b></span></p>`)).join('');
+  return `<div class="choice ${c.areas.length > 1 ? '' : 'whole'} ${icons ? '' : 'bare'}">${where(c)}<div class="kinds scroll" data-of="kinds">${odd && `<div class="odds">${odd}</div>`}${kinds}</div></div>`;
+}
+/** The list of areas at the left. */
+function where(c) {
+  if (c.areas.length < 2) return '';
   const { all, rows } = areas(c), many = rows.some(r => r.more !== undefined);
   const line = (id, name, n, how, more) => `<div class="ar ${how}"><button class="tick" data-area="${esc(id)}" role="checkbox" aria-checked="${how.includes('some') ? 'mixed' : how.split(' ').includes('on')}" aria-label="${esc(name)}"><span class="box">${TICK}</span></button><button class="nm" data-only="${esc(id)}"><span>${esc(name)}</span><span class="num">${n}</span></button>${more === undefined ? '' : `<button class="more" data-more="${esc(id)}" aria-expanded="${more}" aria-label="${esc(name)}">${svg(7, 12, 'M1 1l5 5-5 5', 'stroke-width="1.8"')}</button>`}</div>`;
   const list = rows.map(({ a, own, name, sub, more }) => {
     const n = sum(own, rest), done = !n && sum(own, b => b.all) > 0 && own.every(b => b.got === b.all), on = !all && own.every(b => b.on), some = !all && !on && own.some(b => b.on);
-    return line(a.id, name, done ? '已收完' : n, `${on ? 'on' : some ? 'some' : ''} ${sub ? 'sub' : ''} ${done ? 'done' : ''}`, more);
+    return line(a.id, name, done ? '已收完' : n, `${on ? 'on' : some ? 'some' : ''} ${sub ? 'sub' : ''} ${done ? 'done' : ''} ${own.some(b => b.differs?.length) ? 'odd' : ''}`, more);
   }).join('');
-  // Some games have no icons at all: then no empty places for them either.
-  const icons = c.groups.some(g => g.kinds.some(k => k.image));
-  const kinds = c.groups.map((g, i) => `<div class="gh"><h3>${esc(g.name)}</h3><button class="lnk" data-group="${i}">${g.kinds.every(k => k.on) ? '全不选' : '全选'}</button></div><div class="grid">${g.kinds.map(k => `<button class="k ${k.on ? 'on' : ''} ${k.left ? '' : 'zero'}" data-kind="${esc(k.id)}" aria-pressed="${k.on}">${icons ? image(k.image) : ''}<span>${esc(k.name)}</span><b class="num">${k.left}</b></button>`).join('')}</div>`).join('');
-  return `<div class="choice ${c.areas.length > 1 ? '' : 'whole'} ${icons ? '' : 'bare'}">${c.areas.length > 1 ? `<div class="areas scroll ${many ? 'many' : ''}" data-of="areas">${line('', '全部区域', sum(c.areas, rest), `all ${all ? 'on' : 'some'}`)}${list}</div>` : ''}<div class="kinds scroll" data-of="kinds">${kinds}</div></div>`;
+  return `<div class="areas scroll ${many ? 'many' : ''}" data-of="areas">${line('', '全部区域', sum(c.areas, rest), `all ${all ? 'on' : 'some'}`)}${list}</div>`;
+}
+/** All places on the map of the game. The map itself is put in by `render`. */
+function chart(p) {
+  const c = p.choice, all = map.charts(), q = map.chosen(), known = map.known();
+  const about = q && [q.area.name.replace(/·/g, ' '), q.floor, q.at].filter(Boolean).join(' · '), tips = q && [q.way, q.tip, q.told].filter(Boolean);
+  const card = q ? `<div class="spot">${q.photo ? `<img src="shelf/${esc(q.photo)}" alt="">` : ''}<div><button class="icon" data-spot="" aria-label="关闭">${CROSS}</button><h3>${esc(q.name || q.kind.name)}</h3><p class="dim">${esc(about)}</p>${q.code ? `<p class="num">${esc(q.code.join(' / '))}</p>` : ''}${tips.map(t => `<p>${esc(t)}</p>`).join('')}<button class="btn ${q.got ? '' : 'main'}" data-mark="${q.i}">${q.got ? '改为未收集' : '标为已收集'}</button></div></div>` : '';
+  const which = all.length > 1 ? `<select id="chart" aria-label="地图">${all.map(([i, name]) => `<option value="${i}" ${i === map.chart() ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>` : '';
+  const fog = p.map.ground ? `<span class="fog">${known === undefined ? '' : `已探明 <b class="num">${percent(known)}</b>`}<span>迷雾</span>${lever('data-veil', '迷雾', p.map.veil)}</span>` : '';
+  return `<div class="choice ${c.areas.length > 1 ? '' : 'whole'}">${where(c)}<div class="map" id="map"><div class="top">${which}${fog}</div>${card}<div class="zoom"><button class="icon" data-zoom="1.6" aria-label="放大">${PLUS}</button><button class="icon" data-zoom="0.625" aria-label="缩小">${svg(13, 13, 'M0 6.5h13', 'stroke-width="1.7"')}</button></div></div></div>`;
 }
 /** Those collected in the area that the player looks at. */
 const listed = c => (c.recent || []).filter(r => !S.where || r.area === S.where);
@@ -355,12 +375,13 @@ function above() {
 const tag = e => !e || e === document.body ? null : e.id ? '#' + e.id : Object.entries(e.dataset).map(([k, v]) => `[data-${k}="${CSS.escape(v)}"]`).join('') || null;
 let drawn = [], was = '';
 function render(anew) {
+  if (mapped()) map.take(fn(), open().pictures, colors(game()));
   const at = [S.view, S.view === 'game' ? tab() : ''].join('/'), moves = at !== was, [kind, lies] = above();
   const all = [{ pick, game: page, plaza }[S.view](), chromeOf(), kind + lies, look(S.view === 'game' ? game() : null)];
   if (!anew && all.every((t, i) => t === drawn[i])) return;
   const on = document.activeElement, caret = ['words', 'contact', 'repo'].includes(on?.id) ? [on.selectionStart, on.selectionEnd] : null, focus = tag(on), kept = new Map($$('.scroll').map(e => [e.dataset.of, e.scrollTop])), over0 = drawn[2];
   view.style.cssText = bar.style.cssText = all[3]; view.className = 'look' + (moves ? ' in' : ''); bar.className = 'look';
-  if (all[0] !== drawn[0]) { view.innerHTML = all[0]; shape(); }
+  if (all[0] !== drawn[0]) { view.innerHTML = all[0]; shape(); const e = $('#map'); if (e) map.into(e); }
   if (all[1] !== drawn[1]) bar.innerHTML = all[1];
   if (all[2] !== over0) { over.className = kind + (over0?.length > 4 ? '' : ' in'); over.innerHTML = lies; fill(); }
   drawn = all; was = at;
@@ -368,9 +389,11 @@ function render(anew) {
   if (S.ask || S.sure) ($(focus || ':not(*)', over) || $('.main', over)).focus(); else if (focus && !document.activeElement?.matches(focus)) $(focus, win)?.focus({ preventScroll: true });
   if (caret && document.activeElement !== on && tag(document.activeElement) === focus) document.activeElement.setSelectionRange(...caret);
 }
-function size() { const k = Math.min(innerWidth / 1180, innerHeight / 760); win.style.zoom = Math.min(1.6, Math.max(1, k)); win.classList.toggle('small', k < .9); shape(); }
+function size() { const k = Math.min(innerWidth / 1180, innerHeight / 760); win.style.zoom = Math.min(1.6, Math.max(1, k)); win.classList.toggle('small', k < .9); shape(); map.redraw(); }
 /** The game's screen as large as its place allows, in its own shape. */
 function shape() { const s = $('#screen'); if (!s) return; const { clientWidth: w, clientHeight: h } = s.parentNode, wide = +s.dataset.wide, own = Math.min(w, h * wide); s.style.width = own + 'px'; s.style.height = own / wide + 'px'; }
+/** For what is drawn and not laid out. */
+function colors(g) { const own = COLOR.test(g?.face?.shade) ? g.face.shade : '#0c1317', [, c, h] = lch(own); return { accent: COLOR.test(g?.face?.accent) ? g.face.accent : '#f0cd84', disc: `rgb(${rgb(.2, Math.min(c, .022), h)})`, veil: rgb(.235, Math.min(c, .022), h).split(' ').map(Number) }; }
 /** To another page. The panels are painted only while they are seen. */
 function go(to, o = {}) {
   const seen = () => S.view === 'game' && !!open() && tab() === SHOW, before = seen();
@@ -379,7 +402,7 @@ function go(to, o = {}) {
   if (seen() !== before) tell({ do: 'panels', on: !before });
   render();
 }
-function enter(id) { S.stuck = ''; tell({ do: 'enter', game: id }); go('game', { game: id, tab: '', panel: '' }); }
+function enter(id) { S.stuck = ''; if (id !== S.game) map.forget(); tell({ do: 'enter', game: id }); go('game', { game: id, tab: '', panel: '' }); }
 /** To the games. Without any, to where they are to be had. */
 function home() { if (!M.games.length) DO.plaza(); else if (only()) enter(only()); else { go('pick'); tell({ do: 'leave' }); } }
 
@@ -447,10 +470,14 @@ const DO = {
   enter: d => enter(d.enter),
   tab: d => go('game', { tab: d.tab }),
   again: d => tell({ do: 'again', plugin: d.again }),
-  area: d => area(d.area, false), only: d => area(d.only, true),
+  area: d => area(d.area, false), only: d => { area(d.only, true); if (mapped()) map.fly(d.only); },
   more: d => { S.more.has(d.more) ? S.more.delete(d.more) : S.more.add(d.more); render(); },
   group: d => { const l = fn().choice.groups[d.group].kinds, on = !l.every(k => k.on); mine(() => change('kind', l, () => on)); },
   kind: d => mine(() => { const g = fn().choice.groups.find(g => g.kinds.some(k => k.id === d.kind)); change('kind', g.kinds, k => k.id === d.kind ? !k.on : k.on); }),
+  spot: () => map.choose(null),
+  zoom: d => map.zoom(+d.zoom),
+  veil: () => mine(() => { const p = fn(); p.map.veil = !p.map.veil; tell({ do: 'page', plugin: p.id, id: 'veil', value: { on: p.map.veil } }); }),
+  mark: d => { const q = map.chosen(), p = fn(); if (!q) return; tell({ do: 'page', plugin: p.id, id: 'mark', value: { id: q.id, got: !q.got } }); map.mark(+d.mark, !q.got); wait = performance.now() + 400; render(true); setTimeout(() => next && take(next), 420); },
   feedback: () => {
     kept(); S.fb = !S.fb; S.note = '';
     if (M.crashed) { M.crashed = false; tell({ do: 'calm' }); }
@@ -522,7 +549,7 @@ document.addEventListener('click', e => {
   // Some have `game`, `id`, `plugin` and `value` besides what they do.
   const what = Object.keys(d).find(k => DO[k]); if (what) DO[what](d, e);
 });
-document.addEventListener('change', e => { if (e.target.id === 'run') { S.log = e.target.value; return render(); } if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
+document.addEventListener('change', e => { if (e.target.id === 'run') { S.log = e.target.value; return render(); } if (e.target.id === 'chart') return map.see(e.target.value); if (e.target.id === 'where') { S.where = e.target.value; S.out.clear(); return render(); } const d = e.target.dataset; if (d.slide) { S.drag = false; send.now?.(); if (next) take(next); } else if (d.set) tell({ do: 'set', plugin: d.plugin, id: d.set, value: e.target.value }); });
 /** Every change of a slider is painted anew by the host, so not more than it can keep up with. */
 function send(m) { send.now = () => { clearTimeout(send.timer); send.timer = 0; send.now = null; tell(m); }; if (!send.timer) send.timer = setTimeout(() => send.now?.(), 60); }
 document.addEventListener('input', e => {

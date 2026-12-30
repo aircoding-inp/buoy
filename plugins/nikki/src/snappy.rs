@@ -20,7 +20,7 @@ pub fn unpack(b: &[u8]) -> Option<Vec<u8>> {
         };
         let from = out.len().checked_sub(back).filter(|_| back > 0)?;
         // It may reach into what it is just writing.
-        for i in from..from + long { out.push(out[i]); }
+        if back >= long { out.extend_from_within(from..from + long) } else { for i in from..from + long { out.push(out[i]); } }
     }
     (out.len() == size).then_some(out)
 }

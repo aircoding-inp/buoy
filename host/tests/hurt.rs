@@ -218,7 +218,7 @@ fn downloads_end_with_their_plugin() {
 fn a_store_has_a_bound() {
     let d = Folder::new("big");
     let mut s = Store::open(d.0.join("store.bin")).unwrap().0;
-    assert!(s.set("n", Some(&vec![0; 5 << 20])).is_ok() && s.set("m", Some(&vec![0; 4 << 20])).is_err());
+    assert!(s.set("n", Some(&vec![0; 20 << 20])).is_ok() && s.set("m", Some(&vec![0; 13 << 20])).is_err());
 }
 
 /// What was compiled is kept, and neither another plugin nor a damaged file is taken for it.

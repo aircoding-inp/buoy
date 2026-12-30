@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["library", "minimap", "silver", "endfield", "genshin", "wuwa", "nikki", "starrail", "collect", "examples/*"]
+members = ["library", "minimap", "silver", "endfield", "genshin", "wuwa", "nikki", "starrail", "promilia", "nte", "yysls", "collect", "examples/*"]
 
 [workspace.dependencies]
 buoy = { path = "library" }

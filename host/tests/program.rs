@@ -286,6 +286,17 @@ fn a_map_comes_first() {
     assert_eq!(v["open"]["fetch"][0], fetch(json!(true), 0, 0));
     assert!(["one", "two"].iter().all(|f| home.0.join("data/games/silver/place/data/m/map").join(f).is_file()));
     p.end();
+
+    // Something to spare that nobody has keeps no plugin waiting.
+    home.put("plugins/place/more.txt", b"high\n");
+    home.put(file, format!("{}\n[[data]]\nid = \"h\"\nname = \"高度\"\nfrom = \"https://example.org/missing\"\nlist = \"more.txt\"\nwhole = true\nspare = true\n", source("\"https://example.org/m\"")).as_bytes());
+    ours(&home);
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("opened", |v| v["open"]["plugins"].as_array().is_some_and(|p| !p.is_empty()));
+    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
+    p.until("begun without it", |v| plug(v, "place")["stage"] == "runs" && plug(v, "every")["stage"] == "runs");
+    p.end();
 }
 
 /// What the window shows behind everything.
@@ -663,10 +674,21 @@ fn sources_of_data() {
     p.until("goes on", |v| plug(v, "every")["stage"] == "runs" && v["open"]["state"] != "off");
     assert_eq!(has("a/more.json"), "am");
 
+    // A new version of the plugin asks for more under the same name: it has not to wait a day.
+    store.put("a/p?map=1&more=1", b"a3");
+    p.end();
+    home.put("plugins/every/map.txt", b"points.json\tp?map=1&more=1\nmore.json\tm\n");
+    let mut p = open_with(&home, &store, &Again::default());
+    let begin = Instant::now();
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    while has("a/points.json") != "a3" { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    p.until("goes on", |v| plug(v, "every")["stage"] == "runs" && fetch(v)["live"]["busy"] == false);
+    home.put("plugins/every/map.txt", b"points.json\tp?map=1\nmore.json\tm\n");
+
     // The other source: it is fetched, and the first stays for whoever comes back to it.
     p.tell(json!({ "do": "set", "plugin": "every", "id": "source", "value": "b" }));
     p.until("the other", |v| plug(v, "every")["stage"] == "runs" && plug(v, "every")["settings"].as_array().unwrap().iter().any(|s| s["value"] == "b") && fetch(v)["missing"] == 0);
-    assert_eq!((has("b/points.json").as_str(), has("a/points.json").as_str()), ("b1", "a2"));
+    assert_eq!((has("b/points.json").as_str(), has("a/points.json").as_str()), ("b1", "a3"));
     // Without a network the old data stays, and it says why.
     store.files.lock().unwrap().clear();
     p.tell(json!({ "do": "data", "plugin": "every" }));
@@ -828,7 +850,7 @@ fn what_happened_can_be_sent() {
 
 /// The example that uses everything, as somebody's package.
 fn parcel(id: &str, version: &str, more: &str) -> Vec<u8> {
-    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"0.3.9\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
+    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"0.3.11\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
     package::pack(&[("plugin.toml".to_string(), toml.into_bytes()), ("plugin.wasm".into(), std::fs::read(plugin("every").0.join("plugin.wasm")).unwrap())].into()).unwrap()
 }
 const KEY: &str = "[[key]]\nid = \"go\"\nname = \"Go\"\ndefault = \"Alt+G\"\n";
@@ -987,7 +1009,7 @@ fn those_that_the_community_has() {
     let (home, store) = (home(), Store::new());
     let zip = parcel("mine", "1.0", KEY);
     store.files.lock().unwrap().insert("https://shop.test/others/packages/mine.zip".into(), zip.clone());
-    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": "0.3.9", "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
+    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": "0.3.11", "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
     store.list(json!({ "serial": 1 }));
     store.others(json!({ "serial": 1, "plugins": [entry] }));
     // Nobody hears that the list cannot be had, and everything else goes on: the shop has nothing to complain of.
@@ -1022,7 +1044,7 @@ fn those_that_the_community_has() {
     p.until("deleted", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().all(|b| b["name"] != "mine")));
     assert!(!home.0.join("plugins/mine").exists() && std::fs::read_dir(home.0.join("data/covers")).unwrap().count() == 0);
     // Another file than the list says is none.
-    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": "0.3.9", "at": "packages/mine.zip", "size": 1, "sha256": "0" });
+    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": "0.3.11", "at": "packages/mine.zip", "size": 1, "sha256": "0" });
     store.others(json!({ "serial": 3, "plugins": [wrong] }));
     p.tell(json!({ "do": "look" }));
     p.until("offered", |v| theirs(v, "other")["there"] == false);

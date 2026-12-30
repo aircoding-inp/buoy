@@ -140,7 +140,7 @@ fn scene(at: f64, text: &str, turn: f32) -> Scene {
     s.panels = vec![("p".into(), Arc::new(bar))];
     s.views = vec![("p".into(), "v".into(), View { chart: "c".into(), on: area(Corner::TopLeft, 0.1, 0.1, 0.4, 0.4), round: true, origin: Point { x: at, y: 0.0 }, scale: 540.0, turn: 0.0 })];
     let items = (0..300).map(|i| Mark { x: (i % 20) as f64 * 40.0 - 380.0, y: (i / 20) as f64 * 40.0 - 300.0, image: String::new(), look: if i == 150 { "next" } else { "stop" } }).collect();
-    s.marks = vec![("p".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path: false, items }))];
+    s.marks = vec![("p".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path: false, veil: None, items }))];
     s.player = None;
     s
 }
@@ -190,7 +190,7 @@ fn what_is_held_at_the_rim_stays_there() {
     let at = |x: f64| {
         let mut s = scene(x, "", 0.0);
         s.panels.clear();
-        s.marks = vec![("p".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path: false, items: [(1e6, 0.0), (0.0, 60.0)].map(|(x, y)| Mark { x, y, image: String::new(), look: "next" }).into() }))];
+        s.marks = vec![("p".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path: false, veil: None, items: [(1e6, 0.0), (0.0, 60.0)].map(|(x, y)| Mark { x, y, image: String::new(), look: "next" }).into() }))];
         s
     };
     // The middle of all that is amber, left and right of here.

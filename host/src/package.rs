@@ -202,7 +202,7 @@ pub fn stranger(m: &Manifest, file: impl Fn(&str) -> Option<Vec<u8>>) -> Result<
         return Err(format!("`gives`: \"{f}\" is said by the plugin that brings the game; one of this plugin's own is called \"{}.name@1\"", m.id));
     }
     if let Some(w) = m.game.as_ref().map(|g| &g.window) {
-        if w.class.trim().is_empty() || w.title.iter().any(|t| t.trim().is_empty() || t.chars().any(hidden)) { return Err("[game]: `window` needs a class and whole titles".into()); }
+        if w.class.trim() != w.class || w.class.is_empty() && w.title.is_empty() || w.title.iter().any(|t| t.trim().is_empty() || t.chars().any(hidden)) { return Err("[game]: `window` needs whole titles, and a class without spaces around it if the game has one that stays".into()); }
         if let Some(t) = private(&w.class, &w.title) { return Err(format!("[game]: \"{t}\" is no game: a plugin does not look at browsers, chats and the like")); }
     }
     let mut lines = 0;
@@ -214,7 +214,7 @@ pub fn stranger(m: &Manifest, file: impl Fn(&str) -> Option<Vec<u8>>) -> Result<
     Ok(())
 }
 /// Windows in which people read, write and talk. Never complete: what a plugin looks at is also shown to the player before it comes in.
-fn private<'a>(class: &'a str, titles: &'a [String]) -> Option<&'a str> {
+pub(crate) fn private<'a>(class: &'a str, titles: &'a [String]) -> Option<&'a str> {
     const CLASSES: &[&str] = &["chrome_widgetwin_", "mozilla", "ieframe", "applicationframewindow", "windows.ui.core.corewindow", "wechat", "weixin", "wxwork", "wework", "txguifoundation", "dingtalk", "standardframe", "lark",
         "cabinetwclass", "explorewclass", "progman", "workerw", "shell_traywnd", "consolewindowclass", "cascadia_hosting", "mintty", "putty", "notepad", "opusapp", "xlmain", "pptframeclass", "rctrl_renwnd32", "#32770", "tscshellcontainerclass"];
     // Many programs, and emulators too, have a class that says nothing: those go by their title.

@@ -5,7 +5,7 @@ use crate::draw::{canvas::Fonts, layout};
 use crate::host::{Shared, safely};
 use crate::machine::cpu;
 use crate::hub::{Me, Miss, Order};
-use crate::overlay::{Mark, Marks, Panel, Piece, View};
+use crate::overlay::{Mark, Marks, Panel, Piece, Veil, View};
 use crate::picture::{self, Rect, Shot};
 use crate::sheets;
 use crate::words::{self, For};
@@ -116,15 +116,18 @@ fn stop<T>(why: String) -> Res<T> { Err(wasmtime::Error::new(Stop(why))) }
 
 /// Time the plugin itself has used, and the host for it. Both clocks must be over the limit: the one on the wall also runs while the game
 /// has all the cores, the thread's own also while the host works for the plugin.
-struct Meter { base: Instant, begun: AtomicU64, cpu: AtomicU64, limit: AtomicU64, entered: AtomicU64, host: AtomicU64, quit: AtomicBool }
+struct Meter { base: Instant, begun: AtomicU64, cpu: AtomicU64, limit: AtomicU64, entered: AtomicU64, host: AtomicU64, at: AtomicU64, hosts: AtomicU64, quit: AtomicBool }
 
 impl Meter {
     fn now(&self) -> u64 { self.base.elapsed().as_nanos() as u64 }
     fn begin(&self, limit: Duration) {
-        self.begun.store(self.now(), Relaxed); self.entered.store(self.now(), Relaxed); self.cpu.store(cpu(), Relaxed); self.host.store(0, Relaxed);
+        self.begun.store(self.now(), Relaxed); self.entered.store(self.now(), Relaxed); self.host.store(0, Relaxed); self.hosts.store(0, Relaxed);
+        let c = cpu(); self.cpu.store(c, Relaxed); self.at.store(c, Relaxed);
         self.limit.store(limit.as_nanos() as u64, Relaxed);
     }
     fn spent(&self) -> u64 { (self.now() - self.begun.load(Relaxed)).saturating_sub(self.host.load(Relaxed)) }
+    /// The same by the thread's own clock, which stands while others have the core.
+    fn worked(&self) -> u64 { self.ran().saturating_sub(self.hosts.load(Relaxed)).min(self.spent()) }
     /// By the thread's own clock, with the host's work.
     fn ran(&self) -> u64 { cpu() - self.cpu.load(Relaxed) }
     fn over(&self) -> bool { let l = self.limit.load(Relaxed); self.spent() > l && self.ran() > l }
@@ -151,7 +154,7 @@ impl Drop for Handle {
 }
 
 pub fn spawn(shared: Arc<Shared>, me: Me, component: Component, orders: Receiver<Order>) -> Result<Handle, String> {
-    let meter = Arc::new(Meter { base: Instant::now(), begun: 0.into(), cpu: 0.into(), limit: 0.into(), entered: 0.into(), host: 0.into(), quit: false.into() });
+    let meter = Arc::new(Meter { base: Instant::now(), begun: 0.into(), cpu: 0.into(), limit: 0.into(), entered: 0.into(), host: 0.into(), at: 0.into(), hosts: 0.into(), quit: false.into() });
     let mut table = ResourceTable::new();
     table.set_max_capacity(1000);
     let ctx = Ctx { shared: shared.clone(), me: me.clone(), table, meter: meter.clone(), seen: vec![], held: 0, sheets: 0, anew: (0, 0), memory: 0, refused: false, told: Default::default(), sizes: Default::default() };
@@ -167,8 +170,9 @@ fn live(shared: &Arc<Shared>, me: &Me, ctx: Ctx, component: &Component, orders: 
     store.call_hook(move |_, hook| {
         // The host's clock runs while no code of the plugin does: a call into the host may call back for memory.
         match hook {
-            CallHook::CallingHost | CallHook::ReturningFromWasm => m.entered.store(m.now(), Relaxed),
+            CallHook::CallingHost | CallHook::ReturningFromWasm => { m.entered.store(m.now(), Relaxed); m.at.store(cpu(), Relaxed); }
             CallHook::ReturningFromHost | CallHook::CallingWasm => {
+                m.hosts.fetch_add(cpu() - m.at.load(Relaxed), Relaxed);
                 let gone = m.now() - m.entered.load(Relaxed);
                 let most = HOST.as_nanos() as u64;
                 if m.host.fetch_add(gone, Relaxed) + gone > most && m.ran() > most { return stop(format!("kept the host busy for more than {} s in one go", HOST.as_secs())); }
@@ -202,11 +206,11 @@ fn live(shared: &Arc<Shared>, me: &Me, ctx: Ctx, component: &Component, orders: 
                 p.call_handle(&mut store, now, &events)
             }
         }).unwrap_or_else(|| stop("the host failed at one of its calls; that is a mistake of the host".into()));
-        let spent = meter.spent() as f64 / 1e6;
+        let (spent, worked) = (meter.spent() as f64 / 1e6, meter.worked() as f64 / 1e6);
         let r = r.map_err(|e| why(store.data(), &e));
         store.data_mut().seen.clear();
         let (over, memory) = (r.is_err(), store.data().memory);
-        shared.hub().done(me, r, spent, memory);
+        shared.hub().done(me, r, (spent, worked), memory);
         shared.bell.ring();
         if over { return; }
     }
@@ -336,6 +340,11 @@ impl capture::Host for Ctx {
         if !(0.0..=1.0).contains(&min_change) { drop(h); return self.noted("capture.watch", Err("`min-change` is a share from 0 to 1".into())); }
         h.watch(&self.me, &id, area, every_ms, min_change, still_ms);
         Ok(Ok(()))
+    }
+    fn aside(&mut self, by: f32) -> Res<()> {
+        let mut h = self.call("capture.aside", || by.to_string());
+        if !(0.0..=0.5).contains(&by) { h.report(&self.me.id, &format!("capture.aside: {by} is not from 0 to 0.5")); } else { h.keep_aside(by); }
+        Ok(())
     }
     fn unwatch(&mut self, id: String) -> Res<()> { self.call("capture.unwatch", || id.clone()).unwatch(&self.me, &id); Ok(()) }
     fn look(&mut self, at: Area) -> Res<Option<Resource<Frame>>> {
@@ -496,7 +505,18 @@ impl drawing::Host for Ctx {
             self.finite("overlay.marks", &[m.at.x, m.at.y])?;
             all.push(Mark { x: m.at.x, y: m.at.y, look: self.look(&m.look, words::MARKS)?, image: m.image });
         }
-        self.call("overlay.marks", || format!("{id} on {chart}{}: {} marks", if path { " with a path" } else { "" }, all.len())).marks(&self.me, &id, Marks { chart, path, items: all });
+        self.call("overlay.marks", || format!("{id} on {chart}{}: {} marks", if path { " with a path" } else { "" }, all.len())).marks(&self.me, &id, Marks { chart, path, items: all, veil: None });
+        self.shared.bell.ring();
+        Ok(())
+    }
+    fn veil(&mut self, id: String, chart: String, at: Point, cell: f64, wide: u32, cells: Vec<u8>) -> Res<()> {
+        let id = format!("{}{id}", crate::overlay::VEIL);
+        self.room("overlay.veil", "lists of marks", &id)?;
+        self.finite("overlay.veil", &[at.x, at.y, cell])?;
+        if cells.len() > 1 << 20 { return stop(format!("overlay.veil: {} cells", cells.len())); }
+        if !cells.is_empty() && (cell <= 0.0 || wide == 0 || cells.len() % wide as usize != 0) { return stop(format!("overlay.veil: {} cells of {cell} in rows of {wide}", cells.len())); }
+        let veil = cells.iter().any(|c| *c > 0).then(|| Veil { x: at.x, y: at.y, cell, wide: wide as usize, cells });
+        self.call("overlay.veil", || format!("on {chart}: {}", veil.as_ref().map_or(0, |v| v.cells.len()))).marks(&self.me, &id, Marks { chart, path: false, items: vec![], veil });
         self.shared.bell.ring();
         Ok(())
     }

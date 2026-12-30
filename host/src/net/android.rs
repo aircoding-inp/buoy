@@ -10,8 +10,9 @@ pub struct Https;
 impl Https { pub fn new() -> Result<Https, String> { Ok(Https) } }
 
 impl Net for Https {
-    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { ask(url, "", so_far) }
-    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { ask(url, body, &mut |_| ()) }
+    fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { ask(url, "", "", so_far) }
+    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { ask(url, body, "", &mut |_| ()) }
+    fn named(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, String> { ask(url, body.unwrap_or(""), "Buoy", &mut |_| ()) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
         let begun = Instant::now();
         let to: Thing = side::<Option<Thing>>("give", &[Arg::S(&plain(url)?), Arg::S(ticket), Arg::I(zip.len() as i32), Arg::I(SILENT_MS), Arg::I(ANSWER_MS)])?.ok_or("no connection to the server")?;
@@ -49,11 +50,11 @@ fn plain(url: &str) -> Result<String, String> {
     Ok(url.bytes().map(|b| if b.is_ascii_graphic() && b != b'#' { (b as char).to_string() } else { format!("%{b:02X}") }).collect())
 }
 
-/// The player agreed to this server and no other: Java follows no redirect, and sends neither a name of this program nor cookies.
-fn ask(url: &str, body: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+/// The player agreed to this server and no other: Java follows no redirect, and sends no cookies, and `name` only to a server that asks for one.
+fn ask(url: &str, body: &str, name: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
     let plain = plain(url)?;
     let begun = Instant::now();
-    let to: Thing = side::<Option<Thing>>("ask", &[Arg::S(&plain), Arg::S(body), Arg::I(SILENT_MS)])?.ok_or("no connection to the server")?;
+    let to: Thing = side::<Option<Thing>>("ask", &[Arg::S(&plain), Arg::S(body), Arg::S(name), Arg::I(SILENT_MS)])?.ok_or("no connection to the server")?;
     let done = (|| {
         let long = side::<String>("long_", &[Arg::O(Some(&to))])?.parse::<u64>().ok();
         let large = || format!("larger than {} MB", MOST >> 20);

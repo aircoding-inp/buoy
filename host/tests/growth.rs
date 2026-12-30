@@ -33,7 +33,7 @@ fn life(folder: &Folder) -> Result<String, String> {
     b.host.hub().set_setting("every", "word", "b")?;
     b.host.step(8000);
     let scene = b.host.hub().scene();
-    assert_eq!((scene.panels.len(), scene.panels[0].1.pieces.len(), scene.views.len(), scene.marks[0].2.items.len()), (1, 18, 1, 3), "{scene}");
+    assert_eq!((scene.panels.len(), scene.panels[0].1.pieces.len(), scene.views.len(), scene.marks.iter().map(|m| m.2.items.len()).sum::<usize>()), (1, 18, 1, 3), "{scene}");
     b.open("city:walking", true);
     b.fact("p", "position@1", None);
     b.host.step(100);

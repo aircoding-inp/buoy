@@ -2,8 +2,9 @@
 //! solved, and none where that is done. Measured on the recording: at a place with a sign a tenth of the pixels around it and
 //! more are blue or white, at one without none are.
 //!
-//! No sign can have other reasons, so it counts only for what the game is known to show: two others of the same kind have been
-//! seen with a sign. A puzzle's sign gives way to a yellow disc when the player comes close, until he is well away again; and
+//! No sign can have other reasons. It counts where the place itself had one until the player was there, and else only for what
+//! the game is known to show: two others of the same kind have been seen with a sign. One that goes though he was never there, or
+//! together with another, has not been taken: the player has switched the signs off, and until one is seen nothing is new. A puzzle's sign gives way to a yellow disc when the player comes close, until he is well away again; and
 //! what a puzzle opens has none before it is solved.
 use crate::{MINIMAP_PX, turned};
 use buoy::json::{self, Value, json};
@@ -25,6 +26,10 @@ const PUZZLE: (f64, f64) = (60.0, 82.0);
 const FAR: f64 = 88.0;
 /// A sign seen so near stays there for whoever comes a little nearer too.
 const MARGIN: f64 = 6.0;
+/// Metres: nothing is taken from further away. A puzzle is solved from where its sign has given way.
+const THERE: f64 = 15.0;
+/// Signs that go within so long go together; and one that was seen so shortly before went before his eyes.
+const TOGETHER_MS: u64 = 1000;
 /// So close to another one, in metres, nobody can say whose sign it is.
 const CROWDED: f64 = 4.0;
 /// How often a place has to look alike, and for how long.
@@ -41,14 +46,22 @@ struct Place { id: String, kind: String, sign: Sign, x: f64, y: f64, crowded: bo
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Is { #[default] Unknown, Left, Free }
 #[derive(Clone, Copy, Default)]
-struct State { is: Is, look: u32, free: bool, since: u64, close: bool }
+/// `here`: its sign has been seen since he last came near, last at `sign`. `there`: since then he was at the place; and `done`: then the
+/// sign was gone.
+struct State { is: Is, look: u32, free: bool, since: u64, close: bool, here: bool, sign: u64, there: bool, done: bool }
 
 /// Of a kind: two places at most that were seen with a sign, and how near one was.
 #[derive(Clone, Default)]
 struct Shown { ids: BTreeSet<String>, near: f64 }
 
 #[derive(Default)]
-pub struct Signs { places: Vec<Place>, states: Vec<State>, shown: BTreeMap<String, Shown> }
+pub struct Signs {
+    places: Vec<Place>, states: Vec<State>, shown: BTreeMap<String, Shown>,
+    /// One was seen since the start; and they have been switched off since.
+    any: bool, off: bool,
+    /// Seen without a sign while others had one, now or on another day: it counts as soon as the game is known to show its kind.
+    empty: BTreeSet<String>,
+}
 
 /// The game shows nothing for paintings, papers, plants, dangers and rumours. Inside a house or a cellar it may do otherwise than outside:
 /// that is a kind of its own.
@@ -61,7 +74,7 @@ fn sign(kind: &str) -> Option<Sign> {
 }
 
 impl Signs {
-    pub fn read(places: &Value, shown: &Value) -> Signs {
+    pub fn read(places: &Value, shown: &Value, empty: &Value) -> Signs {
         let t = |p: &Value, k: &str| p[k].as_str().unwrap_or_default().to_string();
         let all = || places["places"].as_array().into_iter().flatten();
         let opened: BTreeMap<&str, String> = all().flat_map(|p| p["opens"].as_array().into_iter().flatten().filter_map(move |o| Some((o.as_str()?, t(p, "id"))))).collect();
@@ -76,6 +89,7 @@ impl Signs {
             let (x, y) = (s.places[i].x, s.places[i].y);
             s.places[i].crowded = s.places.iter().enumerate().any(|(j, o)| i != j && buoy::far(o.x - x, o.y - y) < CROWDED);
         }
+        s.empty = empty.as_array().into_iter().flatten().filter_map(|i| Some(i.as_str()?.to_string())).collect();
         s.states = vec![State::default(); s.places.len()];
         for (k, v) in shown.as_object().into_iter().flatten() {
             s.shown.insert(k.clone(), Shown { ids: v["ids"].as_array().into_iter().flatten().filter_map(|i| Some(i.as_str()?.to_string())).collect(), near: v["near"].as_f64().unwrap_or(FAR) });
@@ -84,17 +98,23 @@ impl Signs {
     }
 
     /// The player stood at (x, y) when this picture was taken; `middle`: his pixel, `sight`: metres in a pixel, `turn`: the
-    /// direction that points up in it, in degrees; signs stay upright. Whether anything is known now that was not before.
-    pub fn look(&mut self, now: u64, (x, y): (f64, f64), middle: (f64, f64), sight: f64, turn: f32, px: &[u8]) -> bool {
+    /// direction that points up in it, in degrees; signs stay upright. Whether anything is known now that was not before; none if it is too dark.
+    pub fn look(&mut self, now: u64, (x, y): (f64, f64), middle: (f64, f64), sight: f64, turn: f32, px: &[u8]) -> Option<bool> {
         let mut new = false;
-        let Some(light) = light(px, middle) else { return false };
+        let light = light(px, middle)?;
         for i in 0..self.places.len() {
             let p = &self.places[i];
             let (dx, dy) = turned(((p.x - x) / sight, (p.y - y) / sight), -turn);
             let away = buoy::far(dx, dy);
             let puzzle = p.kind.starts_with("explore") && p.sign == Sign::Badge;
             if away < PUZZLE.0 { self.states[i].close = true; } else if away > PUZZLE.1 { self.states[i].close = false; }
-            if away > FAR { continue; }
+            self.states[i].there |= self.states[i].here && if puzzle { away < PUZZLE.0 } else { away * sight <= THERE };
+            if away > FAR {
+                let s = &mut self.states[i];
+                if !s.free { s.look = 0; }
+                new |= std::mem::take(&mut s.here);
+                continue;
+            }
             let look = look(px, light, ((middle.0 + dx).round() as i32, (middle.1 + dy).round() as i32), p.sign);
             let shown = self.shown.get(&p.kind);
             // Close to a puzzle its sign is gone; of the others it is seen whether that is so.
@@ -103,25 +123,45 @@ impl Signs {
             let s = &mut self.states[i];
             if s.look == 0 || s.free != free { (s.look, s.free, s.since) = (0, free, now); }
             s.look = (s.look + 1).min(1000);
+            if !free { s.sign = now; }
             let is = match free { true if s.look >= TAKEN.0 && now >= s.since + TAKEN.1 => Is::Free, false if s.look >= LEFT => Is::Left, _ => continue };
-            if s.is != is { s.is = is; new = true; }
+            let s = *s;
+            if s.is == is && s.here == (is == Is::Left) { if !free { self.off = false; } } else {
+                let together = |o: &State| o.here && o.free && o.look >= LEFT && o.since.abs_diff(s.since) <= TOGETHER_MS;
+                self.off = is == Is::Free && (self.off || s.here && (!s.there && s.since <= s.sign + TOGETHER_MS || self.states.iter().enumerate().any(|(j, o)| i != j && together(o))));
+                let known = is == Is::Left || !self.off;
+                if !known && s.is == Is::Unknown { continue; }
+                let of = &mut self.states[i];
+                // He may be there already when the sign is seen for the first time, but where he was before that says nothing.
+                if is == Is::Left && !s.here { of.there = away * sight <= THERE; }
+                (of.is, of.here, of.done) = (if known { is } else { Is::Unknown }, is == Is::Left, known && is == Is::Free && s.is == Is::Left && s.there);
+                new = true;
+            }
             if is == Is::Left {
+                (self.any, self.off) = (true, false);
+                self.empty.remove(&p.id);
                 let k = self.shown.entry(p.kind.clone()).or_insert(Shown { near: FAR, ..Shown::default() });
                 if k.ids.len() < 2 { new |= k.ids.insert(p.id.clone()); }
                 if away < k.near - 1.0 { k.near = away; }
             }
         }
-        new
+        if self.sure() { for (p, s) in self.places.iter().zip(&self.states) { if s.is == Is::Free && !self.empty.contains(&p.id) { self.empty.insert(p.id.clone()); new = true; } } }
+        Some(new)
     }
+    /// The game shows its signs: one was seen since the start, and they have not been switched off since.
+    pub fn sure(&self) -> bool { self.any && !self.off }
+    pub fn empty(&self) -> Value { json!(self.empty) }
+    /// The kinds of which it has been seen that the game shows what is left.
+    pub fn kinds(&self) -> Vec<&str> { self.shown.iter().filter(|s| s.1.ids.len() > 1 && !s.0.ends_with(" inside")).map(|s| s.0.as_str()).collect() }
 
-    /// The ids of what is left and of what is taken.
+    /// The ids of what is seen to be left, as long as he is near, and of what is taken.
     pub fn fact(&self) -> Value {
         let of = |is: Is| (0..self.places.len()).filter(move |&i| self.states[i].is == is);
-        let left: Vec<&str> = of(Is::Left).map(|i| self.places[i].id.as_str()).collect();
-        // The player can switch signs off: while none was seen, none missing says nothing.
-        let mut taken: BTreeMap<&str, Option<&str>> = if left.is_empty() { BTreeMap::new() } else {
-            of(Is::Free).map(|i| &self.places[i]).filter(|p| self.shown.get(&p.kind).is_some_and(|s| s.ids.len() > 1)).map(|p| (p.id.as_str(), p.opened_by.as_deref())).collect()
-        };
+        let left: Vec<&str> = of(Is::Left).filter(|&i| self.states[i].here).map(|i| self.places[i].id.as_str()).collect();
+        // They may have been off from the start: while none was seen, none missing says nothing.
+        let empty = |i: &usize| match self.states[*i].is { Is::Free => self.any, Is::Unknown => self.empty.contains(&self.places[*i].id), Is::Left => false };
+        let mut taken: BTreeMap<&str, Option<&str>> = (0..self.places.len()).filter(empty).map(|i| (&self.places[i], self.states[i].done))
+            .filter(|(p, done)| *done || self.shown.get(&p.kind).is_some_and(|s| s.ids.len() > 1)).map(|(p, done)| (p.id.as_str(), p.opened_by.as_deref().filter(|_| !done))).collect();
         let done: BTreeSet<&str> = taken.keys().copied().collect();
         taken.retain(|_, by| by.is_none_or(|b| done.contains(b)));
         json!({ "left": left, "taken": taken.keys().collect::<Vec<_>>() })
@@ -171,7 +211,7 @@ mod tests {
     const PER: f64 = 0.4;
     struct Walk { s: Signs, now: u64, signs: Vec<(f64, f64, bool)>, dim: f32, turn: f32 }
     impl Walk {
-        fn new(places: Value, shown: Value) -> Walk { Walk { s: Signs::read(&json!({ "places": places }), &shown), now: 0, signs: vec![], dim: 1.0, turn: 0.0 } }
+        fn new(places: Value, shown: Value) -> Walk { Walk { s: Signs::read(&json!({ "places": places }), &shown, &Value::Null), now: 0, signs: vec![], dim: 1.0, turn: 0.0 } }
         /// He stands there for so many looks; signs are at these places in metres, a badge or a card.
         fn at(&mut self, x: f64, looks: u32) {
             let mut px = [90, 80, 70, 255].repeat((SIDE * SIDE) as usize);
@@ -208,9 +248,9 @@ mod tests {
         w.at(70.0, 3);
         assert_eq!(w.told(), (texts(&["B"]), vec![]));
         w.at(140.0, 2);
-        assert_eq!(w.told().0, texts(&["B"]));
+        assert_eq!(w.told().0, texts(&[]), "B is out of sight");
         w.at(140.0, 1);
-        assert_eq!(w.told(), (texts(&["B", "C"]), texts(&["A"])));
+        assert_eq!(w.told(), (texts(&["C"]), texts(&["A"])));
         // Kept for the next time, but one sign has to be seen again.
         let shown = w.s.shown();
         let mut w = Walk::new(json!([chest("A", 30.0), chest("B", 100.0), chest("C", 170.0)]), shown);
@@ -224,6 +264,25 @@ mod tests {
         w.at(100.0, 20);
         w.at(75.0, 5);
         assert_eq!(w.told().0, texts(&["B"]));
+    }
+    /// On one day he sees an empty place, on another one that the game shows its kind.
+    #[test]
+    fn what_was_empty_is_remembered() {
+        let town = || json!([chest("A", 30.0), chest("B", 100.0), chest("C", 170.0), { "id": "G", "kind": "chest_gold", "chart": "surface", "x": 30.0, "y": 20.0 }, { "id": "H", "kind": "chest_gold", "chart": "surface", "x": 100.0, "y": 20.0 }]);
+        let mut w = Walk::new(town(), json!({}));
+        w.signs = vec![(100.0, 20.0, true)];
+        w.at(75.0, 10);
+        w.at(5.0, 20);
+        assert_eq!(w.told().1, texts(&[]));
+        let (shown, empty) = (w.s.shown(), w.s.empty());
+        let mut w = Walk::new(town(), shown);
+        w.s = Signs::read(&json!({ "places": town() }), &w.s.shown(), &empty);
+        assert_eq!(w.told().1, texts(&[]));
+        w.signs = vec![(170.0, 0.0, true), (100.0, 0.0, true)];
+        w.at(140.0, 3);
+        assert_eq!(w.told(), (texts(&["C"]), vec![]), "one is not enough");
+        w.at(75.0, 3);
+        assert_eq!(w.told().1, texts(&["A"]), "B had none then, and has one now");
     }
     #[test]
     fn opened_and_walked_away() {
@@ -245,6 +304,79 @@ mod tests {
         assert_eq!(w.told(), (texts(&["A", "B"]), vec![]));
     }
     #[test]
+    fn whoever_comes_back_sees_it_anew() {
+        let mut w = Walk::new(json!([chest("A", 30.0), chest("B", 60.0)]), json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 } }));
+        w.signs = vec![(30.0, 0.0, true), (60.0, 0.0, true)];
+        w.at(40.0, 3);
+        assert_eq!(w.told().0, texts(&["A", "B"]));
+        // Out of sight it is no longer told, and what was told as taken still is.
+        w.signs.pop();
+        w.at(50.0, 3);
+        w.at(40.0, 7);
+        assert_eq!(w.told(), (texts(&["A"]), texts(&["B"])));
+        w.at(140.0, 1);
+        assert_eq!(w.told(), (vec![], texts(&["B"])));
+        // Back again it takes as many looks as the first time; and without a sign nothing is told, until that is sure.
+        w.at(40.0, 2);
+        assert_eq!(w.told().0, texts(&[]));
+        w.at(40.0, 1);
+        assert_eq!(w.told().0, texts(&["A"]));
+        w.at(140.0, 1);
+        w.signs.clear();
+        w.at(40.0, 5);
+        assert_eq!(w.told().0, texts(&[]));
+    }
+    /// Fault 20: the only chest of its kind far and wide.
+    #[test]
+    fn its_own_sign_is_enough() {
+        let town = || json!([chest("A", 30.0), { "id": "G", "kind": "chest_gold", "chart": "surface", "x": 60.0, "y": 0.0 }, { "id": "P", "kind": "explore_grid", "chart": "surface", "x": 0.0, "y": 0.0 }]);
+        let mut w = Walk::new(town(), json!({}));
+        w.signs = vec![(60.0, 0.0, true)];
+        w.at(45.0, 5);
+        w.at(58.0, 5);
+        w.signs.clear();
+        w.at(58.0, 10);
+        assert_eq!(w.told(), (texts(&["G"]), vec![]), "too near to tell");
+        w.at(84.0, 7);
+        assert_eq!(w.told(), (vec![], texts(&["G"])), "of the others nothing is known");
+        // It has a sign after all, and then it is taken again.
+        w.signs = vec![(60.0, 0.0, true)];
+        w.at(84.0, 3);
+        assert_eq!(w.told(), (texts(&["G"]), vec![]));
+        // A puzzle, solved, from where its sign can be told to be gone.
+        let mut w = Walk::new(town(), json!({}));
+        w.signs = vec![(0.0, 0.0, true)];
+        w.at(28.0, 5);
+        w.signs.clear();
+        w.at(5.0, 10);
+        w.at(28.0, 10);
+        assert_eq!(w.told(), (texts(&["P"]), vec![]));
+        w.at(34.0, 7);
+        assert_eq!(w.told(), (vec![], texts(&["P"])));
+    }
+    #[test]
+    fn signs_that_are_switched_off() {
+        let known = json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 } });
+        let all = || json!([chest("A", 30.0), chest("B", 60.0), chest("C", 170.0), chest("D", 12.0)]);
+        // He stands at A, and B goes with it; or he is at none.
+        for (from, at) in [(25.0, 41.0), (45.0, 45.0)] {
+            let mut w = Walk::new(all(), known.clone());
+            w.signs = vec![(30.0, 0.0, true), (60.0, 0.0, true)];
+            w.at(from, 5);
+            w.at(at, 5);
+            assert_eq!(w.told().0, texts(&["A", "B"]));
+            w.signs.clear();
+            let before = w.told().1;
+            w.at(at, 30);
+            w.at(150.0, 30);
+            assert_eq!(w.told(), (vec![], before), "{at}");
+            // On again: what is missing now has been taken.
+            w.signs = vec![(60.0, 0.0, true)];
+            w.at(40.0, 20);
+            assert_eq!(w.told(), (texts(&["B"]), texts(&["A", "D"])), "{at}");
+        }
+    }
+    #[test]
     fn the_minimap_turns_with_him() {
         let known = json!({ "chest_white": { "ids": ["X", "Y"], "near": 25 } });
         let mut w = Walk::new(json!([chest("A", -30.0), chest("B", 30.0)]), known);
@@ -264,7 +396,7 @@ mod tests {
         assert_eq!(w.told(), (texts(&["P", "B"]), vec![]));
         // Close to it the sign gives way, and stays away for a while; that is not solved.
         w.signs.remove(0);
-        for x in [15.0, 0.0] { w.at(x, 20); assert_eq!(w.told().0, texts(&["P", "B"])); }
+        for (x, left) in [(15.0, &["P"][..]), (0.0, &["P", "B"])] { w.at(x, 20); assert_eq!(w.told().0, texts(left)); }
         // Solved: now its chest shows. Whoever comes back sees it. Later that is taken too.
         w.signs.push((24.0, 20.0, true));
         w.at(-10.0, 1);

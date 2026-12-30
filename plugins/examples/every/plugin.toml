@@ -1,7 +1,7 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3.9"
+interface = "0.3.11"
 author = "buoy"
 home = "https://example.org"
 about = "全部用一遍"

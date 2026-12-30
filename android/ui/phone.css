@@ -38,7 +38,9 @@
   .small .grid{grid-template-columns:1fr 1fr}.k{gap:8px;padding:0 10px 0 6px}.k img,.k i{width:38px;height:38px}.small .k{grid-template-columns:38px 1fr auto}.small .bare .k{grid-template-columns:1fr auto}
   .small .show{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.stage{padding:16px 20px;height:calc((100vw - 40px)*.5625 + 32px)}.opts{border-left:0;border-top:1px solid var(--line);padding-left:20px;padding-right:20px}
   .foot{gap:12px}.small .go{min-width:0;flex:1 1 0;padding:0 16px}.foot .to{margin-left:0}.foot .to:empty{display:none}
+  .hero .tabs{gap:24px}.hero .tabs button{white-space:nowrap}.hero .sum{position:absolute;right:20px;bottom:57px;align-self:auto}
   .sum>span:first-child:not(:last-child){display:none}
   .dlg{height:min(500px,calc(100% - 48px))}.dlg header{padding-left:20px}.fb,.log{padding-left:20px;padding-right:20px}.dlg footer{padding-left:20px;padding-right:20px;flex-wrap:wrap}.dlg .say{flex-basis:100%}.fb input{width:auto;flex:1;min-width:0;margin-left:16px}.pics{flex-wrap:wrap}.pics span{width:calc(33.3% - 7px)}
   .sheet{width:100%}.ask .box2{width:calc(100% - 40px)}
 }
+@media(orientation:portrait) and (max-width:380px){.k img,.k i{width:30px;height:30px}.small .k{grid-template-columns:30px 1fr auto;gap:6px;padding:0 8px 0 6px}.k b{font-size:15px}}

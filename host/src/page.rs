@@ -3,11 +3,12 @@
 use crate::program::Shelf;
 use std::path::Path;
 
-const PAGE: [(&str, &str, &[u8]); 4] = [
+const PAGE: [(&str, &str, &[u8]); 5] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
     ("fault.js", "text/javascript; charset=utf-8", include_bytes!("../ui/fault.js")),
     ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+    ("map.js", "text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
 ];
 
 /// A file of the page or something from the shelf.
@@ -20,7 +21,7 @@ pub fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
     }
     let at = shelf.lock().unwrap_or_else(|e| e.into_inner()).get(path.strip_prefix("shelf/")?).cloned()?;
     let b = at.read().ok()?;
-    let kind = if path.ends_with(".txt") { "text/plain; charset=utf-8" } else if b.starts_with(b"\x89PNG") { "image/png" } else if b.starts_with(&[0xff, 0xd8]) { "image/jpeg" } else if b.get(8..12) == Some(b"WEBP") { "image/webp" } else { return None };
+    let kind = if path.ends_with(".txt") { "text/plain; charset=utf-8" } else if path.ends_with(".json") { "application/json" } else if b.starts_with(b"\x89PNG") { "image/png" } else if b.starts_with(&[0xff, 0xd8]) { "image/jpeg" } else if b.get(8..12) == Some(b"WEBP") { "image/webp" } else { return None };
     Some((kind, b))
 }
 
@@ -35,7 +36,7 @@ mod tests {
     fn older_browsers_know_every_word() {
         let of = |name: &str| std::str::from_utf8(PAGE.iter().find(|p| p.0 == name).unwrap().2).unwrap();
         for late in [".toSorted(", ".toReversed(", ".toSpliced(", ".with(", ".at(", ".findLast", ".replaceAll(", ".groupBy(", ".hasOwn(", "structuredClone", ".any(", "||=", "&&=", "??=", ".replaceChildren("] {
-            assert!(!of("app.js").contains(late), "app.js: {late}");
+            for page in ["app.js", "map.js"] { assert!(!of(page).contains(late), "{page}: {late}"); }
         }
         // Of the title bar, which phones do not have.
         let css = of("style.css").replace("#win:has(#over:not(:empty,.note)) #bar{", "");

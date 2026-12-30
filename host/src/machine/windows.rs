@@ -143,12 +143,21 @@ pub fn reveal(file: &std::path::Path) {
     }
 }
 
-/// Nanoseconds this thread has run.
+/// Nanoseconds this thread has run. `GetThreadTimes` looks only every 16 ms who has the core: a thread that a timer wakes and that is done
+/// before the next look is never seen. The cycles are counted whenever a thread gets the core or loses it, by the clock that `_rdtsc` reads.
 pub fn cpu() -> u64 {
-    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
-    let n = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) * 100;
-    // SAFETY: a handle to the own thread and four places to write to.
-    match unsafe { GetThreadTimes(GetCurrentThread(), &mut made, &mut ended, &mut kernel, &mut user) } { Ok(()) => n(kernel) + n(user), Err(_) => u64::MAX / 2 }
+    // SAFETY: reads a clock that every such processor has.
+    let ticks = || unsafe { std::arch::x86_64::_rdtsc() };
+    static NS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let ns = NS.get_or_init(|| {
+        let (from, t) = (ticks(), std::time::Instant::now());
+        while t.elapsed().as_millis() < 2 { std::hint::spin_loop(); }
+        let gone = t.elapsed().as_nanos() as f64;
+        gone / (ticks() - from).max(1) as f64
+    });
+    let mut n = 0;
+    // SAFETY: the own thread and a place to write to.
+    match unsafe { windows::Win32::System::WindowsProgramming::QueryThreadCycleTime(GetCurrentThread(), &mut n) } { Ok(()) => (n as f64 * ns) as u64, Err(_) => u64::MAX / 2 }
 }
 
 /// A file that nobody else can open as long as this one is open.

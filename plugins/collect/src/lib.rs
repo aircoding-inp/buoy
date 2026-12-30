@@ -1,5 +1,6 @@
 //! Leads from one collectable place to the next. Knows no game: where the player is and what there is comes as facts.
 mod data;
+mod ground;
 mod plan;
 mod route;
 
@@ -7,6 +8,7 @@ use buoy::json::{self, Value, json};
 use buoy::overlay::{self, Panel};
 use buoy::{Area, Corner, Event, Point, Settings, facts, log, page, store, timer, touch};
 use data::{Few, Data, Spot};
+use ground::Ground;
 use route::{Mark, Marked, Photo, Route, Undone, View, What};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -17,6 +19,10 @@ const MAP: &str = "map@1";
 const ACROSS: f64 = 40.0;
 const PLACES: &str = "places@1";
 const TAKEN: &str = "taken@1";
+const KNOWN: &str = "known@1";
+const COUNT: &str = "count@1";
+/// Kept: whether the ground that is not known yet is covered on the opened map.
+const VEIL: &str = "veil";
 const BAR: Area = Area { origin: Corner::Top, x: -0.21, y: 0.02, w: 0.42, h: 0.18 };
 const PHOTO: Area = Area { origin: Corner::Right, x: -0.36, y: -0.12, w: 0.32, h: 0.24 };
 /// On a phone the right side is full of the game's buttons; free is what lies between a minimap at the top left and the middle.
@@ -28,6 +34,10 @@ const ARROW: [f64; 2] = [2.0, 6.0];
 /// Without a position for so long the player is told.
 const LOST_MS: u64 = 1500;
 const DONE_MS: u64 = 6000;
+/// Metres: who has been so far away from a place that he marked and sees its sign when he comes back has not collected it. A sign
+/// that is seen for so long is there.
+const AWAY: f64 = 60.0;
+const STAYS_MS: u64 = 2000;
 /// Stops drawn while walking; on the open map all of the district.
 const STOPS: usize = 4;
 const PHOTOS: usize = 3;
@@ -56,6 +66,13 @@ struct Collect {
     out: Vec<(usize, String, Option<u64>)>,
     /// The player said that they are not collected; that holds against the game until it shows them itself.
     doubt: BTreeSet<String>,
+    /// Put back because the game showed them. If they are marked again that holds: the sign may be another's.
+    returned: BTreeSet<String>,
+    /// Marked since he last was well away from them: their signs may still stand there.
+    recent: BTreeSet<String>,
+    /// What the game shows around him as left, and since when, if that is marked as collected.
+    left: BTreeSet<String>,
+    signs: BTreeMap<String, u64>,
     /// What the player has switched on or off, of areas and kinds.
     areas: BTreeMap<String, bool>,
     kinds: BTreeMap<String, bool>,
@@ -74,6 +91,18 @@ struct Collect {
     /// What else is seen on the opened map, and on which chart.
     sight: (usize, Vec<Mark>),
     prepared: BTreeSet<String>,
+    /// What the files of `told` say, as far as they were asked for; nothing if they are not here.
+    said: BTreeMap<String, String>,
+    ground: Option<Ground>,
+    /// What the game's own signs say of places: true for higher than he is, false for lower.
+    high: BTreeMap<String, bool>,
+    /// By area, where the game counts other than this record.
+    differs: BTreeMap<usize, Vec<Value>>,
+    /// Whether what is not known is to be covered, and whether that is drawn as it is now.
+    veil: bool,
+    veiled: Option<bool>,
+    /// What he chose or marked on the page is not counted yet. Many of these come at once, and some games have 70000 places.
+    stale: bool,
 }
 
 buoy::plugin!(Collect);
@@ -82,6 +111,17 @@ fn mode(v: &str) -> Photo { match v { "near" => Photo::Near, "key" => Photo::Key
 
 fn stored(key: &str) -> Value {
     store::get(key).map_or(Value::Null, |b| json::from_slice(&b).unwrap_or_else(|e| { log(&format!("store {key}: {e}")); Value::Null }))
+}
+/// So many characters fit beside the game.
+const LONGEST: usize = 90;
+/// What stands at this place of a JSON file, in one line, and of a long text its first sentences.
+fn word(b: &[u8], at: &str) -> Option<String> {
+    let v: Value = json::from_slice(b).ok()?;
+    let t = v.pointer(at)?.as_str()?.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("，");
+    if t.chars().count() <= LONGEST { return Some(t) }
+    let part: String = t.chars().take(LONGEST).collect();
+    let end = |of: &[char]| part.char_indices().filter(|(_, c)| of.contains(c)).last().map(|(i, _)| i).filter(|i| *i > part.len() / 3);
+    Some(match end(&['。', '；', '！', '？']).or_else(|| end(&['，', '、'])) { Some(i) => part[..i].into(), None => format!("{part}…") })
 }
 fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string().as_bytes())) { log(&format!("store {key}: {e}")); } }
 fn show(form: &str, v: &Value) { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
@@ -93,11 +133,16 @@ impl buoy::Plugin for Collect {
         let data = Rc::new(Data::default());
         let mut c = Collect {
             payload: String::new(), route: Route::new(data.clone()), data, marked: Marked::default(), got: words(&stored("got")).collect(), when: json::from_value(stored("when")).unwrap_or_default(), later: words(&stored("later")).collect(), out: vec![], doubt: words(&stored("doubt")).collect(),
+            returned: words(&stored("returned")).collect(), recent: BTreeSet::new(), left: BTreeSet::new(), signs: BTreeMap::new(),
             areas: switches(stored("areas")), kinds: switches(stored("kinds")), mode: mode(s.get("photo")), always: s.on("lock"), hidden: false, walking: false, on_map: false, seen: now, done: None, bar: None, photo: None,
-            marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(),
+            marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), veil: stored(VEIL) != json!(false), veiled: None, stale: false,
         };
         c.load();
+        c.ground();
         c.shown(now);
+        c.counted(now);
+        // Since when they are seen, and what was marked meanwhile, nobody knows.
+        c.signs.clear();
         c
     }
 
@@ -105,11 +150,15 @@ impl buoy::Plugin for Collect {
         let mut at_once = false;
         for e in events {
             at_once |= e.kind != "fact" || e.value == "gone";
+            if e.kind != "page" || !["area", "kind", "mark"].contains(&e.id.as_str()) { self.count(); }
             match e.parts() {
-                ("fact", PLACES, _) => self.load(),
+                ("fact", PLACES, _) => { self.load(); self.ground(); self.counted(now); }
+                ("fact", KNOWN, _) => self.ground(),
                 ("fact", TAKEN, "new") => self.shown(now),
+                ("fact", COUNT, "new") => self.counted(now),
                 ("file", name, "here") => {
-                    if self.data.places.is_empty() { self.load(); }
+                    if self.data.places.is_empty() { self.load(); self.ground(); }
+                    self.said.remove(name);
                     if self.photo.as_deref() == Some(name) { self.route.photo_came(now); }
                 }
                 ("screen", id, v) => {
@@ -119,14 +168,18 @@ impl buoy::Plugin for Collect {
                 ("setting", "photo", v) => self.mode = mode(v),
                 ("setting", "lock", v) => { self.always = v == "true"; self.route.always_lock(self.always); }
                 ("page", what @ ("area" | "kind"), v) => self.choose(what, v),
+                ("page", "mark", v) => self.set(now, v),
+                ("page", "veil", v) => if let Some(on) = json::from_str::<Value>(v).ok().and_then(|v| v["on"].as_bool()) { self.cover_or_not(on) },
                 ("page", "import", v) => self.take_over(v),
                 ("page", "back", v) => self.back(v),
                 ("page", "restore", _) => self.restore(),
                 ("key", "guide", _) => self.hidden = !self.hidden,
+                ("key", "veil", _) => if self.on_map && !self.hidden { self.cover_or_not(!self.veil) },
                 ("key", key, _) if !self.hidden => self.key(now, key),
                 _ => {}
             }
         }
+        self.count();
         self.go(now, at_once);
     }
 }
@@ -138,7 +191,8 @@ impl Collect {
         let said = match read {
             Ok((all, v)) => {
                 let (before, mut had) = (self.marked.got.iter().filter(|g| **g).count(), self.got.iter().cloned().collect::<BTreeSet<_>>());
-                for id in all { self.later.remove(&id); self.doubt.remove(&id); if had.insert(id.clone()) { self.got.push(id); } }
+                for id in all { self.later.remove(&id); self.doubt.remove(&id); if had.insert(id.clone()) { self.recent.insert(id.clone()); self.got.push(id); } }
+                self.data.clone().renew(&mut self.got);
                 self.later.extend(words(&v["laterIds"]).filter(|i| !had.contains(i)));
                 self.keep();
                 self.marked();
@@ -160,6 +214,27 @@ impl Collect {
         self.marked();
         show("said@1", &json!({ "text": format!("移除了 {} 处", self.out.len()) }));
     }
+    /// One that he marks on the map of the page, or not.
+    fn set(&mut self, now: u64, value: &str) {
+        let v: Value = json::from_str(value).unwrap_or_default();
+        let (Some(id), Some(got)) = (v["id"].as_str().map(str::to_string), v["got"].as_bool()) else { return log(&format!("page mark: {value}")) };
+        if !self.data.places.iter().any(|p| p.id == id) || self.got.contains(&id) == got { return }
+        if got { self.later.remove(&id); self.doubt.remove(&id); self.recent.insert(id.clone()); self.when.insert(id.clone(), now); self.got.push(id); }
+        else { self.got.retain(|g| *g != id); self.doubt.insert(id); }
+        self.keep();
+        self.stale = true;
+    }
+    fn cover_or_not(&mut self, on: bool) { self.veil = on; save(VEIL, json!(on)); self.map_page(); }
+    fn map_page(&self) {
+        let v: Value = json::from_str(&self.payload).unwrap_or_default();
+        let (Some(file), Some(version)) = (v["file"].as_str(), v["version"].as_str()) else { return };
+        if !self.data.charts.iter().any(|c| c.drawn) { return }
+        let mut bits = vec![0u8; self.marked.got.len().div_ceil(8)];
+        for i in (0..self.marked.got.len()).filter(|&i| self.marked.got[i]) { bits[i / 8] |= 128 >> (i % 8); }
+        let ground = self.ground.as_ref().and_then(|_| json::from_str::<Value>(&facts::read(KNOWN)?.payload).ok());
+        show("map@1", &json!({ "file": file, "version": version, "got": buoy::base64(&bits), "ground": ground, "veil": self.veil }));
+    }
+
     /// And they are collected all the same.
     fn restore(&mut self) {
         let had: BTreeSet<String> = self.got.iter().cloned().collect();
@@ -170,24 +245,76 @@ impl Collect {
             self.doubt.remove(&id);
             self.later.remove(&id);
             if let Some(t) = when { self.when.insert(id.clone(), t); }
+            self.recent.insert(id.clone());
             self.got.insert(at.min(self.got.len()), id);
         }
         self.keep();
         self.marked();
     }
-    /// What the game itself shows as collected is marked. It only ever adds: a mark is taken away by the player alone.
+    /// What the game itself shows as collected is marked. What it shows as left although it is marked is put back, see `put_back`.
     fn shown(&mut self, now: u64) {
         let Some(v) = facts::read(TAKEN).and_then(|f| json::from_str::<Value>(&f.payload).ok()) else { return };
         let left: BTreeSet<String> = words(&v["left"]).collect();
         let had: BTreeSet<&String> = self.got.iter().collect();
         let known: BTreeSet<&str> = self.data.places.iter().map(|p| p.id.as_str()).collect();
+        for id in left.difference(&self.left).filter(|i| had.contains(i) && !self.recent.contains(*i) && !self.returned.contains(*i)) { self.signs.insert(id.clone(), now); }
+        self.signs.retain(|id, _| left.contains(id));
         let taken: Vec<String> = words(&v["taken"]).filter(|i| known.contains(i.as_str()) && !had.contains(i) && !self.doubt.contains(i)).collect();
         let doubts = self.doubt.len();
         self.doubt.retain(|d| !left.contains(d));
+        self.left = left;
+        self.high = [("above", true), ("below", false)].into_iter().flat_map(|(key, up)| words(&v[key]).map(move |i| (i, up))).collect();
         if taken.is_empty() && self.doubt.len() == doubts { return }
-        for id in taken { self.later.remove(&id); self.when.insert(id.clone(), now); self.got.push(id); }
+        self.route.seen_taken(now, &(0..self.data.places.len()).filter(|&i| taken.contains(&self.data.places[i].id)).collect::<Vec<_>>());
+        for id in taken { self.recent.insert(id.clone()); self.later.remove(&id); self.when.insert(id.clone(), now); self.got.push(id); }
         self.keep();
         self.marked();
+    }
+
+    /// Where the game says that all of an area are collected, they are. Otherwise only how many are missing is known, not which; the page tells
+    /// that. A count of other than as many as are known here means other places, so nothing follows from it.
+    fn counted(&mut self, now: u64) {
+        let Some(v) = facts::read(COUNT).and_then(|f| json::from_str::<Value>(&f.payload).ok()) else { return };
+        let d = self.data.clone();
+        let (mut new, mut differs) = (vec![], BTreeMap::<usize, Vec<Value>>::new());
+        for c in v["counts"].as_array().into_iter().flatten() {
+            let kinds: BTreeSet<String> = words(&c["kinds"]).collect();
+            let (Some(area), Some(got), Some(all)) = (d.areas.iter().position(|a| Some(a.id.as_str()) == c["area"].as_str()), c["got"].as_u64(), c["all"].as_u64()) else { continue };
+            let within = d.under(area);
+            let of: Vec<usize> = (0..d.places.len()).filter(|&i| within[d.places[i].area] && kinds.contains(&d.kinds[d.places[i].kind].id)).collect();
+            let number = |of: &mut dyn Iterator<Item = &usize>| of.map(|&i| d.places[i].count as u64).sum::<u64>();
+            if number(&mut of.iter()) != all || got > all { continue }
+            let here = number(&mut of.iter().filter(|&&i| self.marked.got[i]));
+            if got == all { new.extend(of.into_iter().filter(|&i| !self.marked.got[i])); }
+            else if got != here {
+                let names: Vec<&str> = d.kinds.iter().filter(|k| kinds.contains(&k.id)).map(|k| k.name.as_str()).collect();
+                let name = match &names[..] { [one] => one.to_string(), _ => d.kinds.iter().find(|k| kinds.contains(&k.id)).map(|k| k.group.clone()).unwrap_or_default() };
+                differs.entry(area).or_default().push(json!({ "name": name, "here": here, "game": got }));
+            }
+        }
+        new.sort_unstable();
+        new.dedup();
+        let same = differs == self.differs;
+        self.differs = differs;
+        if new.is_empty() { if !same { self.pages(); } return }
+        log(&format!("the game says that these are collected: {}", new.len()));
+        self.route.seen_taken(now, &new);
+        for id in new.into_iter().map(|i| d.places[i].id.clone()) { self.later.remove(&id); self.doubt.remove(&id); self.recent.insert(id.clone()); self.when.insert(id.clone(), now); self.got.push(id); }
+        self.keep();
+        self.marked();
+    }
+
+    /// He has come back to places that are marked, and there are their signs: they were marked by mistake.
+    fn put_back(&mut self, now: u64, here: Option<&Spot>) {
+        let d = self.data.clone();
+        if let Some(here) = here && !self.recent.is_empty() { self.recent.retain(|r| d.places.iter().any(|p| p.id == *r && d.away(here, &p.at) <= AWAY)); }
+        if self.signs.is_empty() { return }
+        let places: Vec<usize> = (0..d.places.len()).filter(|&i| self.marked.got[i] && self.signs.get(&d.places[i].id).is_some_and(|since| now >= since + STAYS_MS)).collect();
+        if places.is_empty() { return }
+        for id in places.iter().map(|&i| &d.places[i].id) { log(&format!("not collected after all: {id}")); self.signs.remove(id); self.got.retain(|g| g != id); self.returned.insert(id.clone()); }
+        self.keep();
+        self.marked();
+        self.route.put_back(now, &places.into_iter().filter(|&i| self.marked.left(i)).collect::<Vec<_>>());
     }
 
     fn load(&mut self) {
@@ -204,9 +331,25 @@ impl Collect {
     fn know(&mut self, payload: String, d: Data) {
         self.mark(vec![]);
         (self.payload, self.data) = (payload, Rc::new(d));
+        if self.data.renew(&mut self.got) { log("the record names its places anew"); self.keep(); }
         self.route = Route::new(self.data.clone());
         self.route.always_lock(self.always);
         self.marked();
+    }
+
+    fn ground(&mut self) {
+        let new = facts::read(KNOWN).and_then(|f| json::from_str(&f.payload).ok()).and_then(|v| Ground::read(&v, &self.data));
+        if new == self.ground { return }
+        if let Some(old) = &self.ground && new.as_ref().is_none_or(|n| n.chart != old.chart) { overlay::veil("unknown", &old.chart, Point { x: 0.0, y: 0.0 }, 1.0, 1, &[]); }
+        (self.ground, self.veiled) = (new, None);
+        self.map_page();
+    }
+    /// It is drawn anew only while the map is open: every few steps some more is known.
+    fn cover(&mut self) {
+        let on = self.veil && !self.hidden;
+        let Some(g) = self.ground.as_ref().filter(|_| self.on_map && self.veiled != Some(on)) else { return };
+        overlay::veil("unknown", &g.chart, Point { x: g.x, y: g.y }, g.cell, g.wide as u32, &if on { g.veil() } else { vec![] });
+        self.veiled = Some(on);
     }
 
     fn on(&self, kind: usize) -> bool { let k = &self.data.kinds[kind]; *self.kinds.get(&k.id).unwrap_or(&!(k.again || k.aside)) }
@@ -215,7 +358,8 @@ impl Collect {
         let d = self.data.clone();
         let got: BTreeSet<&str> = self.got.iter().map(String::as_str).collect();
         self.marked.got = d.places.iter().map(|p| got.contains(p.id.as_str())).collect();
-        self.marked.off = d.places.iter().map(|p| !self.on(p.kind) || self.areas.get(&d.areas[p.area].id) == Some(&false)).collect();
+        let (kinds, areas) = self.chosen();
+        self.marked.off = d.places.iter().map(|p| !kinds[p.kind] || !areas[p.area]).collect();
         self.marked.later = d.places.iter().map(|p| self.later.contains(&p.id)).collect();
         // Nothing else is left: now those that were put off.
         let left: Vec<usize> = (0..d.places.len()).filter(|&i| self.marked.left(i)).collect();
@@ -228,7 +372,7 @@ impl Collect {
     fn keep(&mut self) {
         let last: BTreeSet<&String> = self.got.iter().rev().take(RECENT).collect();
         self.when.retain(|id, _| last.contains(id));
-        save("got", json!(self.got)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt));
+        save("got", json!(self.got)); save("when", json!(self.when)); save("later", json!(self.later)); save("doubt", json!(self.doubt)); save("returned", json!(self.returned));
     }
 
     fn choose(&mut self, what: &str, value: &str) {
@@ -237,15 +381,15 @@ impl Collect {
         let (key, all) = if what == "area" { ("areas", &mut self.areas) } else { ("kinds", &mut self.kinds) };
         all.insert(id.to_string(), on);
         save(key, json!(all));
-        self.marked();
-        self.route.chosen();
+        self.stale = true;
     }
+    fn count(&mut self) { if std::mem::take(&mut self.stale) { self.marked(); self.route.chosen(); } }
 
     fn key(&mut self, now: u64, key: &str) {
         let d = self.data.clone();
         let id = |i: usize| d.places[i].id.clone();
         match key {
-            "collect" => for i in self.route.collect(now, &self.marked) { log(&format!("collected {}", id(i))); self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
+            "collect" => for i in self.route.collect(now, &self.marked) { log(&format!("collected {}", id(i))); self.recent.insert(id(i)); self.got.push(id(i)); self.when.insert(id(i), now); self.later.remove(&id(i)); self.doubt.remove(&id(i)); },
             "later" => if let Some(i) = self.route.put_off() { log(&format!("later {}", id(i))); self.later.insert(id(i)); },
             "undo" => match self.route.undo(now) {
                 Some(Undone::Collected { places, later }) => { log(&format!("not collected {}", places.iter().map(|&i| id(i)).collect::<Vec<_>>().join(", "))); self.got.retain(|g| !places.iter().any(|&i| d.places[i].id == *g)); self.doubt.extend(places.into_iter().map(id)); self.later.extend(later.into_iter().map(id)); }
@@ -260,54 +404,68 @@ impl Collect {
         self.marked();
     }
 
+    /// Which kinds and which areas are on.
+    fn chosen(&self) -> (Vec<bool>, Vec<bool>) { ((0..self.data.kinds.len()).map(|k| self.on(k)).collect(), self.data.areas.iter().map(|a| self.areas.get(&a.id) != Some(&false)).collect()) }
+
     fn pages(&self) {
         let (d, m) = (&self.data, &self.marked);
+        let (on, within) = self.chosen();
         // What grows again is never complete, so it does not count.
-        let counts = |i: &usize| { let k = d.places[*i].kind; !d.kinds[k].again && (!d.kinds[k].aside || self.on(k)) };
-        let count = |fits: &dyn Fn(usize) -> bool| (0..d.places.len()).filter(counts).filter(|&i| fits(i)).count();
+        let counts: Vec<bool> = d.kinds.iter().zip(&on).map(|(k, on)| !k.again && (!k.aside || *on)).collect();
+        // Of each area those that are collected, all, and what is left of the kinds that are on; of each kind what is left in the areas that are on.
+        let (mut of_areas, mut of_kinds) = (vec![[0; 3]; d.areas.len()], vec![0; d.kinds.len()]);
         // A map also names areas in which there is nothing.
-        let has: BTreeSet<&str> = d.places.iter().flat_map(|p| { let a = &d.areas[p.area]; [a.id.as_str(), a.within.as_str()] }).collect();
-        let areas: Vec<Value> = d.areas.iter().enumerate().filter(|(_, z)| has.contains(z.id.as_str())).map(|(a, z)| json!({
-            "id": z.id, "name": z.name, "in": z.within, "on": self.areas.get(&z.id) != Some(&false),
-            "got": count(&|i| d.places[i].area == a && m.got[i]), "all": count(&|i| d.places[i].area == a),
-            "left": (0..d.places.len()).filter(|&i| d.places[i].area == a && !m.got[i] && self.on(d.places[i].kind)).count(),
-        })).collect();
+        let mut has = vec![false; d.areas.len()];
+        for (p, got) in d.places.iter().zip(&m.got) {
+            has[p.area] = true;
+            if counts[p.kind] { of_areas[p.area][0] += *got as u32 * p.count; of_areas[p.area][1] += p.count; }
+            if !got { of_areas[p.area][2] += on[p.kind] as u32 * p.count; of_kinds[p.kind] += within[p.area] as u32 * p.count; }
+        }
+        let holds: BTreeSet<&str> = d.areas.iter().zip(&has).filter(|a| *a.1).flat_map(|(a, _)| [a.id.as_str(), a.within.as_str()]).collect();
+        let areas: Vec<Value> = d.areas.iter().enumerate().filter(|(_, z)| holds.contains(z.id.as_str())).map(|(a, z)| { let [got, all, left] = of_areas[a]; { let mut v = json!({ "id": z.id, "name": z.name, "in": z.within, "on": within[a], "got": got, "all": all, "left": left }); if let Some(x) = self.differs.get(&a) { v["differs"] = json!(x); } v } }).collect();
         let mut groups: Vec<(&str, Vec<Value>)> = vec![];
         for (k, kind) in d.kinds.iter().enumerate() {
-            let left = (0..d.places.len()).filter(|&i| d.places[i].kind == k && !m.got[i] && self.areas.get(&d.areas[d.places[i].area].id) != Some(&false)).count();
-            let v = json!({ "id": kind.id, "name": kind.name, "image": kind.image, "left": left, "on": self.on(k) });
+            let v = json!({ "id": kind.id, "name": kind.name, "image": kind.image, "left": of_kinds[k], "on": on[k] });
             match groups.iter_mut().find(|g| g.0 == kind.group) { Some(g) => g.1.push(v), None => groups.push((&kind.group, vec![v])) }
         }
         let groups: Vec<Value> = groups.into_iter().map(|(name, kinds)| json!({ "name": name, "kinds": kinds })).collect();
-        let of: BTreeMap<&str, usize> = d.places.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
+        let of: BTreeMap<&str, usize> = d.places.iter().enumerate().filter(|p| m.got[p.0]).map(|(i, p)| (p.id.as_str(), i)).collect();
         let recent: Vec<Value> = self.got.iter().rev().filter_map(|g| Some((g, *of.get(g.as_str())?))).take(RECENT).map(|(id, i)| {
             let p = &d.places[i];
             json!({ "id": id, "name": &*p.name, "area": d.areas[p.area].name, "image": d.kinds[p.kind].image, "at": self.when.get(id).copied().unwrap_or(0) })
         }).collect();
-        let mut choice = json!({ "number": [count(&|i| m.got[i]), count(&|_| true)], "areas": areas, "groups": groups, "recent": recent });
+        let mut choice = json!({ "number": of_areas.iter().fold([0, 0], |n, a| [n[0] + a[0], n[1] + a[1]]), "areas": areas, "groups": groups, "recent": recent });
         if !self.got.is_empty() && !d.places.is_empty() { save(PROGRESS, d.file(&self.got)); choice["export"] = PROGRESS.into(); }
-        let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).count(), "note": "未收集" });
+        let home = json!({ "number": (0..d.places.len()).filter(|&i| m.left(i)).map(|i| d.places[i].count).sum::<u32>(), "note": "未收集" });
         show("choice@1", &choice);
         show("home@1", &home);
+        self.map_page();
     }
 
     fn pose(&self) -> Option<(Spot, f64)> {
         let v: Value = json::from_str(&facts::read(POSITION)?.payload).map_err(|e| log(&format!("{POSITION}: {e}"))).ok()?;
         let or = Few::of(words(&v["or"]).filter_map(|c| self.data.chart(&c)));
-        Some((Spot { x: v["x"].as_f64()?, y: v["y"].as_f64()?, z: None, chart: self.data.chart(v["chart"].as_str()?)?, or }, v["turn"].as_f64()?))
+        Some((Spot { x: v["x"].as_f64()?, y: v["y"].as_f64()?, z: v["z"].as_f64(), chart: self.data.chart(v["chart"].as_str()?)?, or }, v["turn"].as_f64()?))
     }
 
     fn go(&mut self, now: u64, at_once: bool) {
         let pose = self.pose();
         if pose.is_some() { self.seen = now; }
+        self.put_back(now, pose.as_ref().map(|p| &p.0));
         self.route.tick(now, pose, &self.marked);
         let mut again = self.route.next_change(now);
         let mut wake = |at: u64| again = Some(again.map_or(at, |a| a.min(at)));
+        if let Some(since) = self.signs.values().min().filter(|s| *s + STAYS_MS > now) { wake(since + STAYS_MS); }
 
         // Without a position there is nothing to lead to; a moment without one is no matter.
         let lost = pose.is_none() && now >= self.seen + LOST_MS;
         if pose.is_none() && !lost && self.walking { wake(self.seen + LOST_MS); }
         let view = if self.hidden { None } else { self.route.view(now, self.mode, &self.marked) };
+        if let Some(t) = view.as_ref().and_then(|v| v.told.as_ref()) && !self.said.contains_key(t) {
+            // Not here yet: a `file` event tells when it is.
+            let says = store::file(t).ok().and_then(|b| word(&b, &self.data.told)).unwrap_or_default();
+            self.said.insert(t.clone(), says);
+        }
         let bar = if self.hidden || self.on_map || !self.walking || self.data.places.is_empty() { None } else {
             match &view {
                 Some(v) => { self.done = None; Some(self.lead(v, lost)) }
@@ -329,7 +487,7 @@ impl Collect {
             }
             self.photo = photo;
         }
-        let new: Vec<String> = self.route.photos(PHOTOS).into_iter().filter(|p| self.prepared.insert(p.clone())).collect();
+        let new: Vec<String> = self.route.files(PHOTOS).into_iter().filter(|p| self.prepared.insert(p.clone())).collect();
         if !new.is_empty() { store::prepare(&new); }
 
         let marks = if self.hidden { vec![] } else { self.route.marks(if self.on_map { usize::MAX } else { STOPS }) };
@@ -339,6 +497,7 @@ impl Collect {
             self.sight = sight;
         }
         self.mark(marks);
+        self.cover();
         match again { Some(at) => timer::after("draw", (at.saturating_sub(now) as u32).max(1)), None => timer::cancel("draw") }
     }
 
@@ -371,13 +530,16 @@ impl Collect {
                 if v.arrived && p.within > 0.0 { line.push("就在附近".into()); }
                 if !v.fled && d.area_at(&here) != Some(p.area) { line.push(d.areas[p.area].name.clone()); }
                 line.extend([&c.floor, &p.words].into_iter().filter(|t| !v.fled && !t.is_empty()).cloned());
-                if let Some(h) = v.climb.filter(|_| !v.fled) { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
+                if let Some(h) = v.above.filter(|_| !v.fled) { line.push(format!("{} {} 米", if h > 0 { "上方" } else { "下方" }, h.abs())); }
+                else if let Some(up) = self.high.get(&p.id) { line.push(if *up { "在上方" } else { "在下方" }.into()); }
+                else if let Some(h) = v.climb.filter(|_| !v.fled) { line.push(format!("比上一处{} {} 米", if h > 0 { "高" } else { "低" }, h.abs())); }
             }
         }
         let mut rest = vec![d.kinds[p.kind].image.clone(), p.name.to_string(), p.code.join(" / "), line.join(" · "), format!("剩 {}", v.left)];
         rest.push(if v.arrived { "here".into() } else { String::new() });
         rest.push(if v.locked { LOCK.into() } else { String::new() });
         rest.extend(v.tips.iter().cloned());
+        rest.extend(v.told.as_ref().and_then(|t| self.said.get(t)).filter(|t| !t.is_empty()).cloned());
         // Of an entrance the spot is known.
         let about = v.gate.is_none() && p.within > 0.0;
         Bar { turn: (!lost && !v.apart && !v.fled && !(about && v.arrived)).then_some(v.turn), metres: if v.arrived || lost || v.apart { String::new() } else { format!("{}{:.0} 米", if d.rough || about { "约 " } else { "" }, v.metres) }, rest }
@@ -451,5 +613,20 @@ impl Collect {
             overlay::marks(&format!("route-{}", chart.id), &chart.id, true, &self.drawn(&new));
             if new.is_empty() { self.marks.remove(&c); } else { self.marks.insert(c, new); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_word_from_a_file_fits_beside_the_game() {
+        let of = |t: &str| word(json!({ "data": { "post": { "text": t } } }).to_string().as_bytes(), "/data/post/text");
+        assert_eq!(of(" 跳上房顶\r\n\n往左 "), Some("跳上房顶，往左".into()));
+        let long = format!("{}。{}，{}", "一".repeat(50), "二".repeat(30), "三".repeat(40));
+        assert_eq!(of(&long), Some("一".repeat(50)));
+        assert_eq!(of(&"四".repeat(100)).unwrap().chars().count(), LONGEST + 1);
+        assert_eq!(word(b"{}", "/data/post/text"), None);
+        assert_eq!(word(b"<html>", ""), None);
     }
 }

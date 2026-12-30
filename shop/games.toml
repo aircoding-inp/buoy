@@ -62,3 +62,33 @@ color = "#c9749c"
 by = "nikki"
 art = [{ url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3164330/library_hero.jpg", eye = "36% 30%" }]
 plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
+
+[[game]]
+id = "promilia"
+name = "蓝色星原：旅谣"
+color = "#7f7fd6"
+by = "promilia"
+art = [{ url = "https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/kv_poster-DmJ_mC8Q.jpg", eye = "55% 24%" }]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
+
+[[game]]
+id = "nte"
+name = "异环"
+color = "#4aa7b5"
+by = "nte"
+art = [
+    { url = "https://gmedia.playstation.com/is/image/SIEPDC/nte-neverness-to-everness-screenshot-01-ps5-en-04feb26?wid=1920", eye = "72% 26%" },
+    { url = "https://gmedia.playstation.com/is/image/SIEPDC/nte-neverness-to-everness-screenshot-03-ps5-en-04feb26?wid=1920", eye = "40% 30%" },
+]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]
+
+[[game]]
+id = "yysls"
+name = "燕云十六声"
+color = "#a8823f"
+by = "yysls"
+art = [
+    { url = "https://gmedia.playstation.com/is/image/SIEPDC/where-winds-meet-background-desktop-03-en-30sep25?wid=1920", eye = "30% 28%" },
+    { url = "https://gmedia.playstation.com/is/image/SIEPDC/where-winds-meet-hero-01-en-5june24?wid=1920", eye = "70% 30%" },
+]
+plugins = [{ id = "collect", trial = true, tags = ["collect"] }]

@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.9;
+package overlay:plugin@0.3.11;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -65,6 +65,11 @@ interface capture {
   /// asks for it. At most an eighth of the game's picture.
   @since(version = 0.3.3)
   keep: func(what: borrow<frame>);
+  /// The game's interface keeps so far away from the left and right edge, as games on phones do because of the camera there; from 0 to 0.5.
+  /// From then on every area and panel at a left or right corner lies so much further in, for all plugins. For a plugin that finds this
+  /// out itself; the host does it with `inset` in plugin.toml if a screen is known by its looks.
+  @since(version = 0.3.11)
+  aside: func(by: f32);
 }
 
 /// Where is this small picture on that large one? Done on the host's threads; `found` tells when.
@@ -80,6 +85,7 @@ interface atlas {
   /// From 0.3.1 on also `"size":[4096,3072]`, for a map of up to 4096 tiles: the sheet is that large, at most 32 million pixels, and kept as
   /// fine as it is laid; and `"gaps":true`: it opens too when some of its files could not be fetched, once all have been tried;
   /// and `"ground":0`, from 0 to 255: how bright it is where nothing is laid. Without it that is left out of every comparison.
+  /// a layer's `"curve":[[0,205],[50,45],[255,255]]` (0.3.11): how bright the game draws what is that bright in the file, even between them;
   /// `"levels":[60,120]`: once laid, what is as dark as the first or darker becomes black, as bright as the second or brighter white.
   resource sheets { open: static func(files: list<string>) -> result<sheets, string>; }
   /// `sheet`: counted from 0, in the order given to `open`. `at`: the sheet's point under the middle of the picture, in
@@ -168,6 +174,11 @@ interface overlay {
   /// them in their order, starting where `position@1` was last if that is on this chart; the first stretch is the clearest.
   /// `next` lies above `way`, that above `stop`, else the later one above the earlier.
   marks: func(id: string, chart: string, path: bool, items: list<mark>);
+  /// Covers the ground of a chart, on every view of it that is not round: below all marks, in the skin's colour, soft at the edges.
+  /// `cells`, row by row from the north and each `wide` long, say how much: 0 not at all, 255 most. The first begins at `at`, each is
+  /// `cell` chart units wide and high; at most 1048576 cells. An id is one veil; without cells, or with only zeros, it goes away.
+  @since(version = 0.3.10)
+  veil: func(id: string, chart: string, at: point, cell: f64, wide: u32, cells: list<u8>);
 }
 
 /// The plugin's page in the program window: data only, drawn in the game's own style.
@@ -180,8 +191,10 @@ interface page {
 interface store {
   get: func(key: string) -> option<list<u8>>;
   /// Costs little, however often it is called: written every few seconds and when the program ends; a crash may lose the last ones. An error means that the value was refused:
-  /// all keys and values together may take 8 MB.
+  /// all keys and values together may take 32 MB (before 0.3.10 8 MB).
   set: func(key: string, value: option<list<u8>>) -> result<_, string>;
+  /// From 0.3.11 on a part of a chart's `picture` is a file too: "chart.json#x,y,wide,high" in metres, with ",o" and a ring in its middle.
+  /// And a part of any other picture: "photo.webp#0,0,1,0.95", in shares of it.
   /// Every file name given to a function is looked for in the plugin's folder, in the lists of its data sources, and among its
   /// own keys of `set`, so a file can also be made, such as a picture for a panel; then in the same places of the publishers of the facts it `needs`, while
   /// the fact is there. A name found nowhere is an error and asks nobody on the network. An error also while the file is

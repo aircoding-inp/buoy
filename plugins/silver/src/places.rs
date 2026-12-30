@@ -136,7 +136,7 @@ pub fn make(data: &str, indoor: &str, routes: &str, touch: bool) -> Result<Made,
     let sewers = list(&indoor, "scenes");
     let floor = |id: &str| -> Option<&Chart> { let sheet = format!("sheets/{}.json", id.strip_prefix("floor_")?); CHARTS.iter().find(|c| c.file == sheet) };
     let mut areas: Vec<Value> = regions.iter().map(|(id, name, shape)| json!({ "id": id, "name": name, "shape": shape.iter().map(|p| json!([round(p.0), round(p.1)])).collect::<Vec<_>>() })).collect();
-    let mut charts = vec![json!({ "id": "surface" })];
+    let mut charts = vec![json!({ "id": "surface", "picture": "charts/surface.json" })];
     let (mut entrances, mut photos) = (vec![], BTreeMap::new());
     let mut photo = |id: &str, path: &Value| path.as_str().map(|p| {
         let name = format!("photos/{id}.{}", p.rsplit('.').next().unwrap_or("webp"));
@@ -149,7 +149,7 @@ pub fn make(data: &str, indoor: &str, routes: &str, touch: bool) -> Result<Made,
         areas.push(json!({ "id": id, "name": name, "in": above.0 }));
         for f in list(s, "floors") {
             let c = floor(text(f, "id")).ok_or(format!("{name}: a floor without a sheet"))?;
-            charts.push(json!({ "id": c.name, "floor": c.floor, "area": id }));
+            charts.push(json!({ "id": c.name, "floor": c.floor, "area": id, "picture": format!("charts/{}.json", c.name) }));
         }
         for e in list(s, "entries") {
             let ((x, y), id) = (metres(spot(&e["pos"])), text(e, "id"));

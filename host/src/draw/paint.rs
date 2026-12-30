@@ -5,7 +5,7 @@ use super::layout::{self, Item, Laid, Spot};
 use super::skin::{Color, Mark as MarkLook, Shape, Skin, Text};
 use crate::contract::{Area, Corner};
 use crate::files::Where;
-use crate::overlay::{Mark, Own, Panel, Piece, Scene, View};
+use crate::overlay::{Mark, Own, Panel, Piece, Scene, Veil, View};
 use crate::picture::{self, Image, Picture, Rect};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -143,9 +143,10 @@ impl Painter {
     /// What lies on a view, and where.
     pub fn chart<'a>(&self, scene: &'a Scene, w: &'a View, size: (u32, u32)) -> Chart<'a> {
         let r = picture::place(&w.on, size);
-        let mut c = Chart { on: Spot { x: r.x as f32, y: r.y as f32, w: r.w as f32, h: r.h as f32 }, round: w.round, k: picture::unit(size) / 1080.0, gap: if w.round { self.skin.path.alone * picture::unit(size) / 1080.0 } else { 0.0 }, paths: vec![], marks: vec![], held: vec![] };
+        let mut c = Chart { on: Spot { x: r.x as f32, y: r.y as f32, w: r.w as f32, h: r.h as f32 }, round: w.round, k: picture::unit(size) / 1080.0, gap: if w.round { self.skin.path.alone * picture::unit(size) / 1080.0 } else { 0.0 }, veils: vec![], ends: [r.x > 0, r.y > 0, r.right() < size.0 as i32, r.bottom() < size.1 as i32], sight: (w.origin.x, w.origin.y, w.scale / picture::unit(size) as f64, w.turn), paths: vec![], marks: vec![], held: vec![] };
         let look = Looking::new(w, &c.on, size);
         for (plugin, m) in scene.on(w) {
+            if let Some(v) = &m.veil { if !w.round { c.veils.push(v); } continue; }
             let spots: Vec<At> = m.items.iter().map(|i| look.at(i.x, i.y)).collect();
             if m.path {
                 let from = scene.player.as_ref().filter(|p| p.0 == w.chart).map(|p| look.at(p.1, p.2));
@@ -165,6 +166,7 @@ impl Painter {
     /// All of it lies in here; None: there is nothing. What reaches out of the view does so by at most `over`.
     pub fn reach(&self, c: &Chart, over: f32) -> Option<Spot> {
         let (l, t, r, b) = (c.on.x - over, c.on.y - over, c.on.right() + over, c.on.bottom() + over);
+        if !c.veils.is_empty() { return Some(Spot { x: l.floor(), y: t.floor(), w: r.ceil() - l.floor(), h: b.ceil() - t.floor() }); }
         let p = &self.skin.path;
         let paths = c.paths.iter().map(|p| &p.1).filter(|p| p.len() > 1).flatten().map(|at| (*at, (p.width / 2.0 + p.edge_width) * c.k));
         let marks = c.marks.iter().map(|m| (m.2, self.skin.mark(m.1.look).size * c.k * m.3 / 2.0));
@@ -176,8 +178,35 @@ impl Painter {
     }
     /// `cut`: paths end at the view's rim; without, whoever shows it cuts it there.
     pub fn view(&self, to: &Canvas, c: &Chart, cut: bool) -> Result<()> {
-        let draw = || c.paths.iter().try_for_each(|(led, p)| self.path(to, p, *led, c.gap, c.k)).and_then(|()| self.marks(to, c, &c.marks));
+        let draw = || c.veils.iter().try_for_each(|w| self.veil(to, c, w)).and_then(|()| c.paths.iter().try_for_each(|(led, p)| self.path(to, p, *led, c.gap, c.k))).and_then(|()| self.marks(to, c, &c.marks));
         if cut { to.within(&if c.round { Figure::Disc(c.on) } else { Figure::Round(c.on, 0.0) }, &c.on, draw) } else { draw() }
+    }
+    /// Reckoned for one of so many pixels each way and smoothed between, and fading where the view ends within the picture. It reaches out of the view as far as it may slide.
+    fn veil(&self, to: &Canvas, c: &Chart, w: &Veil) -> Result<()> {
+        const EACH: f32 = 4.0;
+        let Color([r, g, b, a]) = self.skin.veil.color;
+        let all = c.on.less(-64.0);
+        let (wide, high) = ((all.w / EACH).ceil() as u32, (all.h / EACH).ceil() as u32);
+        let (x0, y0, per, turn) = c.sight;
+        let (sin, cos) = (turn as f64).to_radians().sin_cos();
+        // From 0 at one edge or the other to 1 further in.
+        let fade = |at: f32, from: f32, to: f32, (first, last): (bool, bool)| { let r = 48.0 * c.k; [(first, at - from), (last, to - at)].iter().filter(|e| e.0).fold(1.0, |s: f32, e| s * (e.1 / r).clamp(0.0, 1.0)) };
+        let [left, top, right, bottom] = c.ends;
+        let mut px = Vec::with_capacity((wide * high * 4) as usize);
+        let across: Vec<f32> = (0..wide).map(|i| fade(all.x + (i as f32 + 0.5) * EACH, c.on.x, c.on.right(), (left, right))).collect();
+        for j in 0..high {
+            let down = fade(all.y + (j as f32 + 0.5) * EACH, c.on.y, c.on.bottom(), (top, bottom));
+            let y = ((j as f32 + 0.5) * EACH - all.h / 2.0) as f64 * per;
+            for i in 0..wide {
+                let x = ((i as f32 + 0.5) * EACH - all.w / 2.0) as f64 * per;
+                let s = w.at(x0 + x * cos - y * sin, y0 + x * sin + y * cos);
+                // Steeper than the way from cell to cell: the edge is soft, and the cells do not show.
+                let s = ((s - 0.2) / 0.6).clamp(0.0, 1.0);
+                let s = s * s * (3.0 - 2.0 * s) * a * 255.0 * down * across[i as usize];
+                px.extend([r * s, g * s, b * s, s].map(|v| (v + 0.5) as u8));
+            }
+        }
+        to.bitmap(&self.easel.bitmap((wide, high), px)?, &Spot { w: wide as f32 * EACH, h: high as f32 * EACH, ..all }, None, 1.0)
     }
     /// The marks held at the rim: they do not move with the map.
     pub fn held(&self, to: &Canvas, c: &Chart) -> Result<()> { self.marks(to, c, &c.held) }
@@ -290,7 +319,9 @@ fn around(all: impl Iterator<Item = (At, f32)>, [l, t, r, b]: [f32; 4]) -> Optio
 pub type Placed<'a> = (&'a str, &'a Mark, At, f32);
 /// Places are those of the game's picture. `held`: marks beyond the view, held at its rim.
 pub struct Chart<'a> { on: Spot, round: bool, k: f32, /// Only paths are shown, and they stop so far from each place; 0: marks too.
-    gap: f32, /// Whether it begins at the player, and all its points.
+    gap: f32, veils: Vec<&'a Veil>, /// The chart's point in its middle, units in a pixel, and what points up.
+    sight: (f64, f64, f64, f32), /// Whether the game's picture goes on beyond its left, upper, right and lower edge.
+    ends: [bool; 4], /// Whether it begins at the player, and all its points.
     paths: Vec<(bool, Vec<At>)>, marks: Vec<Placed<'a>>, pub held: Vec<Placed<'a>> }
 
 /// Half as wide and high, each pixel the mean of four; `w`: as it is.
@@ -349,7 +380,7 @@ mod tests {
         let items = items.into_iter().map(|(x, y, look)| Mark { x: 500.0 + x, y: -300.0 + y, image: String::new(), look }).collect();
         Scene {
             views: vec![("p".into(), "v".into(), View { chart: "c".into(), on, round, origin: Point { x: 500.0, y: -300.0 }, scale: 1080.0, turn })],
-            marks: vec![("q".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path, items }))], ..empty()
+            marks: vec![("q".into(), "m".into(), Arc::new(Marks { chart: "c".into(), path, veil: None, items }))], ..empty()
         }
     }
 
@@ -395,6 +426,20 @@ mod tests {
             let middle = (all[0] + all[all.len() - 1]) / 2.0;
             assert!((middle - seen).abs() < 6.0, "{y}: {middle}");
         }
+    }
+    /// East of a line is covered: there it is darker, also when the map is turned; and beyond the cells nothing is.
+    #[test]
+    fn a_veil_lies_on_the_ground() {
+        let mut s = looking(false, 0.0, false, vec![(80.0, 0.0, "stop")]);
+        let veil = Veil { x: 340.0, y: -460.0, cell: 8.0, wide: 40, cells: (0..40 * 40).map(|i| if i % 40 >= 20 && i / 40 < 35 { 255 } else { 0 }).collect() };
+        s.marks.push(("q".into(), "w".into(), Arc::new(Marks { chart: "c".into(), path: false, items: vec![], veil: Some(veil) })));
+        let dark = |s: &Scene, x: f32, y: f32| at(&draw(s), 960.0 + x, 540.0 + y)[0] < 70;
+        assert!(dark(&s, 40.0, 0.0) && dark(&s, 40.0, -60.0) && !dark(&s, -40.0, 0.0) && !dark(&s, 40.0, 135.0));
+        assert!(at(&draw(&s), 960.0 + 80.0 - 10.0, 540.0)[0] > 150, "marks lie above it");
+        s.views[0].2.turn = 90.0;
+        assert!(dark(&s, 0.0, -40.0) && !dark(&s, 0.0, 40.0) && !dark(&s, -40.0, 40.0));
+        s.views[0].2.round = true;
+        assert!(!dark(&s, 0.0, -40.0));
     }
     /// On a round view of a game with signs of its own there: the way there, and nothing on the place itself.
     #[test]

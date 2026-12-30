@@ -109,7 +109,8 @@ pub struct Slot {
 
 /// `work`: what the host did for it that takes long; how often, and how many milliseconds in all and at most.
 #[derive(Clone, Default, Debug)]
-pub struct Stats { pub handled: u64, pub start_ms: f64, pub longest_ms: f64, pub all_ms: f64, pub memory: usize, pub calls: BTreeMap<&'static str, u64>, pub work: BTreeMap<&'static str, (u64, f64, f64)> }
+pub struct Stats { pub handled: u64, pub start_ms: f64, pub longest_ms: f64, pub all_ms: f64, /// The most it worked within `WHILE_MS`.
+    pub busiest_ms: f64, pub memory: usize, pub calls: BTreeMap<&'static str, u64>, pub work: BTreeMap<&'static str, (u64, f64, f64)> }
 
 /// What the plugin has been told, up to the end of its queue.
 #[derive(Default)]
@@ -184,8 +185,8 @@ pub struct Report { pub at: u64, pub plugin: String, pub text: String, pub times
 const REPORTS: usize = 200;
 const MORE: &str = "more different reports than are kept";
 /// Time of its own a plugin may use over a while, so that it does not take a core away from the game.
-const WHILE_MS: u64 = 10_000;
-const SHARE: f64 = 0.25;
+pub const WHILE_MS: u64 = 10_000;
+pub const SHARE: f64 = 0.25;
 /// How many answers of searches a plugin can still read.
 const ANSWERS: usize = 16;
 /// How often the screens are checked.
@@ -538,13 +539,14 @@ impl Hub {
         offers.iter().find(|s| self.facts.get(fact).is_some_and(|f| f.by == *s.me.id)).or(offers.iter().find(|s| s.stage != Stage::Waits)).or(offers.first()).map(|s| &*s.me.id)
     }
 
-    /// The plugin has finished an order; `spent` without what the host did for it.
-    pub fn done(&mut self, me: &Me, result: Result<(), String>, spent_ms: f64, memory: usize) {
+    /// The plugin has finished an order; how long it took without what the host did for it, and for how much of that it had a core: while the
+    /// game takes them all, what waits is no burden.
+    pub fn done(&mut self, me: &Me, result: Result<(), String>, (spent_ms, worked_ms): (f64, f64), memory: usize) {
         let Some(s) = self.slots.get_mut(&*me.id).filter(|s| s.me == *me) else { return };
         s.busy = None;
         s.stats.memory = s.stats.memory.max(memory);
         s.stats.all_ms += spent_ms;
-        if s.stage == Stage::Starts { s.stats.start_ms = spent_ms; } else { s.stats.handled += 1; s.stats.longest_ms = s.stats.longest_ms.max(spent_ms); s.lately.1 += spent_ms; }
+        if s.stage == Stage::Starts { s.stats.start_ms = spent_ms; } else { s.stats.handled += 1; s.stats.longest_ms = s.stats.longest_ms.max(spent_ms); s.lately.1 += worked_ms; s.stats.busiest_ms = s.stats.busiest_ms.max(s.lately.1); }
         let mut result = result;
         if self.now >= s.lately.0 + WHILE_MS {
             let most = SHARE * (self.now - s.lately.0) as f64;
@@ -919,15 +921,18 @@ impl Hub {
         }
         best.map(|b| b.1)
     }
+    /// So far the game's interface keeps away from the sides.
+    pub fn keep_aside(&mut self, by: f32) {
+        if by == self.inset { return; }
+        self.note("", || format!("the game's interface keeps {:.0} pixels away from the sides", by * picture::unit(self.size)));
+        (self.inset, self.screens_next) = (by, 0);
+    }
     fn looks_for_screens(&self) -> bool { self.screens.iter().any(|d| !d.looks.is_empty()) }
     /// Judges the pictures taken for `wants`. None: that part is not in the picture.
     pub fn looked(&mut self, all: Vec<(Want, Option<Taken>)>) {
         let (now, every) = (self.now, self.options.every_ms);
-        if let Some(by) = self.aside(&all) && by != self.inset {
-            self.note("", || format!("the game's interface keeps {:.0} pixels away from the sides", by * picture::unit(self.size)));
-            // What was taken now lies where it was thought to be before.
-            (self.inset, self.screens_next) = (by, 0);
-        }
+        // What was taken now lies where it was thought to be before.
+        if let Some(by) = self.aside(&all) { self.keep_aside(by); }
         // Of each description of a screen: whether all its looks match, and the score of the worst.
         let mut whole: BTreeMap<u64, Vec<(usize, f32)>> = BTreeMap::new();
         for (want, taken) in &all {
@@ -1031,12 +1036,12 @@ impl Hub {
         let Some(s) = self.slots.get(plugin) else { return (0, 0, None) };
         if !s.lacks { return (s.made.0, s.made.1.len(), s.made.1.iter().find_map(|to| self.failed.get(to)).map(|f| f.1.clone())); }
         let (all, missing) = s.files.whole(None);
-        (all, missing.len(), missing.iter().find_map(|(_, to)| self.failed.get(to)).map(|f| f.1.clone()))
+        (all, missing.len(), missing.iter().find_map(|(_, to, _)| self.failed.get(to)).map(|f| f.1.clone()))
     }
     /// For those who wait for this file, or for all.
     fn ask_again(&mut self, came: Option<&PathBuf>) {
         if came.is_none() {
-            let whole: Vec<(String, String)> = self.slots.iter().filter(|(id, s)| s.lacks && self.options.agreed.contains(*id)).flat_map(|(id, s)| s.files.whole(None).1.into_iter().map(move |(n, _)| (id.clone(), n))).collect();
+            let whole: Vec<(String, String)> = self.slots.iter().filter(|(id, s)| s.lacks && self.options.agreed.contains(*id)).flat_map(|(id, s)| s.files.whole(None).1.into_iter().map(move |(n, ..)| (id.clone(), n))).collect();
             for (id, name) in whole { let _ = self.file(&id, &name); }
         }
         let (again, others) = std::mem::take(&mut self.awaited).into_iter().partition(|(_, first)| came.is_none_or(|c| c == first));
@@ -1055,6 +1060,13 @@ impl Hub {
     }
     /// If it is far away it is being fetched from now on.
     pub fn file(&mut self, plugin: &str, name: &str) -> Result<Where, Miss> {
+        let Some((picture, part)) = crate::cut::of(name) else { return self.whole_file(plugin, name) };
+        let of = self.whole_file(plugin, picture)?;
+        if !picture.ends_with(".json") { return Ok(Where::Cut(Arc::new(crate::cut::part(of, part)))) }
+        let b = of.read().map_err(Miss::Nowhere)?;
+        crate::cut::cut(&b, part, |tile| self.whole_file(plugin, tile)).map(|c| Where::Cut(Arc::new(c)))
+    }
+    fn whole_file(&mut self, plugin: &str, name: &str) -> Result<Where, Miss> {
         let needs = self.slots.get(plugin).map(|s| s.manifest.needs.clone()).unwrap_or_default();
         let publishers = needs.iter().filter_map(|n| self.facts.get(n)).map(|f| f.by.clone());
         let (mut far, mut unknown) = (None, None);
@@ -1091,7 +1103,7 @@ impl Hub {
     pub fn fetched(&mut self, far: &Far, result: Result<(), String>) {
         self.fetching.remove(&far.to);
         match result { Ok(()) => { self.came += 1; self.failed.remove(&far.to); } Err(e) => { self.report("", &e); self.failed.insert(far.to.clone(), (self.now, e)); let at = self.now + RETRY_MS; self.again = Some(self.again.map_or(at, |a| a.min(at))); } }
-        for s in self.slots.values_mut(){ s.made.1.remove(&far.to); if s.lacks { s.lacks = !s.files.whole(None).1.is_empty(); } }
+        for s in self.slots.values_mut(){ s.made.1.remove(&far.to); if s.lacks { s.lacks = s.files.whole(None).1.iter().any(|(_, to, spare)| !spare || !self.failed.contains_key(to)); } }
         self.begin();
         self.ask_again(Some(&far.to));
         self.find_pictures(false);
@@ -1133,7 +1145,7 @@ impl Hub {
                 s.files.sweep(|n| (n == name).then(|| store.get(n).cloned()).flatten());
                 s.made = (all, missing.iter().map(|m| m.1.clone()).collect());
                 // All that is on it, as nothing works without it.
-                if self.options.agreed.contains(by) { for (n, _) in missing { let _ = self.file(by, &n); } }
+                if self.options.agreed.contains(by) { for (n, ..) in missing { let _ = self.file(by, &n); } }
             }
         }
         let shown: Vec<_> = self.slots.values().filter(|s| s.images().any(|i| i == name)).map(|s| (s.me.id.to_string(), name.to_string())).collect();
@@ -1239,8 +1251,9 @@ impl Hub {
         let Some(s) = self.slot(me) else { return };
         if s.marks.get(id).map(|m| &**m) == Some(&marks) { return; }
         let new = Arc::new(marks);
-        let old = if new.items.is_empty() { s.marks.remove(id) } else { s.marks.insert(id.into(), new.clone()) };
-        if new.items.is_empty() && old.is_none() { return; }
+        let empty = new.items.is_empty() && new.veil.is_none();
+        let old = if empty { s.marks.remove(id) } else { s.marks.insert(id.into(), new.clone()) };
+        if empty && old.is_none() { return; }
         self.drawn += 1;
         self.use_pictures(&me.id, &format!("marks {id}"), new.images().collect(), old.iter().flat_map(|o| o.images()).collect());
     }
@@ -1256,6 +1269,7 @@ pub enum Miss {
     /// Not long ago, so it is not tried again yet; and which file that is.
     Failed(String, PathBuf),
 }
+impl From<String> for Miss { fn from(why: String) -> Miss { Miss::Nowhere(why) } }
 impl Miss { pub fn why(self) -> String { match self { Miss::Nowhere(w) | Miss::Coming(w, _) | Miss::Failed(w, _) => w } } }
 
 /// How many ticks of the clock are at least this long.

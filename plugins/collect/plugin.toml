@@ -1,10 +1,10 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.11"
-interface = "0.3.8"
+version = "0.2.13"
+interface = "0.3.11"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1", "map@1", "photos@1"]
+uses = ["taken@1", "known@1", "count@1", "map@1", "photos@1"]
 gives = []
 awake-on = ["*:walking", "*:map"]
 
@@ -38,6 +38,12 @@ default = "Alt+T"
 id = "guide"
 name = "显示指引"
 default = "Alt+G"
+
+[[key]]
+id = "veil"
+name = "显示迷雾"
+default = "Alt+N"
+with = "known@1"
 
 [[panel]]
 id = "guide"

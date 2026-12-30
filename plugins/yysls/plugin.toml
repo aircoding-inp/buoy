@@ -1,0 +1,61 @@
+id = "yysls"
+name = "燕云十六声"
+version = "0.1.0"
+interface = "0.3.11"
+
+gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1"]
+
+# Its class is another one each time the game starts.
+[game]
+id = "yysls"
+skin = "skin.toml"
+window = { title = ["燕云十六声", "Where Winds Meet"], apps = ["com.netease.yyslscn", "com.tencent.tmgp.yyslscn", "com.netease.yysls"] }
+
+[[screen]]
+id = "walking"
+fact = "walking@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The map that players keep up on 17173 (https://map.17173.com/yysls): places, regions and photos. It changes without notice, and anybody can
+# write there: among the places are some hundred that somebody has sent to try the page's locks, with what they caught from other people in
+# them. They are never kept. Nearly all are of one kind, playing with cats, so none of that kind is, 223 real ones among them.
+[[data]]
+id = "places"
+name = "地图"
+from = "https://terra-api.17173.com/app"
+list = "places.txt"
+whole = true
+live = true
+named = true
+without = ["17310010004", "<", "javascript:", "cookie", "onerror", "document.", "arx9", "artx9", "suv=", "127.0.0.1", "://10."]
+
+# The ground is drawn by the game's makers. The addresses have the day in them on which that page was made.
+[[data]]
+id = "small"
+name = "地图"
+from = "https://16.163.com/m/zt/20250124113117/data/map"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://16.163.com/m/zt/20250124113117/data/map"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://ue.17173cdn.com/a/terra/icon"
+list = "icons.txt"
+
+# Each when it is first needed; the plugin makes the list. To a request that names no program this server answers 200 and not one byte.
+[[data]]
+id = "photos"
+name = "实景照片"
+from = "https://i.17173cdn.com/gdthue"
+list = "photos.txt"
+named = true

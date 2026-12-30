@@ -88,6 +88,18 @@ fn around(on: &[&Sheet], pic: &Picture, near: &[Place], threads: usize) -> Vec<P
 }
 /// The least width of a large map in cells where the search over all sheets begins: there is much to see on it, more than on a minimap.
 const WIDE: f64 = 9.0;
+/// So bright the picture of an opened map counts at most: signs and names on it are white, and where the map itself is dark they would
+/// outweigh all of it. No limit where the game draws the map brighter than the sheets are, which so much of the picture above it tells.
+fn lightest(on: &[&Sheet], gray: &[u8]) -> u8 {
+    const RARE: usize = 200;
+    const MANY: usize = 4;
+    let mut all = [0usize; 256];
+    for s in on { for &v in &s.levels[s.levels.len().saturating_sub(5)].px { all[v as usize] += (v > 0) as usize; } }
+    let (n, mut above) = (all.iter().sum::<usize>(), 0);
+    let top = (1..256).rev().find(|&v| { above += all[v]; above * RARE > n }).unwrap_or(255);
+    let most = (top + top / 4 + 8).min(255) as u8;
+    if gray.iter().filter(|g| **g > most).count() * MANY > gray.len() { 255 } else { most }
+}
 /// How many spots of all sheets together are followed to each finer level.
 const FOLLOWED: [usize; 4] = [160, 48, 16, 6];
 /// How many steps of the scale a spot may go on for at each of them.
@@ -99,7 +111,8 @@ pub fn survey(on: &[&Sheet], view: (usize, usize, &[u8]), near: &[Place], scales
     let (w, h, gray) = view;
     let (least, most) = scales;
     if w == 0 || h == 0 || Some(gray.len()) != w.checked_mul(h) || !(least > 0.0 && most >= least && most / least < 1000.0) { return vec![]; }
-    let pic = Picture::new(w, h, gray.iter().map(|&g| g.max(1)).collect());
+    let most_light = lightest(on, gray);
+    let pic = Picture::new(w, h, gray.iter().map(|&g| g.clamp(1, most_light)).collect());
     let known = around(on, &pic, near, threads);
     if !known.is_empty() { return known; }
     let pic = Picture { share: 0.5, ..pic };
