@@ -1,7 +1,6 @@
 //! The plaza: which plugins there are for which game, getting, renewing and removing them, and the program itself.
 //!
-//! What a player gets is a function in a game, such as collecting in one of them. That it takes two plugins, the one that knows the
-//! game and the one that collects in all of them, is nobody's business but ours.
+//! Each plugin belongs to one game and is fetched, renewed, switched off and removed by itself.
 
 use super::*;
 use crate::shop::{self, Address, Index, News, Task};
@@ -21,25 +20,31 @@ pub(super) struct Shop {
     why: Option<String>,
     looked: Option<Instant>,
     tasks: Option<Sender<Task>>,
-    /// How many bytes are there of all that is being fetched.
-    work: BTreeMap<String, u64>,
-    gets: Vec<Get>,
-    /// Plugins of a game whose data is being asked for again, and why that failed.
-    data: BTreeMap<(String, String), Option<String>>,
+    /// How many bytes are there of all that is being fetched, and of how many; and why something did not come.
+    work: BTreeMap<String, (u64, u64)>,
+    faults: BTreeMap<String, String>,
+    /// Plugins whose data is being asked for again, and why that failed.
+    data: BTreeMap<String, Option<String>>,
     /// The file with the picture of each game, those that are being fetched, and whether that was begun in this run.
     art: BTreeMap<String, String>,
     paints: BTreeSet<String>,
     painted: bool,
 }
 impl Shop { /// Where the list wants what players send, or nothing.
-    pub(super) fn feedback(&self) -> &str { &self.list.feedback } }
+    pub(super) fn feedback(&self) -> &str { &self.list.feedback }
+    pub(super) fn commons(&self) -> (&str, &str) { (&self.list.commons, &self.list.commons_key) } }
 /// How old data that changes in place may get.
 const DATA_OLD: Duration = Duration::from_secs(24 * 3600);
-/// What was asked for: a function in a game, or the program for no game.
-struct Get { game: String, id: String, /// Each with its size.
-    parts: Vec<(String, u64)>, why: Option<String> }
 
 fn version() -> &'static str { env!("CARGO_PKG_VERSION") }
+
+/// Takes out of what a plugin has kept what can be fetched or made again.
+fn lighten(state: &Path) {
+    for part in std::fs::read_dir(state).into_iter().flatten().flatten().map(|f| f.path()) {
+        let _ = std::fs::remove_dir_all(part.join("data"));
+        let _ = std::fs::remove_file(part.join("compiled.bin"));
+    }
+}
 
 impl Program {
     fn file(&self) -> PathBuf { self.world.data.join("shop.json") }
@@ -56,13 +61,15 @@ impl Program {
             let n = f.file_name().to_string_lossy().into_owned();
             if !(if n == PROGRAM { self.program_newer() } else { self.shop.list.plugin(&n).is_some() }) { let _ = std::fs::remove_dir_all(f.path()); }
         }
+        // What another plugin of the same name has kept waits for that one to come back, but not what it had fetched: see `change_hands`.
+        for of in std::fs::read_dir(self.world.data.join("aside")).into_iter().flatten().flatten() { for f in std::fs::read_dir(of.path()).into_iter().flatten().flatten() { lighten(&f.path()); } }
     }
     fn task(&mut self, t: Task) -> Result<(), String> {
         if self.shop.tasks.is_none() {
             let (line, net, at): (Line, _, Address) = (self.line.clone(), (self.world.net)()?, self.world.shop.clone());
             self.shop.tasks = Some(shop::worker(at, net, move |n| line.tell(Msg::Shop(n))));
         }
-        self.shop.tasks.as_ref().and_then(|s| s.send(t).ok()).ok_or_else(|| { self.shop.tasks = None; "下载出错了，再试一次".to_string() })
+        self.shop.tasks.as_ref().and_then(|s| s.send(t).ok()).ok_or_else(|| { self.shop.tasks = None; "没能开始下载，重试一次".to_string() })
     }
 
     // ---- pictures of the games, by their makers
@@ -99,27 +106,28 @@ impl Program {
         (self.shop.looks, self.shop.looked) = (true, Some(Instant::now()));
         Ok(())
     }
-    /// By itself, unless the player does not want that.
+    /// By itself.
     pub(super) fn look_now_and_then(&mut self) {
-        if !self.kept.quiet && !std::mem::replace(&mut self.shop.painted, true) { self.fetch_art(); }
-        let old = self.shop.list.serial == 0 || now_ms().saturating_sub(self.kept.looked) > OLD_MS;
-        if self.shop.looked.is_none() && !self.kept.quiet && old && let Err(e) = self.look() { self.shop.why = Some(e); }
+        if !std::mem::replace(&mut self.shop.painted, true) { self.fetch_art(); }
+        let old = self.shop.list.serial == 0 || self.kept.with != version() || now_ms().saturating_sub(self.kept.looked) > OLD_MS;
+        if self.shop.looked.is_none() && old && let Err(e) = self.look() { self.shop.why = Some(e); }
     }
 
     // ---- what is new
 
-    /// What concerns this program.
-    fn own_notes(&self) -> Vec<&shop::Note> {
+    /// What concerns this kind of program, also of versions that it is not yet.
+    fn all_notes(&self) -> impl Iterator<Item = &shop::Note> {
         let kind = if self.world.phone { shop::PHONE } else { shop::PC };
-        self.shop.list.notes.iter().filter(|n| n.is_for(kind) && !shop::later(&n.program, version())).collect()
+        self.shop.list.told().into_iter().filter(move |n| n.is_for(kind))
     }
-    /// `quiet`: the player has seen all of it and does not want to see it again.
-    pub(super) fn notes(&self) -> Value {
-        let all = self.own_notes();
-        json!({ "all": all, "quiet": all.iter().all(|n| self.kept.read.contains(&n.id())) })
-    }
+    /// What this version brings, in a few words; a title with nothing but its number is none.
+    fn headline(&self, of: &str) -> Option<&str> { self.all_notes().find(|n| n.program == of && !n.title.contains(of)).map(|n| n.title.as_str()) }
+    pub(super) fn notes(&self) -> Value { let mut v = told(self.all_notes(), &self.kept.read, version()); if self.fresh() { v["quiet"] = json!(true); } v }
+    /// Whoever never had a list has nothing behind him that could have changed: all of it is as new as the program, and nothing opens by itself.
+    fn fresh(&self) -> bool { self.shop.list.serial == 0 && self.kept.looked == 0 && self.kept.read.is_empty() }
+    /// He has seen all that this program has, or wants to see it again. What a later version brings is new to him when he has it.
     pub(super) fn quiet_notes(&mut self, on: bool) {
-        self.kept.read = if on { self.own_notes().iter().map(|n| n.id()).collect() } else { BTreeSet::new() };
+        self.kept.read = if on { self.all_notes().filter(|n| !shop::later(&n.program, version())).map(|n| n.id()).collect() } else { BTreeSet::new() };
         self.keep();
     }
     pub(super) fn plaza_opened(&mut self) -> Result<(), String> {
@@ -135,167 +143,121 @@ impl Program {
     /// Whether the list has something later than what is there, or something for what cannot be used.
     fn newer(&self, id: &str) -> bool {
         let Some(p) = self.shop.list.plugin(id) else { return false };
-        match self.plugins.get(id).map(|f| &f.is) { None | Some(Err(_)) => true, Some(Ok(m)) => shop::later(&p.package.version, &m.version) }
+        match self.plugins.get(id).map(|f| &f.is) { None | Some(Err(_)) => true, Some(Ok(w)) => shop::later(&p.package.version, &w.is.version) }
     }
-    pub(super) fn is_on(&self, game: &str, id: &str) -> bool { !self.kept.games.get(game).is_some_and(|o| o.off.contains(id)) }
-    /// The plugin that brings the game, there or not.
-    fn by(&self, game: &str) -> Option<String> { self.bringer(game).map(|m| m.id.clone()).or_else(|| self.shop.list.game(game)?.by.clone()) }
-    /// All games, first those that are there, then as the list has them.
-    fn all_games(&self) -> Vec<(String, String)> {
-        let there = self.manifests().filter_map(|m| Some((m.game.as_ref()?.id.clone(), m.name.clone())));
-        let mut all: Vec<(String, String)> = there.collect();
-        for g in &self.shop.list.games { if !all.iter().any(|a| a.0 == g.id) { all.push((g.id.clone(), g.name.clone())); } }
+    /// All games, first those of which a plugin is there, then as the list has them.
+    pub(super) fn all_games(&self) -> Vec<(String, String)> {
+        let called = |g: &str| self.shop.list.game(g).map(|g| g.name.clone()).or_else(|| self.wholes().find(|w| w.game().id == g).map(|w| w.game().name.clone().unwrap_or(w.face().name.clone()))).unwrap_or_default();
+        // In the order of the list, whatever he has: a game keeps its place.
+        let mut all: Vec<(String, String)> = self.shop.list.games.iter().filter(|g| !g.packs.is_empty()).map(|g| (g.id.clone(), g.name.clone())).collect();
+        for (g, _) in self.windows() { if !all.iter().any(|a| a.0 == g) { let n = called(&g); all.push((g, n)); } }
         if self.world.phone { all.retain(|(g, _)| self.on_phones(g)); }
         all
     }
-    /// Whether the plugin that brings the game knows it on phones: the one that is there, or the one that would be fetched.
+    /// Whether a plugin knows the game on phones: one that is there, or one that would be fetched.
     fn on_phones(&self, game: &str) -> bool {
-        self.bringer(game).and_then(|m| m.game.as_ref()).is_some_and(|g| !g.window.apps.is_empty()) || self.by(game).and_then(|b| self.shop.list.plugin(&b)).is_some_and(|p| p.phone)
+        self.wholes().any(|w| w.game().id == game && !w.game().window.apps.is_empty()) || self.shop.list.game(game).is_some_and(|g| g.packs.iter().any(|p| self.shop.list.plugin(&p.id).is_some_and(|p| p.phone)))
     }
     /// The program that would take the place of this one.
     fn own(&self) -> &shop::Package { if self.world.phone { &self.shop.list.phone } else { &self.shop.list.program } }
-    /// The functions for a game: the id, whether it is new to the game itself. Those on the list, and what the player has put there himself.
-    fn offers(&self, game: &str) -> Vec<(String, bool)> {
-        let mut all: Vec<(String, bool)> = self.shop.list.game(game).map(|g| g.plugins.iter().map(|o| (o.id.clone(), o.trial)).collect()).unwrap_or_default();
-        for f in self.functions(game).into_iter().filter(|f| self.ours(f)) { if !all.iter().any(|a| a.0 == f) { all.push((f, false)); } }
-        all
-    }
-    /// Which plugins have to be fetched for this function to be there as the list has it.
-    fn lacks(&self, game: &str, id: &str) -> Vec<String> { self.by(game).into_iter().chain([id.to_string()]).filter(|p| self.newer(p)).collect() }
-    fn stands(&self, game: &str, id: &str) -> bool { self.by(game).is_some_and(|b| self.has(&b)) && self.has(id) && self.is_on(game, id) }
-    fn to_renew(&self) -> Vec<(String, String)> {
-        self.all_games().into_iter().flat_map(|(g, _)| self.offers(&g).into_iter().map(move |o| (g.clone(), o.0))).filter(|(g, f)| self.stands(g, f)).filter(|(g, f)| { let l = self.lacks(g, f); !l.is_empty() && l.iter().all(|p| self.fits(p)) }).collect()
-    }
+    fn to_renew(&self) -> Vec<String> { self.plugins.keys().filter(|p| self.ours(p) && self.newer(p) && self.fits(p)).cloned().collect() }
     fn fits(&self, id: &str) -> bool { self.shop.list.plugin(id).is_none_or(|p| p.fits()) }
     fn program_newer(&self) -> bool { self.world.program.is_some() && shop::later(&self.own().version, version()) }
 
     // ---- getting and removing
 
-    fn begin(&mut self, game: &str, id: &str, parts: Vec<String>) -> Result<(), String> {
-        let mut all = vec![];
-        for p in parts {
-            let (package, have) = if p == SELF { (Some(self.own().clone()), self.world.program.clone().unwrap_or_default()) }
-                else { (self.shop.list.plugin(&p).map(|x| x.package.clone()), self.plugins.get(&p).map_or_else(|| self.world.plugins.join(&p), |f| f.folder.clone())) };
-            let package = package.ok_or("插件广场里没有它")?;
-            all.push((p.clone(), package.size()));
-            if self.shop.work.contains_key(&p) { continue; }
-            let to = self.world.data.join("new").join(if p == SELF { PROGRAM } else { &p });
-            self.task(Task::Get { what: p.clone(), package, have, to })?;
-            self.shop.work.insert(p, 0);
-        }
-        self.shop.gets.retain(|g| (g.game.as_str(), g.id.as_str()) != (game, id));
-        self.shop.gets.push(Get { game: game.into(), id: id.into(), parts: all, why: None });
+    fn begin(&mut self, id: &str) -> Result<(), String> {
+        if self.shop.work.contains_key(id) { return Ok(()); }
+        let (package, have) = if id == SELF { (Some(self.own().clone()), self.world.program.clone().unwrap_or_default()) }
+            else { (self.shop.list.plugin(id).map(|x| x.package.clone()), self.plugins.get(id).map_or_else(|| self.world.plugins.join(id), |f| f.folder.clone())) };
+        let package = package.ok_or("这个插件已下架")?;
+        let (size, to) = (package.size(), self.world.data.join("new").join(if id == SELF { PROGRAM } else { id }));
+        let t = if id == SELF { self.bring(package, have, to) } else { Task::Get { what: id.into(), package, have, to } };
+        self.task(t)?;
+        self.shop.faults.remove(id);
+        self.shop.work.insert(id.into(), (0, size));
         Ok(())
     }
-    pub(super) fn get(&mut self, open: &mut Option<(Host, Open)>, game: &str, id: &str) -> Result<(), String> {
-        let parts = self.lacks(game, id);
-        if parts.iter().any(|p| !self.fits(p)) { return Err("先更新浮标".into()); }
-        // Only what was asked for, and only where: a plugin that comes to the PC would else begin in all games that it fits. What still
-        // comes counts as there, or two asked for at once would switch each other off.
-        let gets = || self.shop.gets.iter().filter(|g| !g.game.is_empty());
-        let asked = |game: &str, id: &str| gets().any(|g| g.game == game && g.id == id);
-        let mut off: Vec<(String, String)> = vec![];
-        if !self.has(id) {
-            let games: BTreeSet<String> = self.manifests().filter_map(|m| Some(m.game.as_ref()?.id.clone())).chain(gets().map(|g| g.game.clone())).collect();
-            off.extend(games.into_iter().filter(|g| g != game && !asked(g, id)).map(|g| (g, id.to_string())));
-        }
-        if !self.by(game).is_some_and(|b| self.has(&b)) {
-            let all: BTreeSet<String> = self.manifests().filter(|m| m.game.is_none()).map(|m| m.id.clone()).chain(gets().map(|g| g.id.clone())).collect();
-            off.extend(all.into_iter().filter(|i| i != id && !asked(game, i)).map(|i| (game.to_string(), i)));
-        }
-        for (g, i) in off { self.of(&g).off.insert(i); }
-        self.of(game).off.remove(id);
-        self.keep();
-        if parts.is_empty() {
-            if let Some((h, o)) = open && o.game == game && !h.hub().slots.contains_key(id) { self.add(h, o, id); }
-            return Ok(());
-        }
-        self.begin(game, id, parts)
+    pub(super) fn get(&mut self, id: &str) -> Result<(), String> {
+        if !self.newer(id) { return Ok(()); }
+        if !self.fits(id) { return Err("先更新 Buoy".into()); }
+        // Who fetches it wants it.
+        if !self.has(id) && self.kept.plugins.get_mut(id).is_some_and(|a| std::mem::take(&mut a.off)) { self.keep(); }
+        self.begin(id)
     }
-    /// All plugins that have something later, or the program, which begins anew then.
-    pub(super) fn renew(&mut self, open: &mut Option<(Host, Open)>, program: bool) -> Result<(), String> {
-        if program { return if self.program_newer() { self.begin("", "", vec![SELF.into()]) } else { Ok(()) }; }
-        for (g, f) in self.to_renew() { self.get(open, &g, &f)?; }
+    /// All plugins that have something later, or the program, which begins anew then. `free`: the program this once not over Mirror 酱.
+    pub(super) fn renew(&mut self, program: bool, free: bool) -> Result<(), String> {
+        if program {
+            if !self.program_newer() || self.shop.work.contains_key(SELF) { return Ok(()); }
+            (self.mirror.brings, self.mirror.fault) = (!free && self.mirror.takes().is_some(), None);
+            return self.begin(SELF);
+        }
+        for p in self.to_renew() { self.get(&p)?; }
         Ok(())
     }
-    /// Takes a function out of a game, and with the last one the game. What the player has done in it stays.
-    pub(super) fn remove(&mut self, open: &mut Option<(Host, Open)>, game: &str, id: &str) -> Result<(), String> {
-        self.of(game).off.insert(id.into());
-        if let Some((h, o)) = open.as_mut().filter(|o| o.1.game == game) { h.remove(id); o.faults.remove(id); o.seen.retain(|k, _| k.0 != id); }
-        let mut away = vec![];
-        self.lighten(game, id);
-        if !self.functions(game).iter().any(|f| self.is_on(game, f)) && let Some(b) = self.bringer(game).map(|m| m.id.clone()) {
-            if open.as_ref().is_some_and(|o| o.1.game == game) { self.close(open); }
-            self.lighten(game, &b);
-            away.push(b);
-        }
-        let used = self.manifests().filter_map(|m| m.game.as_ref().filter(|_| !away.contains(&m.id))).any(|g| self.is_on(&g.id, id) && self.functions(&g.id).iter().any(|f| f == id));
-        if !used { away.push(id.into()); }
+    pub(super) fn use_it(&mut self, open: &mut Option<Open>, id: &str, on: bool) {
+        self.about(id).off = !on;
         self.keep();
-        // What the list does not have may be the only copy there is.
-        let mut done = Ok(());
-        for p in away.iter().filter(|p| self.shop.list.plugin(p).is_some()) {
-            if let Some(f) = self.plugins.get(p) { done = done.and(std::fs::remove_dir_all(&f.folder).map_err(|e| format!("{}: {e}", f.folder.display()))); }
-        }
-        self.scan();
+        if on { self.take_seat(open, id); } else { self.leave(open, id); }
+    }
+    /// What the player has done in it stays. One that the list does not have may be the only copy there is: it is moved away and not destroyed.
+    pub(super) fn remove(&mut self, open: &mut Option<Open>, id: &str) -> Result<(), String> {
+        let Some(folder) = self.plugins.get(id).map(|f| f.folder.clone()) else { return Ok(()) };
+        self.leave(open, id);
+        lighten(&self.state(id));
+        let done = if self.ours(id) && self.shop.list.plugin(id).is_some() { std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display())) } else {
+            let away = self.world.data.join("deleted").join(id);
+            let _ = std::fs::remove_dir_all(&away);
+            shop::put_folder(&folder, &away)
+        }.map_err(|e| self.instead("没删掉，再试一次", id, e));
+        self.shop.faults.remove(id);
+        self.forget_guest(id);
+        self.scan_again(open);
+        // It is still there, and goes on.
+        if done.is_err() { self.take_seat(open, id); }
         done
-    }
-    /// What can be fetched or made again.
-    pub(super) fn lighten(&self, game: &str, id: &str) {
-        let at = self.state(game).join(id);
-        let _ = std::fs::remove_dir_all(at.join("data"));
-        let _ = std::fs::remove_file(at.join("compiled.bin"));
     }
 
     // ---- data that changes in place
 
-    /// If this game is open: closes it, to go on with it later just as it was.
-    pub(super) fn pause(&mut self, open: &mut Option<(Host, Open)>, game: &str, also_guided: bool) -> Option<(String, bool)> {
-        let own = open.as_ref().filter(|o| o.1.game == game).map(|o| (o.1.game.clone(), o.1.on.load(Relaxed))).filter(|o| also_guided || !o.1)?;
-        self.close(open);
-        Some(own)
-    }
-    pub(super) fn go_on(&mut self, open: &mut Option<(Host, Open)>, own: Option<(String, bool)>) -> Result<(), String> {
-        let Some((game, on)) = own else { return Ok(()) };
-        self.enter(open, &game)?;
-        if let Some((_, o)) = open { o.on.store(on, Relaxed); self.world.guides.store(on, Relaxed); }
-        Ok(())
-    }
-    /// The files a plugin has fetched for this game.
-    fn data_of(&self, game: &str, m: &Manifest) -> Files {
-        let at = self.state(game).join(&m.id);
+    /// The files that a part of a plugin has fetched.
+    pub(super) fn data_of(&self, id: &str, m: &Manifest) -> Files {
+        let at = self.state(id).join(&m.id);
         let mut settings: BTreeMap<String, String> = m.setting.iter().filter_map(|s| Some((s.id.clone(), s.text()?))).collect();
         settings.extend(std::fs::read(at.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<BTreeMap<String, String>>(&b).ok()).unwrap_or_default());
-        let folder = self.plugins.get(&m.id).map(|f| f.folder.clone()).unwrap_or_default();
+        let folder = self.plugins.get(id).and_then(|f| { let w = f.is.as_ref().ok()?; w.manifests().position(|p| p.id == m.id).and_then(|i| w.folders(&f.folder).nth(i)) }).unwrap_or_default();
         Files::new(folder, &m.sources(&settings), at.join("data"))
     }
     /// Asks its authors for data that changes in place: when it is old, when the plugin now asks for something else, or because the player wants it.
-    pub(super) fn data_again(&mut self, game: &str, id: &str, now: bool) -> Result<(), String> {
-        let key = (game.to_string(), id.to_string());
-        if self.shop.data.get(&key).is_some_and(|why| why.is_none()) || !now && self.kept.quiet { return Ok(()); }
-        let Some(m) = self.plugins.get(id).and_then(|f| f.is.as_ref().ok()).filter(|m| m.data.iter().any(|d| d.live)) else { return Ok(()) };
-        if self.kept.games.get(game).and_then(|o| o.fetch.get(id)) != Some(&true) { return Ok(()); }
-        let Some((all, when, other)) = self.data_of(game, m).live() else { return Ok(()) };
-        if !now && !other && when.elapsed().is_ok_and(|e| e < DATA_OLD) { return Ok(()); }
-        self.task(Task::Data { what: format!("{game}/{id}"), all, to: self.world.data.join("new").join(format!("data-{game}-{id}")) })?;
-        self.shop.data.insert(key, None);
+    pub(super) fn data_again(&mut self, id: &str, now: bool) -> Result<(), String> {
+        if self.about(id).fetch != Some(true) || self.shop.data.get(id).is_some_and(|why| why.is_none()) { return Ok(()); }
+        let Some(w) = self.whole(id) else { return Ok(()) };
+        let mut all = vec![];
+        for m in w.manifests().filter(|m| m.data.iter().any(|d| d.live)) {
+            let Some((files, when, other)) = self.data_of(id, m).live() else { continue };
+            if now || other || when.elapsed().is_ok_and(|e| e >= DATA_OLD) { all.extend(files); }
+        }
+        if all.is_empty() { return Ok(()); }
+        self.task(Task::Data { what: id.into(), all, to: self.world.data.join("new").join(format!("data-{id}")) })?;
+        self.shop.data.insert(id.into(), None);
         Ok(())
     }
     /// For the page: when it was asked for, whether it is being asked for now, and why that failed.
-    pub(super) fn data_state(&self, game: &str, m: &Manifest) -> Value {
+    pub(super) fn data_state(&self, id: &str, m: &Manifest) -> Value {
         if !m.data.iter().any(|d| d.live) { return Value::Null; }
-        let Some((_, when, _)) = self.data_of(game, m).live() else { return Value::Null };
-        let s = self.shop.data.get(&(game.to_string(), m.id.clone()));
+        let Some((_, when, _)) = self.data_of(id, m).live() else { return Value::Null };
+        let s = self.shop.data.get(id);
         json!({ "at": when.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64), "busy": s.is_some_and(|w| w.is_none()), "why": s.cloned().flatten() })
     }
 
     // ---- what the thread that fetches says
 
-    pub(super) fn news(&mut self, open: &mut Option<(Host, Open)>, n: News) -> Result<(), String> {
+    pub(super) fn news(&mut self, open: &mut Option<Open>, n: News) -> Result<(), String> {
         self.world.journal.say_if(|| match &n {
             News::List(Ok((i, _))) => Some(format!("the plaza has list {}", i.serial)), News::List(Err(e)) => Some(format!("! the plaza: {e}")),
-            News::Data { what, new: Ok(n) } => Some(format!("data {what}: {} files are new", n.len())), News::Data { what, new: Err(e) } => Some(format!("! data {what}: {e}")),
+            News::Data { what, new: Ok(n) } => Some(std::iter::once(format!("data {what}: {} files are new", n.files.len())).chain(n.silent.iter().map(|e| format!("a spare source: {e}"))).collect::<Vec<_>>().join("; ")), News::Data { what, new: Err(e) } => Some(format!("! data {what}: {e}")),
             News::Art { game, got: Ok(f) } => Some(format!("the picture {f} of {game} fetched")), News::Art { game, got: Err(e) } => Some(format!("! no picture of {game}: {e}")),
+            News::Mirror { got: Ok(_), .. } => Some("Mirror: the key is good".into()), News::Mirror { got: Err(f), .. } => Some(format!("! Mirror: {}: {}", f.kind.id(), f.why)),
             News::Coming { .. } => None, News::Failed { what, why } => Some(format!("! {} could not be fetched: {why}", if what == SELF { "the program" } else { what })), News::Here { what, version, .. } => Some(format!("{} {version} fetched", if what == SELF { "the program" } else { what })),
         });
         match n {
@@ -304,9 +266,15 @@ impl Program {
                 match r {
                     Ok((i, text)) => {
                         self.shop.why = None;
+                        let first = self.fresh();
+                        if i.serial >= self.shop.list.serial { files::put(&self.file(), &text).map_err(|e| self.unsaved("the plaza's list", e))?; self.shop.list = i; }
                         self.kept.looked = now_ms();
-                        if i.serial >= self.shop.list.serial { files::put(&self.file(), &text)?; self.shop.list = i; }
-                        self.keep();
+                        // A new program brings its plugins along: its page has buttons of which an older plugin knows nothing. Until all have come,
+                        // and as long as the list is older than this program, it looks at each start.
+                        let behind = self.kept.with != version();
+                        if behind && self.to_renew().is_empty() && !shop::later(version(), &self.own().version) { self.kept.with = version().into(); }
+                        if first { self.quiet_notes(true); } else { self.keep(); }
+                        if behind { self.renew(false, false)?; }
                         self.fetch_art();
                     }
                     Err(e) => self.shop.why = Some(e),
@@ -318,97 +286,129 @@ impl Program {
                 if let Ok(f) = got && let Some(old) = self.shop.art.insert(game, f.clone()) && old != f { let _ = std::fs::remove_file(self.pictures().join(old)); }
                 Ok(())
             }
-            News::Data { what, new } => {
-                let Some((game, id)) = what.split_once('/') else { return Ok(()) };
-                let key = (game.to_string(), id.to_string());
-                let new = match new { Ok(n) => n, Err(e) => { self.shop.data.insert(key, Some(e)); return Ok(()) } };
-                self.shop.data.remove(&key);
-                if let Ok(m) = self.plugins.get(id).map_or(Err(()), |f| f.is.as_ref().map_err(|_| ())) && let files = self.data_of(game, m) && let Some((all, ..)) = files.live() {
+            News::Data { what: id, new } => {
+                let new = match new { Ok(n) => n, Err(e) => { self.shop.data.insert(id, Some(e)); return Ok(()) } };
+                self.shop.data.remove(&id);
+                for files in self.whole(&id).into_iter().flat_map(|w| w.manifests()).map(|m| self.data_of(&id, m)) {
+                    let Some((all, ..)) = files.live() else { continue };
                     files.asked();
                     // As old as this answer, also what has not changed.
-                    for f in all { if let Ok(f) = std::fs::File::options().write(true).open(&f.to) { let _ = f.set_modified(std::time::SystemTime::now()); } }
+                    for f in all.into_iter().flat_map(|l| l.files) { if let Ok(f) = std::fs::File::options().write(true).open(&f.to) { let _ = f.set_modified(std::time::SystemTime::now()); } }
                 }
-                if new.is_empty() { return Ok(()); }
-                let own = self.pause(open, game, true);
-                let done = new.iter().try_for_each(|(from, to)| std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display())));
-                self.go_on(open, own).and(done)
+                if new.files.is_empty() { return Ok(()); }
+                self.without(open, &id, |_| new.files.iter().try_for_each(|(from, to)| std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display())))).map_err(|e| self.unkept(&format!("data {id}"), e))
             }
-            News::Coming { what, bytes } => { if let Some(b) = self.shop.work.get_mut(&what) { *b = bytes; } Ok(()) }
+            News::Coming { what, bytes } => { if let Some(b) = self.shop.work.get_mut(&what) { b.0 = bytes; } Ok(()) }
+            News::Mirror { key, got, renews } => self.mirror_said(&key, got, renews),
             News::Failed { what, why } => { self.failed(&what, why); Ok(()) }
             News::Here { what, version, folder } => {
                 let r = if what == SELF { self.replace(&folder) } else { self.settle(open, &what, &version, &folder) };
                 self.shop.work.remove(&what);
                 if let Err(e) = r { self.failed(&what, e); }
-                let work = &self.shop.work;
-                self.shop.gets.retain(|g| g.why.is_some() || g.parts.iter().any(|p| work.contains_key(&p.0)));
                 Ok(())
             }
         }
     }
     fn failed(&mut self, what: &str, why: String) {
         self.shop.work.remove(what);
-        for g in self.shop.gets.iter_mut().filter(|g| g.parts.iter().any(|p| p.0 == what)) { g.why = Some(why.clone()); }
+        self.shop.faults.insert(what.into(), why);
     }
+    pub(super) fn failed_program(&mut self, why: &str) { self.failed(SELF, why.into()); }
+    /// Another line or another key: why the program did not come before no longer counts.
+    pub(super) fn forget_failure(&mut self) { self.mirror.fault = None; self.shop.faults.remove(SELF); }
     fn replace(&mut self, new: &Path) -> Result<(), String> {
         let into = self.world.program.clone().ok_or("no program")?;
         let names: Vec<String> = self.own().files.iter().map(|f| f.name.clone()).collect();
         shop::put_files(new, &names, &into)?;
         (self.world.again)()
     }
-    fn settle(&mut self, open: &mut Option<(Host, Open)>, id: &str, version: &str, new: &Path) -> Result<(), String> {
-        let m = std::fs::read_to_string(new.join("plugin.toml")).map_err(|e| e.to_string()).and_then(|t| Manifest::read(&t, For::Player))?;
-        if m.id != id || m.version != version { return Err(format!("{} {} instead of {id} {version}", m.id, m.version)); }
+    fn settle(&mut self, open: &mut Option<Open>, id: &str, version: &str, new: &Path) -> Result<(), String> {
+        let w = Whole::at(new, For::Player)?;
+        if w.is.id != id || w.is.version != version { return Err(format!("{} {} instead of {id} {version}", w.is.id, w.is.version)); }
         let to = self.plugins.get(id).map_or_else(|| self.world.plugins.join(id), |f| f.folder.clone());
-        // A game that is open begins anew with its plugin.
-        let game = open.as_ref().map(|o| o.1.game.clone()).filter(|g| self.bringer(g).is_some_and(|b| b.id == id));
-        let own = game.and_then(|g| self.pause(open, &g, true));
-        let print = self.origins.print(new)?;
-        let origin = Origin { from: Via::Ours, print, since: self.origins.get(id).filter(|o| o.from == Via::Ours).map_or_else(now_ms, |o| o.since), deeds: Deeds::of(&m), ..Origin::default() };
-        // Without it the next look would take it for something that somebody has put there.
+        let print = self.origins.print(new, &w)?;
+        let origin = Origin { from: Via::Ours, print, since: self.origins.get(id).filter(|o| o.from == Via::Ours).map_or_else(now_ms, |o| o.since), deeds: Deeds::of(&w), ..Origin::default() };
+        self.leave(open, id);
+        // Without its origin the next look would take it for something that somebody has put there.
         let r = shop::put_folder(new, &to).and_then(|()| self.settled(id, &origin));
-        self.scan();
-        if own.is_some() { self.go_on(open, own)?; } else if let Some((h, o)) = open && r.is_ok() && self.functions(&o.game).iter().any(|f| f == id) && self.is_on(&o.game, id) {
-            self.add(h, o, id);
-        }
+        self.scan_again(open);
+        self.take_seat(open, id);
         r
     }
 
     // ---- what the page knows
 
+    /// How large it is, how far it has come, and why it did not.
+    fn coming(&self, id: &str, size: u64) -> (u64, Option<f64>, Option<&String>) {
+        (size, self.shop.work.get(id).map(|(got, of)| if *of > 0 { (*got).min(*of) as f64 / *of as f64 } else { 0.0 }), self.shop.faults.get(id))
+    }
+    /// The plugins for a game: those on the list, and what else he has.
+    pub(super) fn offers(&self, game: &str) -> Vec<Value> {
+        let listed: Vec<&shop::Offer> = self.shop.list.game(game).into_iter().flat_map(|g| &g.packs).filter(|p| !self.world.phone || self.has(&p.id) || self.shop.list.plugin(&p.id).is_some_and(|p| p.phone)).collect();
+        let more = self.of_game(game).into_iter().filter(|p| listed.iter().all(|l| l.id != *p));
+        let all: Vec<(String, Vec<String>)> = listed.iter().map(|l| (l.id.clone(), l.tags.clone())).chain(more.map(|p| { let tags = self.whole(&p).map(|w| w.is.tags.clone()).unwrap_or_default(); (p, tags) })).collect();
+        all.into_iter().map(|(id, tags)| {
+            let (is, entry) = (self.whole(&id).map(|w| &w.is), self.shop.list.plugin(&id));
+            let (size, done, why) = self.coming(&id, entry.map_or(0, |p| p.package.size()));
+            let name = is.map(|m| &m.name).or(entry.map(|p| &p.name)).unwrap_or(&id);
+            let about = self.kept.plugins.get(&id).cloned().unwrap_or_default();
+            json!({ "id": id, "name": name, "tags": tags, "there": is.is_some(), "on": is.is_some() && !about.off, "ours": entry.is_some() || self.ours(&id), "new": is.is_some() && self.newer(&id), "size": size, "done": done, "why": why, "early": !self.fits(&id), "version": is.map(|m| &m.version), "home": about.home.first() })
+        }).collect()
+    }
     pub(super) fn plaza(&self) -> Value {
         let s = &self.shop;
-        let how = |game: &str, id: &str, parts: &[String]| {
-            let g = s.gets.iter().find(|g| g.game == game && g.id == id);
-            let size: u64 = parts.iter().filter_map(|p| if p == SELF { Some(self.own().size()) } else { s.list.plugin(p).map(|p| p.package.size()) }).sum();
-            // Another function may already be waiting for the same plugin.
-            let coming = g.is_some_and(|g| g.why.is_none()) || self.stands(game, id) && parts.iter().any(|p| s.work.contains_key(p));
-            let all: Vec<(String, u64)> = g.filter(|g| g.why.is_none()).map(|g| g.parts.clone()).unwrap_or_default();
-            let (sum, got) = all.iter().fold((0, 0), |(a, b), (p, n)| (a + n, b + s.work.get(p).map_or(*n, |w| (*w).min(*n))));
-            (size, coming.then(|| if sum > 0 { got as f64 / sum as f64 } else { 0.0 }), g.and_then(|g| g.why.clone()))
-        };
-        // A game for which there is nothing to have is not shown.
-        let games: Vec<Value> = self.all_games().into_iter().filter_map(|(game, name)| {
-            let by = self.by(&game);
-            let plugins: Vec<Value> = self.offers(&game).into_iter().map(|(id, trial)| {
-                let parts = self.lacks(&game, &id);
-                let (size, done, why) = how(&game, &id, &parts);
-                let is = self.plugins.get(&id).map(|f| &f.is);
-                let name = match is { Some(Ok(m)) => m.name.clone(), _ => s.list.plugin(&id).map_or(id.clone(), |p| p.name.clone()) };
-                let there = self.stands(&game, &id);
-                let versions: Vec<String> = by.iter().chain([&id]).filter_map(|p| Some(format!("{p} {}", self.plugins.get(p)?.is.as_ref().ok()?.version))).collect();
-                let tags = s.list.game(&game).and_then(|g| g.plugins.iter().find(|o| o.id == id)).map(|o| o.tags.clone()).unwrap_or_default();
-                json!({ "id": id, "name": name, "trial": trial, "tags": tags, "there": there, "new": there && !parts.is_empty(), "size": size, "done": done, "why": why, "early": parts.iter().any(|p| !self.fits(p)),
-                    "listed": s.list.plugin(&id).is_some(), "versions": versions.join(" · ") })
-            }).collect();
-            let (picture, eye) = self.art(&game).unzip();
-            (!plugins.is_empty()).then(|| json!({ "id": game, "name": name, "picture": picture, "eye": eye, "color": self.shop.list.game(&game).and_then(|g| g.color.clone()), "there": self.bringer(&game).is_some(), "plugins": plugins }))
-        }).collect();
         let bad: Vec<Value> = self.plugins.iter().filter_map(|(n, f)| Some(json!({ "id": n, "name": if f.name.is_empty() { n } else { &f.name }, "why": f.is.as_ref().err()?, "known": !f.name.is_empty() }))).collect();
-        let (size, done, why) = how("", "", &[SELF.to_string()]);
+        let (size, done, why) = self.coming(SELF, self.own().size());
         let new = self.program_newer();
-        json!({ "looks": s.looks, "known": s.list.serial > 0, "why": s.why, "quiet": self.kept.quiet, "games": games, "bad": bad, "news": self.to_renew().len(),
-            "program": { "version": version(), "new": new.then_some(&self.own().version), "size": size, "done": done, "why": why } })
+        let by = if done.is_some() || why.is_some() { self.mirror.brings } else { self.mirror.takes().is_some() };
+        json!({ "looks": s.looks, "known": s.list.serial > 0, "why": s.why, "bad": bad, "mirror": self.mirror_state(), "news": self.to_renew().len(),
+            "program": { "version": version(), "new": new.then_some(&self.own().version), "says": new.then(|| self.headline(&self.own().version)).flatten(), "size": size, "done": done, "why": why, "by": if by { "mirror" } else { "free" }, "fault": self.mirror.fault.map(|k| k.id()) } })
     }
 }
 
+/// The notes for the page, the newest first. `read`: he does not want to see this one again. `later`: it is of a version that this program
+/// is not yet, and is nothing unread until it is. `quiet`: of what this program has, he has seen all.
+fn told<'a>(notes: impl Iterator<Item = &'a shop::Note>, read: &BTreeSet<String>, version: &str) -> Value {
+    let mut quiet = true;
+    let all: Vec<Value> = notes.map(|n| {
+        let (later, seen) = (shop::later(&n.program, version), read.contains(&n.id()));
+        quiet &= later || seen;
+        let mut v = json!(n);
+        v["read"] = json!(seen);
+        if later { v["later"] = json!(true); }
+        v
+    }).collect();
+    json!({ "all": all, "quiet": quiet })
+}
+
 pub(super) fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unread is what this program has and he has not put away: not what a later version will bring, and nothing where there is nothing.
+    #[test]
+    fn what_counts_as_unread() {
+        let note = |program: &str, title: &str| shop::Note { program: program.into(), title: title.into(), date: "2026-12-31".into(), text: vec!["a".into()], ..Default::default() };
+        let (later, own, word) = (note("0.4.2", "Buoy 0.4.2"), note("0.4.0", "Buoy 0.4.0"), note("", "to all"));
+        let all = [later.clone(), own.clone(), word.clone()];
+        let of = |read: &[&shop::Note]| told(all.iter(), &read.iter().map(|n| n.id()).collect::<BTreeSet<_>>(), "0.4.0");
+        let v = of(&[]);
+        assert_eq!((&v["quiet"], &v["all"][0]["later"], &v["all"][1]["later"], &v["all"][0]["title"]), (&json!(false), &json!(true), &Value::Null, &json!("Buoy 0.4.2")), "the later one is told, first, and marked");
+        assert_eq!(v["all"].as_array().unwrap().iter().map(|n| n["read"] == true).collect::<Vec<_>>(), [false; 3]);
+        assert_eq!(of(&[&own])["quiet"], false, "a word to all is unread too");
+        let v = of(&[&own, &word]);
+        assert_eq!((&v["quiet"], &v["all"][0]["read"], &v["all"][1]["read"], &v["all"][2]["read"]), (&json!(true), &json!(false), &json!(true), &json!(true)), "the later one does not count");
+        assert_eq!(of(&[&later])["quiet"], false, "and having put that one away says nothing of the rest");
+        // The same list in the program that it was later for: now it is his, and unread.
+        let v = told(all.iter(), &[own.id(), word.id()].into(), "0.4.2");
+        assert_eq!((&v["quiet"], &v["all"][0]["later"], &v["all"][0]["read"]), (&json!(false), &Value::Null, &json!(false)));
+        // A line that was mended is the same note; another title or date is another.
+        let mended = shop::Note { text: vec!["b".into()], new: vec![shop::Change { of: "地图".into(), text: "b".into() }], ..own.clone() };
+        let v = told([&mended].into_iter(), &[own.id()].into(), "0.4.0");
+        assert_eq!((&v["quiet"], &v["all"][0]["new"][0]["of"]), (&json!(true), &json!("地图")), "groups go to the page as they are");
+        assert_eq!(told([&note("0.4.0", "Buoy 0.4.0 再说一次")].into_iter(), &[own.id()].into(), "0.4.0")["quiet"], false);
+        assert_eq!(told(std::iter::empty(), &BTreeSet::new(), "0.4.0"), json!({ "all": [], "quiet": true }), "nothing known, nothing to open");
+    }
+}

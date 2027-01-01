@@ -1,7 +1,7 @@
 //! A plugin's package from the newest release of its repository on GitHub, without an account and without GitHub's API, which counts and
 //! wants to know who asks.
 //!
-//! GitHub hands a file over by sending the asker on, twice. That is followed here and nowhere else, and only to GitHub's own servers.
+//! GitHub hands a file over by sending the asker on, twice. That is followed here, and only to GitHub's own servers; the only other place that follows is `mirror.rs`.
 
 use crate::contract;
 use crate::files::Net;

@@ -1,6 +1,16 @@
 places/anomaly.json	src/data/locations/anomaly.json
 places/bettermap-monster-0c4aba1eb7494cd58cba.json	src/data/locations/bettermap-monster-0c4aba1eb7494cd58cba.json
 places/bettermap-monster-3cd5ff1b9b1be95b2cfd.json	src/data/locations/bettermap-monster-3cd5ff1b9b1be95b2cfd.json
+places/boss-05.json	src/data/locations/boss-05.json
+places/boss-07.json	src/data/locations/boss-07.json
+places/boss-08.json	src/data/locations/boss-08.json
+places/boss-09.json	src/data/locations/boss-09.json
+places/boss-10.json	src/data/locations/boss-10.json
+places/boss-15.json	src/data/locations/boss-15.json
+places/boss-19.json	src/data/locations/boss-19.json
+places/boss-26.json	src/data/locations/boss-26.json
+places/boss-33.json	src/data/locations/boss-33.json
+places/boss-36.json	src/data/locations/boss-36.json
 places/cardboard-castle.json	src/data/locations/cardboard-castle.json
 places/category-010.json	src/data/locations/category-010.json
 places/category-014.json	src/data/locations/category-014.json
@@ -19,6 +29,7 @@ places/fish-banner.json	src/data/locations/fish-banner.json
 places/flycar-checkin.json	src/data/locations/flycar-checkin.json
 places/furniture.json	src/data/locations/furniture.json
 places/gift-21.json	src/data/locations/gift-21.json
+places/headless-rider.json	src/data/locations/headless-rider.json
 places/hug-vine.json	src/data/locations/hug-vine.json
 places/hunter-guide.json	src/data/locations/hunter-guide.json
 places/lost-wallet.json	src/data/locations/lost-wallet.json
@@ -29,6 +40,7 @@ places/mosquito.json	src/data/locations/mosquito.json
 places/nonos.json	src/data/locations/nonos.json
 places/oracle-stone.json	src/data/locations/oracle-stone.json
 places/phonebooth.json	src/data/locations/phonebooth.json
+places/pinkpaw.json	src/data/locations/pinkpaw.json
 places/pop.json	src/data/locations/pop.json
 places/possessed.json	src/data/locations/possessed.json
 places/rain-man.json	src/data/locations/rain-man.json
@@ -41,3 +53,4 @@ places/towboat.json	src/data/locations/towboat.json
 places/tower.json	src/data/locations/tower.json
 places/vending-spirit.json	src/data/locations/vending-spirit.json
 places/wind-cave.json	src/data/locations/wind-cave.json
+places/witch.json	src/data/locations/witch.json

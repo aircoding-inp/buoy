@@ -1,0 +1,45 @@
+/* The light pages. The window itself is the ground: pale in the colours of the game, with its art let in on one side and melting into it, and on it the
+   one thing that the page is about. No sheet, no frame around it. stage() in nav.js makes it; .lit stands on #win for all of them.
+   --ma and --mc where the art begins from the left and is whole, --mt and --mb where it pales below and ends, in shares. A page sets them on .scene. */
+#win.lit{background:linear-gradient(170deg,rgb(var(--pa)),rgb(var(--pb)))}
+.scene{position:absolute;top:0;bottom:0;left:calc(0px - var(--cl,0px));right:calc(0px - var(--cr,0px));overflow:hidden;pointer-events:none;-webkit-mask:linear-gradient(180deg,#000 var(--mt,46%),transparent var(--mb,74%));mask:linear-gradient(180deg,#000 var(--mt,46%),transparent var(--mb,74%))}
+.scene i{position:absolute;top:0;right:0;bottom:0;left:0;-webkit-mask:linear-gradient(100deg,transparent var(--ma,27%),#000 var(--mc,54%));mask:linear-gradient(100deg,transparent var(--ma,27%),#000 var(--mc,54%));background-repeat:no-repeat}
+.tall .scene i{-webkit-mask:none;mask:none}
+/* Under the heading and the window's own buttons the art is pale, so that ink can be read on it. */
+.scene::after{content:"";position:absolute;top:0;right:0;left:0;height:20%;background:radial-gradient(190px 100px at 96% 20%,rgb(var(--pa)/.85),rgb(var(--pa)/0)),linear-gradient(180deg,rgb(var(--pa)/.86),rgb(var(--pa)/0))}
+/* heading: upright at the left; on a phone level beside the arrow */
+.lit .nav h1{left:26px;top:88px;font-size:48px}
+.lit.tall .nav{right:0;bottom:auto;width:auto;height:64px}.lit.tall .nav .ic{left:8px;top:12px}.lit.tall .nav h1{left:54px;top:18px;writing-mode:horizontal-tb;font-size:29px}
+/* what is shown of many: words in one line, the present one large */
+.tabs{position:absolute;left:calc(var(--pad) + var(--cl,0px));top:20px;height:40px;display:flex;align-items:baseline;z-index:21;white-space:nowrap}.tabs button{height:40px;font-weight:700;font-size:17px;margin-right:24px;opacity:.86}.tabs button:hover{opacity:1}.tabs .on{font-weight:900;font-size:27px;opacity:1}
+/* A finger needs more than the word. */.tall .tabs{left:11px;top:56px;height:56px}.tall .tabs button{min-width:46px;height:46px;margin-right:0;padding:0 9px;font-size:16px}.tall .tabs .on{font-size:22px}
+/* the window's own buttons, without a ground */
+.lit #tools{color:rgb(var(--in));top:14px}.lit #tools .ic{opacity:1;filter:none}.lit #tools .ic:hover{color:inherit;background:rgb(var(--in)/.08)}
+/* the one main action: a yellow pill, and here a pill only */
+.lit .go,.dlg .go{background:var(--go);color:rgb(var(--in))}
+.lit .go,.dlg .go{box-shadow:0 6px 16px rgb(var(--in)/.16);transition:filter .16s,transform .16s}.lit .go.red,.dlg .go.red{background:var(--red);color:#fff}.lit .go:disabled{background:rgb(var(--in)/.1);color:rgb(var(--in)/.75);box-shadow:none}
+/* one of a few, and what is written in */
+
+.fld{display:flex;align-items:center;height:44px;padding:0 18px;border-radius:22px;background:rgb(var(--in)/.09);font-weight:700;font-size:17px;white-space:nowrap}.fld input{flex:1;width:0;height:44px;font-weight:700;user-select:text;-webkit-user-select:text}.fld input:focus-visible{outline:0}.fld input::-ms-reveal{display:none}.fld:focus-within{box-shadow:inset 0 0 0 2px rgb(var(--in)/.55)}.fld b{margin-left:12px;font-size:15px}.fld.bad{box-shadow:inset 0 0 0 2px var(--red)}.fld.bad b{color:var(--red)}
+/* on or off; the sign on the knob says what it does */
+.swt{display:flex;align-items:center;min-height:42px;font-weight:700;font-size:17px;white-space:nowrap}.swt i{position:relative;flex:none;width:48px;height:28px;margin-right:10px;border-radius:14px;background:rgb(var(--in)/.5);transition:background .16s}.swt i svg{position:absolute;left:3px;top:3px;width:22px;height:22px;padding:4px;border-radius:50%;background:#fff;color:rgb(var(--in)/.7);transition:transform .16s}.swt.on i{background:rgb(var(--in))}.swt.on i svg{transform:translateX(20px);color:rgb(var(--in))}.swt:hover i{background:rgb(var(--in)/.62)}.swt.on:hover i{background:rgb(var(--in)/.86)}.swt:focus-visible{border-radius:14px}.swt small{margin-left:10px;font-size:15px}.tall .swt{min-height:46px}
+/* the name of a page that is a picture all over, and that of the other one */
+
+/* the program itself: air() in nav.js */
+.air{position:absolute;top:0;bottom:-2px;left:calc(0px - var(--cl,0px));right:calc(0px - var(--cr,0px));overflow:hidden;background:#fffaf4 linear-gradient(180deg,#62abf9,#93c8fd 55%,#d9edff) no-repeat;pointer-events:none}.air svg{position:absolute;top:0;left:0;width:100%;height:100%}.hr{position:absolute;height:auto}
+.cfg0{position:absolute;left:var(--pad);top:92px;bottom:98px;width:426px;display:flex;flex-direction:column;color:rgb(38 42 94)}.cfg0 h2{font-weight:900;font-size:92px;line-height:1;letter-spacing:-.01em;white-space:nowrap}.cfg0 h2.long{font-size:46px;line-height:1.25;white-space:normal}.vs0{display:flex;flex-wrap:wrap;align-items:baseline}.vs0 h2{margin-right:20px}.vs0 p{margin-top:8px;font-weight:700;font-size:18px;opacity:.86}.acts{display:flex;flex-wrap:wrap;align-items:center;margin-top:22px}.acts>*{margin:0 12px 8px 0}
+.tall .cfg0{display:block;left:24px;top:366px;bottom:74px;width:calc(var(--W) - 48px);overflow:hidden auto;scrollbar-width:none}.tall .cfg0 h2{font-size:62px}.tall .cfg0 h2.long{font-size:34px}.tall .vs0 h2{margin-right:16px}.tall .vs0 p{margin:0;font-size:16px}.tall .acts{margin-top:16px}.tall .ln0,.tall .qt{height:46px;border-radius:23px}.tall .fld,.tall .fld input{height:46px}.tall .fld{border-radius:23px}.tall .fld input{width:0}
+/* One of few: words, and a golden line under the one that holds. `large`: instead of a heading. */
+.sgm{display:inline-flex;flex:none;color:rgb(var(--in))}
+.sgm button{position:relative;height:42px;margin-right:22px;padding:0 1px;font-weight:700;font-size:17px;white-space:nowrap;opacity:.74}.sgm button:last-child{margin-right:0}.sgm i{position:absolute;left:0;right:0;bottom:3px;height:4px;border-radius:2px}.sgm span{display:flex;align-items:baseline}.sgm small{margin-left:6px;font-weight:700;font-size:14px}
+.sgm button:hover,.sgm .on{opacity:1}.sgm .on{font-weight:900}.sgm .on i{background:var(--go)}
+.sgm.large button{height:48px;margin-right:30px;font-size:24px}.sgm.large button:last-child{margin-right:0}.sgm.large i{bottom:2px;height:5px;border-radius:3px}
+.nav>.sgm{left:calc(161px + var(--cl,0px));top:11px}.tall .nav>.sgm{left:54px;top:8px}.tall .sgm button{height:46px;min-width:44px;margin-right:16px}.tall .sgm.large button{height:48px;margin-right:18px;font-size:19px}.tall .sgm button:last-child{margin-right:0}
+.low .nav>.sgm{left:58px;top:6px}
+/* whose window it is */
+.brd1{display:flex;align-items:center;height:42px;margin:0 12px 0 26px;font-size:19px;letter-spacing:.01em}.brd1 img{width:28px;height:28px;margin-right:8px;border-radius:8px;box-shadow:0 2px 6px rgb(var(--deep)/.3)}.brd1 b{font-weight:900}.tall .brd1{height:46px;margin:0 4px}#win:not(.lit) .brd1 b{text-shadow:0 1px 6px rgba(0,0,0,.7)}
+/* What a page can do stands at its title: below one that runs downwards, behind one that runs across. */
+.nav .by{left:12px;top:212px;width:80px;display:flex;flex-direction:column;align-items:center}.nav .by:empty{display:none}.nav .by .ic{position:relative;left:auto;top:auto;margin-top:6px}.by0{flex:none;display:flex;margin-left:10px}.mt .by0 .ic,.city .by0 .ic{position:relative;left:auto;top:auto}
+.pls{display:flex;flex-direction:column;align-items:center;font-weight:900;font-size:15.5px;line-height:1.3;white-space:nowrap}.pls b{display:grid;place-items:center;width:42px;height:42px;margin-bottom:6px;border-radius:50%;background:rgb(var(--in));color:#fff;transition:transform .18s var(--e)}.pls:hover b{transform:scale(1.08)}.pls[aria-expanded=true] b{transform:rotate(45deg)}.by .veil0{position:fixed;top:0;right:0;bottom:0;left:0}.by .rmk{left:4px;top:80px}
+.lit.tall .nav .by{left:120px;top:10px;width:auto;flex-direction:row}.lit.tall .nav .by .ic{position:relative;left:auto;top:auto;margin:0 0 0 6px}.tall .pls{flex-direction:row;height:46px;font-size:16px}.tall .pls b{width:32px;height:32px;margin:0 8px 0 0}.tall .pls b svg{width:16px;height:16px}.tall .by .rmk{left:0;top:52px}.tall .by0{margin-left:4px}
+.tabs>.ic{align-self:center;margin-left:2px}.tall .mp-tx p .mp-lo{margin:0 0 0 -9px}

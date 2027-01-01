@@ -1,4 +1,4 @@
-package overlay:plugin@0.3.12;
+package overlay:plugin@0.3.15;
 
 /// All a plugin can see or do. No file, network, process, input or clock of its own.
 ///
@@ -75,6 +75,11 @@ interface capture {
   /// out itself; the host does it with `inset` in plugin.toml if a screen is known by its looks.
   @since(version = 0.3.11)
   aside: func(by: f32);
+  /// These parts of the picture tell who the player is, such as the number that most games print into a corner. A plugin may look there as
+  /// anywhere, but no picture that is kept shows them, nor does one of another area that reaches into them: there it is black. All of them
+  /// at once, in the place of those given before, and best in `start`. They hold for all plugins, also while this one sleeps or was stopped.
+  @since(version = 0.3.15)
+  private: func(areas: list<area>);
 }
 
 /// Where is this small picture on that large one? Done on the host's threads; `found` tells when.
@@ -124,7 +129,7 @@ interface facts {
   record fact { payload: string, at-ms: u64 }
   /// No payload takes it back. The host also takes it back when the publisher stops, though not when it
   /// sleeps, unless `keep` is set: then it outlasts restarts, written within a few seconds of the last change.
-  /// Each fact of a game has one publisher; if two plugins offer it, the player chooses.
+  /// Only the parts of the same plugin can read it. Each fact has one publisher among them.
   /// At most 1 MB; more belongs into a file.
   publish: func(name: string, payload: option<string>, keep: bool) -> result<_, string>;
   /// `at-ms`: when it was published, not when the picture was taken: too rough for speeds over less than a second.
@@ -147,7 +152,8 @@ interface overlay {
     /// down to 60 %; the rest is cut off. `buoy-dev run --picture` tells how large it came out.
     /// A `movable` one the player can drag, scale and fade, when they choose to in the program; the host remembers how, by the id.
     constructor(id: string, at: area, movable: bool);
-    /// Pieces stand one below the other, in a row side by side. They lie on one plate. At most 8 rows and columns within each other.
+    /// Pieces stand one below the other, in a row side by side. They lie on one plate, but for
+    /// a panel that begins with a `free` one. At most 8 rows and columns within each other.
     row: func(look: string);
     column: func(look: string);
     /// Closes the last row or column. `show` closes those still open.
@@ -208,6 +214,31 @@ interface store {
   file: func(name: string) -> result<list<u8>, string>;
   /// Fetches files early, such as the photos of the next stops.
   prepare: func(names: list<string>);
+  /// This file came from the network and cannot be read, such as a table that breaks off: it is taken away and fetched again, and the player
+  /// is told if it is no better the second time. A `file` event tells how that ended; read it again then. Any other file stays as it is.
+  /// `sheets.open` does this itself for its pictures.
+  @since(version = 0.3.15)
+  spoilt: func(name: string);
+}
+
+/// What the player has collected. The host keeps it, one record for each account of the game, so it outlasts the plugin and
+/// every version of the program. For the plugin that says `collected@1`.
+@since(version = 0.3.15)
+interface keeping {
+  /// What became of a place of `places@1`: "got", "later", "left", or "none" for nothing after all.
+  /// `at` is in Unix milliseconds, 0 if nobody knows. `grounds`: by whose word, see names.md.
+  record step { place: string, state: string, at: u64, grounds: string }
+  /// Costs little: written every few seconds. The same state again only makes the last one newer.
+  mark: func(all: list<step>) -> result<_, string>;
+  /// JSON: `account`, and in `places` what became of each, the last one last: {"account":"a1","sure":true,"places":{"12":[["got",0,"player"]]},"elsewhere":[]}.
+  /// `elsewhere`: places that only the record of another account knows. One that is in neither was never marked, or its record was lost.
+  /// While `sure` is false another may play: what is marked meanwhile is seen here, but goes to the record of him who turns out to play.
+  /// After a `record` event another account plays, or the player has changed something in the window.
+  all: func() -> string;
+  /// The game shows who plays: its number for the player, or whatever else is his alone. It is not kept, only a sum of it on this
+  /// PC, and after two pictures that say the same at least 0.8 s apart his own record holds. Empty when the game's world is entered: another
+  /// may play now, so what is marked waits until his number is there.
+  account: func(seen: string);
 }
 
 interface timer {
@@ -220,11 +251,14 @@ interface timer {
 /// on which screens the plugin is awake, facts, keys, settings, data sources.
 /// It runs for the game the player has chosen; each game has its own facts and its own `store`.
 /// Asleep means: no events, no watching, timers paused. So it is whenever the game is not in front or no screen of `awake-on`
-/// is open. The events that put a plugin to sleep still reach it; what changes later it hears on waking.
+/// is open. The events that put a plugin to sleep still reach it; what changes later it hears on waking. What the player does in the
+/// program's window reaches it at once: `page`, `setting`, `places@1`, also when it has just been fetched, and `route@1` when he changes his own.
 /// `setting`, `page` and `file` events come even then, but drawings stay hidden: ask `facts.read` then, for a fact you remember
 /// may be gone. Its keys go to the game meanwhile.
 world plugin {
   import capture; import atlas; import facts; import overlay; import page; import store; import timer;
+  @since(version = 0.3.15)
+  import keeping;
   import log: func(text: string);
   /// Whether the game is played on a phone: nobody has keys or a mouse there, the screen is small, and the player's thumbs lie
   /// in both lower corners. It never changes.

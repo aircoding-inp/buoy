@@ -1,7 +1,7 @@
 id = "yysls"
 name = "燕云十六声"
-version = "0.1.1"
-interface = "0.3.11"
+version = "0.1.3"
+interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1"]
 
@@ -21,7 +21,8 @@ fact = "map@1"
 
 # The map that players keep up on 17173 (https://map.17173.com/yysls): places, regions and photos. It changes without notice, and anybody can
 # write there: among the places are some hundred that somebody has sent to try the page's locks, with what they caught from other people in
-# them. They are never kept. Nearly all are of one kind, playing with cats, so none of that kind is, 223 real ones among them.
+# them. They are never kept: each has one of the words of `without`, and none of the real ones has. What is left of them are empty ones with the
+# title "z", which the plugin leaves out.
 [[data]]
 id = "places"
 name = "地图"
@@ -30,7 +31,19 @@ list = "places.txt"
 whole = true
 live = true
 named = true
-without = ["17310010004", "<", "javascript:", "cookie", "onerror", "document.", "arx9", "artx9", "suv=", "127.0.0.1", "://10."]
+without = ["<", "javascript:", "cookie", "onerror", "document.", "arx9", "artx9", "suv=", "127.0.0.1", "://10.", "onmouse", "window.", "string(", "cors", "__v"]
+
+# The makers' own map (https://16.163.com/map/), for the grounds that 17173 does not have. It answers only with the number its page uses: the owner of
+# this project decided on 2026-12-31 to send that, for this plugin only. Without it those grounds have no places, and all else is as before. It is not
+# `live`: the makers move the places whenever they draw a ground anew, so these belong to the pictures of the list below, and a number that holds no
+# longer would keep the places above from being asked for anew.
+[[data]]
+id = "official"
+name = "地图"
+from = "https://s3.game.163.com/ac59075b964b0715"
+list = "official.txt"
+whole = true
+spare = true
 
 # The ground is drawn by the game's makers. The addresses have the day in them on which that page was made.
 [[data]]
@@ -45,6 +58,22 @@ id = "large"
 name = "地图"
 from = "https://16.163.com/m/zt/20250124113117/data/map"
 list = "large.txt"
+
+# What lies below the ground 17173 has drawn beside its own map. One town there is as large as the ground, and he is looked for in it as soon as
+# its picture is there; without it all of the ground works as well.
+[[data]]
+id = "caves-small"
+name = "地图"
+from = "https://ue.17173cdn.com/a/terra/tiles/yysls"
+list = "caves-small.txt"
+whole = true
+spare = true
+
+[[data]]
+id = "caves"
+name = "地图"
+from = "https://ue.17173cdn.com/a/terra/tiles/yysls"
+list = "caves.txt"
 
 [[data]]
 id = "icons"

@@ -3,6 +3,7 @@ package buoy;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
@@ -50,7 +51,7 @@ final class Over {
     volatile boolean drew;
     private LinearLayout menu;
     private JSONArray keys = new JSONArray();
-    private boolean moving, notes;
+    private boolean moving, notes, stands, walks;
     /** When a touch beside the menu shut it. */
     private long left;
     private String spots = "[]";
@@ -233,6 +234,8 @@ final class Over {
             JSONObject o = new JSONObject(json);
             keys = o.getJSONArray("keys");
             notes = o.optBoolean("notes");
+            stands = o.optBoolean("stands");
+            walks = o.optBoolean("walks");
             boolean m = o.getBoolean("moving");
             // Whoever is done with the panels wants to see the game, not the menu.
             if (m != moving) { moving = m; shut(); wm.updateViewLayout(over(), whole()); }
@@ -247,11 +250,11 @@ final class Over {
     private void button() {
         int side = px(40);
         button = new ImageView(c);
-        Bitmap b = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
-        byte[] px = Side.mark(side);
-        b.copyPixelsFromBuffer(ByteBuffer.wrap(px));
+        Bitmap b = Bitmap.createScaledBitmap(BitmapFactory.decodeResource(c.getResources(), c.getResources().getIdentifier("face", "drawable", c.getPackageName())), side, side, true);
+        int[] px = new int[side * side];
+        b.getPixels(px, 0, side, 0, 0, side, side);
         float[] look = new float[side * side];
-        for (int i = 0; i < look.length; i++) look[i] = (px[i * 4] & 255) + (px[i * 4 + 1] & 255) + (px[i * 4 + 2] & 255);
+        for (int i = 0; i < look.length; i++) look[i] = ((px[i] >> 16 & 255) + (px[i] >> 8 & 255) + (px[i] & 255)) * (px[i] >>> 24) / 255f;
         button.setImageBitmap(b);
         WindowManager.LayoutParams p = window(side, side, true);
         int[] s = Guide.size();
@@ -297,9 +300,15 @@ final class Over {
                 JSONObject k = keys.optJSONObject(i);
                 entry(theirs, k.optString("name"), () -> { shut(); Side.key(k.optString("plugin"), k.optString("id")); });
             }
+            if (stands) {
+                entry(own, "放标记", () -> { shut(); Side.key("", "mark"); });
+                // What he sees now goes along, and the page comes with the map around him.
+                entry(own, "留言", () -> { shut(); Side.key("", "near"); Main.come(c); });
+                entry(own, walks ? "结束录制" : "录制路线", () -> { shut(); Side.key("", "walk"); });
+            }
             entry(own, "移动面板", () -> Side.key("", "moves"));
-            if (notes) entry(own, "记下这一刻", () -> { shut(); Side.key("", "note"); });
-            entry(own, "打开浮标", () -> { shut(); Main.come(c); });
+            if (notes) entry(own, "标记问题", () -> { shut(); Side.key("", "note"); });
+            entry(own, "打开 Buoy", () -> { shut(); Main.come(c); });
         }
         menu.addView(own);
         menu.setOnTouchListener((v, e) -> { if (e.getActionMasked() != MotionEvent.ACTION_OUTSIDE || moving) return false; shut(); left = SystemClock.uptimeMillis(); return true; });

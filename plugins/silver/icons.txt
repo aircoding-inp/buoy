@@ -22,6 +22,8 @@ icons/explore_cat.webp	public/game-icons/medallions/explore_cat.webp
 icons/explore_cell.webp	public/game-icons/medallions/explore_cell.webp
 icons/explore_LostPackage.webp	public/game-icons/medallions/explore_LostPackage.webp
 icons/explore_doorlock.webp	public/game-icons/medallions/explore_doorlock.webp
+icons/errand_talk.webp	public/game-icons/medallions/errand_talk.webp
+icons/anecdote_talk.webp	public/game-icons/medallions/anecdote_talk.webp
 icons/gather_whitesand.webp	public/game-icons/medallions/gather_whitesand.webp
 icons/gather_snail.webp	public/game-icons/medallions/gather_snail.webp
 icons/gather_electrocore.webp	public/game-icons/medallions/gather_electrocore.webp
@@ -30,3 +32,6 @@ icons/gather_paper.webp	public/game-icons/medallions/gather_paper.webp
 icons/gather_painting.webp	public/game-icons/medallions/gather_painting.webp
 icons/gather_phonograph.webp	public/game-icons/medallions/gather_phonograph.webp
 icons/gather_notice.webp	public/game-icons/medallions/gather_notice.webp
+icons/collect_special.webp	public/game-icons/medallions/collect_special.webp
+icons/catalog_book.webp	public/game-icons/medallions/catalog_book.webp
+icons/catalog_story.webp	public/game-icons/medallions/catalog_story.webp

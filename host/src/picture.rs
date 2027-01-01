@@ -78,6 +78,12 @@ impl Picture {
         }
         Picture { at, px: out }
     }
+    /// Nothing is to be seen there any more.
+    pub fn blacken(&mut self, at: Rect) {
+        let at = Rect { x: at.x - self.at.x, y: at.y - self.at.y, ..at };
+        let Some(r) = at.inside((self.at.w, self.at.h)) else { return };
+        for row in self.px.chunks_exact_mut(self.at.w as usize * 4).skip(r.y as usize).take(r.h as usize) { row[r.x as usize * 4..r.right() as usize * 4].fill(0); }
+    }
     /// Lays another moment of the same game's picture over this one.
     pub fn paste(&mut self, o: &Picture) {
         let (x0, x1) = (self.at.x.max(o.at.x), self.at.right().min(o.at.right()));

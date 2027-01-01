@@ -7,6 +7,8 @@ use minimap::{Chart, Grid, Tile};
 
 pub const FROM: &str = "https://cdn.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images/";
 pub const ID: &str = "valley";
+/// The map in whose game world it is, whose pictures of chests it has too.
+pub const BESIDE: &str = "map01";
 /// Pixels for a metre, and how large the ground is.
 const FINE: f64 = 0.75;
 const SIZE: (u32, u32) = (768, 960);
@@ -50,7 +52,7 @@ pub fn charts(per: f64, ground: Option<u8>) -> impl Iterator<Item = Chart> {
         let base = tile("Dung01Base.png".into(), per, (-x, -y), SIZE, if floor.is_some() { DARK } else { 1.0 });
         let own = floor.map(|(n, _, _, w, h)| tile(format!("Dung01Tier{n}.png"), per, (AROUND, AROUND), (w, h), 1.0));
         let of = |v: u32| (v as f64 / FINE / per) as u32;
-        Grid { size: (of(w), of(h)), x: x as f64 / FINE, y: y as f64 / FINE, per, tiles: std::iter::once(base).chain(own).collect(), ground, levels: None }
+        Grid { size: (of(w), of(h)), x: x as f64 / FINE, y: y as f64 / FINE, per, tiles: std::iter::once(base).chain(own).collect(), ground, levels: None, curve: &[] }
     };
     std::iter::once(None).chain(FLOORS.map(Some)).map(move |f| {
         let id = f.map_or(ID.into(), |f| format!("{ID}/{}", f.0));

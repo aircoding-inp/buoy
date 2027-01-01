@@ -23,6 +23,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "byteorder-lite"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
+
+[[package]]
 name = "collect"
 version = "0.1.0"
 dependencies = [
@@ -86,6 +92,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -126,6 +142,8 @@ name = "minimap"
 version = "0.2.0"
 dependencies = [
  "buoy",
+ "image-webp",
+ "who",
 ]
 
 [[package]]
@@ -170,6 +188,12 @@ dependencies = [
  "minimap",
  "serde",
 ]
+
+[[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"
@@ -241,6 +265,7 @@ name = "silver"
 version = "0.1.0"
 dependencies = [
  "buoy",
+ "who",
 ]
 
 [[package]]
@@ -314,6 +339,13 @@ dependencies = [
  "hashbrown",
  "indexmap",
  "semver",
+]
+
+[[package]]
+name = "who"
+version = "0.1.0"
+dependencies = [
+ "buoy",
 ]
 
 [[package]]

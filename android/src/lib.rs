@@ -22,16 +22,50 @@ static NEWS: Mutex<String> = Mutex::new(String::new());
 fn net() -> Result<Box<dyn buoy::files::Net>, String> { Ok(Box::new(Https::new()?)) }
 #[cfg(feature = "near")]
 fn net() -> Result<Box<dyn buoy::files::Net>, String> { Ok(Box::new(Near(Https::new()?))) }
-/// The plaza as it is in a folder of the device, everything else from the network.
+/// The plaza as it is in a folder of the device, and what players put down for each other at the trial service of a PC, which `adb reverse
+/// tcp:47680` brings here; everything else from the network.
 #[cfg(feature = "near")]
 struct Near(Https);
 #[cfg(feature = "near")]
+impl Near {
+    /// What that service says to this, if `url` is there. Java speaks to nobody without TLS, so this does it alone.
+    fn online(url: &str, body: Option<&str>) -> Option<Result<buoy::files::Answer, String>> {
+        use std::io::{Read, Write};
+        let rest = url.strip_prefix("https://online.test/")?;
+        let ask = || -> std::io::Result<Vec<u8>> {
+            let mut to = std::net::TcpStream::connect(("127.0.0.1", 47680))?;
+            to.set_read_timeout(Some(std::time::Duration::from_secs(20)))?;
+            let b = body.unwrap_or_default();
+            write!(to, "{} /{rest} HTTP/1.0\r\nHost: 127.0.0.1:47680\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", if body.is_some() { "POST" } else { "GET" }, b.len())?;
+            let mut all = vec![];
+            to.read_to_end(&mut all)?;
+            Ok(all)
+        };
+        Some(ask().map_err(|e| format!("{url}: {e}")).and_then(|all| {
+            let end = all.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
+            let status = String::from_utf8_lossy(&all[..end]).split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or("no answer")?;
+            Ok(buoy::files::Answer { status, to: None, body: all[end + 4..].to_vec() })
+        }))
+    }
+}
+#[cfg(feature = "near")]
 impl buoy::files::Net for Near {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+        if let Some(a) = Near::online(url, None) { return a.and_then(|a| if a.status == 200 { Ok(a.body) } else { Err(format!("the server answers {}", a.status)) }); }
         let Some(name) = buoy::shop::name(url) else { return self.0.get(url, so_far) };
         std::fs::read(std::path::Path::new("/data/local/tmp/shop").join(name)).map_err(|e| format!("{name}: {e}"))
     }
+    fn rest(&self, url: &str, have: &mut buoy::files::Part, patient: bool, goes: &mut dyn FnMut(&buoy::files::Part) -> bool) -> Result<(), String> {
+        if buoy::shop::name(url).is_none() && !url.starts_with("https://online.test/") { return self.0.rest(url, have, patient, goes); }
+        *have = buoy::files::Part { bytes: self.get(url, &mut |_| ())?, of: None };
+        Ok(())
+    }
+    fn named(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, String> { self.0.named(url, body) }
+    fn costly(&self) -> bool { self.0.costly() }
+    fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> { self.0.lead(url) }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.0.post(url, body) }
+    fn any(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<buoy::files::Answer, String> { self.0.any(url, so_far) }
+    fn tell(&self, url: &str, body: &str) -> Result<buoy::files::Answer, String> { Near::online(url, Some(body)).unwrap_or_else(|| self.0.tell(url, body)) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> { self.0.send(url, zip, ticket, so_far) }
 }
 
@@ -60,9 +94,10 @@ pub unsafe extern "system" fn Java_buoy_Side_begin(e: *mut JNIEnv, _: jclass, ho
     std::thread::Builder::new().name("the program".into()).spawn(move || {
         let world = World {
             plugins, data, shelf: own, journal, overlay: true, phone: true, again: { let apk = program.join("buoy.apk").to_string_lossy().into_owned(); Box::new(move || side::<()>("install", &[Arg::S(&apk)])) }, program: Some(program), shop: buoy::shop::ours(), community: buoy::community::ours(), guides: Default::default(),
-            source: Box::new(|w, sight| { let _ = side::<()>("game", &[Arg::Ss(&w.apps)]); Box::new(Screen::new(sight)) }), there: Box::new(live::there), net: Box::new(net),
+            source: Box::new(|w, sight| { let _ = side::<()>("game", &[Arg::Ss(&w.apps)]); Box::new(Screen::new(sight)) }), there: Box::new(live::there), front: Box::new(|_| None), pad: Box::new(|| None), net: Box::new(net),
             out: Box::new(|news| { *NEWS.lock().unwrap_or_else(|e| e.into_inner()) = news.clone(); let _ = side::<()>("news", &[Arg::S(&news)]); }),
             reveal: Box::new(buoy::machine::reveal),
+            show: Box::new(|| ()),
         };
         let (p, line) = Program::new(world);
         let _ = send.send(line);
@@ -78,10 +113,10 @@ pub unsafe extern "system" fn Java_buoy_Side_begin(e: *mut JNIEnv, _: jclass, ho
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_buoy_Side_page(e: *mut JNIEnv, _: jclass, path: jobject) -> jobject {
     let path = unsafe { text(e, path) };
-    let own = match path.as_str() { "phone.js" => Some(("text/javascript; charset=utf-8", include_bytes!("../ui/phone.js").to_vec())), "phone.css" => Some(("text/css; charset=utf-8", include_bytes!("../ui/phone.css").to_vec())), _ => None };
+    let own = match path.as_str() { "phone.js" => Some(("text/javascript; charset=utf-8", include_bytes!("../ui/phone.js").to_vec())), _ => None };
     let Some((kind, mut b)) = own.or_else(|| APP.get().and_then(|a| page(&path, &a.shelf))) else { return std::ptr::null_mut() };
     if path.is_empty() || path == "index.html" {
-        let t = String::from_utf8_lossy(&b).replace("<div id=\"win\">", "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"stylesheet\" href=\"phone.css\">\n<script src=\"phone.js\"></script>\n<div id=\"win\">");
+        let t = String::from_utf8_lossy(&b).replace("<div id=\"win\">", "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"phone.js\"></script>\n<div id=\"win\">");
         b = t.into_bytes();
     }
     unsafe { new_bytes(e, &[kind.as_bytes(), b"\n", &b].concat()) }
@@ -110,16 +145,6 @@ pub unsafe extern "system" fn Java_buoy_Side_key(e: *mut JNIEnv, _: jclass, plug
 /// Called by Java.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_buoy_Side_finger(_: *mut JNIEnv, _: jclass, how: jint, x: jfloat, y: jfloat) { touched(match how { 0 => Touch::Down(x, y), 1 => Touch::Move(x, y), _ => Touch::Up }); }
-
-/// The program's mark, so wide and high, as Android keeps pictures.
-/// # Safety
-/// Called by Java.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_buoy_Side_mark(e: *mut JNIEnv, _: jclass, side: jint) -> jobject {
-    let mut px = buoy::mark::mark(side.max(1) as u32);
-    for p in px.chunks_exact_mut(4) { for i in 0..3 { p[i] = (p[i] as u32 * p[3] as u32 / 255) as u8; } }
-    unsafe { new_bytes(e, &px) }
-}
 
 /// Lets go of the recorded pictures: `close` runs while nobody reads them.
 /// # Safety

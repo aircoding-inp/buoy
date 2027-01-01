@@ -1,0 +1,36 @@
+/* 按键: the keyboard and the gamepad. What all pages share is in style.css, the ground of the light pages in stage.css.
+   The board is a picture, painted in ring.js; of what stands up each is a button: .sd its side, .sh the light on that, .tp its top, .gl the light there. */
+.ring{--ma:24%;--mc:52%;--mt:50%;--mb:66%}
+.k-art,.k-board,.k-pale,.k-glow,.k-caps{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none}
+.k-board canvas,.k-pale canvas,.k-glow canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+.k-art{transition:opacity .3s}.k-pale{opacity:0;transition:opacity .3s}.k-busy .k-art{opacity:.36}.k-busy .k-pale{opacity:1}
+.k-aim{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}.k-aim path{fill:var(--go);opacity:.85}
+.k-pad{--mt:56%;--mb:80%}
+/* one cap */
+.k-cap{position:absolute;display:block;padding:0;border-radius:14px;text-align:left;pointer-events:none;color:rgb(var(--in));white-space:nowrap;transition:transform .16s var(--e)}
+.k-cap svg{position:absolute;left:0;top:0;overflow:visible}.page .k-cap,.page .k-cap *{touch-action:none}.k-cap path{pointer-events:auto;transition:fill .2s}
+.k-cap .sd{fill:var(--k-milk)}.k-cap .sh{fill:url(#k-wall)}.k-cap .tp{fill:url(#k-milk)}.k-cap .gl{fill:url(#k-top);stroke:#fff;stroke-width:1.6}
+.k-cap.gold .sd{fill:var(--k-gold)}.k-cap.gold .tp{fill:var(--go)}.k-cap.sunk .sd{fill:var(--k-sunk)}.k-cap.sunk .tp{fill:var(--k-low)}.k-cap.sunk .gl{stroke-opacity:.6}
+.k-cap.ink{color:#fff}.k-cap.ink .sd{fill:var(--k-ink)}.k-cap.ink .tp{fill:rgb(var(--in))}.k-cap.ink .gl{fill-opacity:.4;stroke-opacity:.3}
+.k-cap b,.k-cap span,.k-cap small{position:absolute;transform-origin:0 0;font-weight:900;line-height:1.06;pointer-events:none}.k-cap u{display:block;text-decoration:none;overflow:hidden;text-overflow:ellipsis;line-height:1.08}
+.k-cap small{font-weight:700}.k-cap i,.k-cap em{font-style:normal;font-weight:700;font-size:var(--k-least);letter-spacing:-.04em}.k-cap i{margin-right:4px}.k-cap em{margin-left:5px;vertical-align:.12em}.k-cap .bad{color:var(--red)}.k-cap.ink .bad{color:inherit}
+.k-cap q{quotes:none;-webkit-text-stroke:.09em currentColor}.k-cap .lg{letter-spacing:-.03em;line-height:1}.k-cap .mid s{display:block;width:max-content;text-align:center;text-decoration:none;transform:translate(-50%,-50%)}.k-cap .mid b{position:static;display:block}.k-cap .mid i{font-size:inherit}
+.k-cap:hover{transform:translateY(-3px)}.k-cap:active{transform:translateY(3px)}
+.k-cap:focus-visible{outline:0}.k-cap:focus-visible .gl{stroke:rgb(var(--in));stroke-width:3}
+.k-cap.to .tp{fill:var(--go)}.k-cap.held{z-index:200!important;transition:none}.k-cap.held,.k-cap.held *{pointer-events:none}
+/* what has no place on it, before it */
+.k-tray{position:absolute;overflow:auto hidden;scrollbar-width:none;pointer-events:none}.k-tray::-webkit-scrollbar{display:none}.k-tray>div{position:relative;height:100%}.k-tray.more{-webkit-mask-image:linear-gradient(90deg,transparent,#000 14px,#000 calc(100% - 60px),transparent);mask-image:linear-gradient(90deg,transparent,#000 14px,#000 calc(100% - 60px),transparent)}
+.page .k-tray .k-cap,.page .k-tray .k-cap *{touch-action:pan-x}.k-none{position:absolute;font-weight:700;font-size:15px}
+.k-tray .k-cap::before{content:"";position:absolute;left:10px;right:8px;bottom:5px;height:22px;border-radius:12px;background:rgb(var(--deep)/.2);box-shadow:-5px 6px 12px rgb(var(--deep)/.34)}
+/* above: what is asked; the art is paler there than on other pages */
+.ring .scene::after{background:radial-gradient(190px 100px at 96% 20%,rgb(var(--pa)/.85),rgb(var(--pa)/0)),linear-gradient(180deg,rgb(var(--pa)/.9) 30%,rgb(var(--pa)/.66) 52%,rgb(var(--pa)/0))}
+
+.k-ask{position:absolute;z-index:21;left:calc(var(--pad) + var(--cl,0px));top:34px;right:150px;display:flex;align-items:center}.k-ask p{font-weight:900;font-size:32px;line-height:1.25;min-width:0}.k-ask .lg{font-size:54px;line-height:1.1;white-space:nowrap}.k-ask button{flex:none;margin-left:26px;font-weight:700;font-size:18px;height:46px}.k-ask .go{font-weight:900}
+.k-first{position:absolute;z-index:21;left:calc(24px + var(--cl,0px));bottom:22px}
+
+.k-live .k-glow{animation:k-breathe 1.8s ease-in-out infinite}@keyframes k-breathe{50%{opacity:.45}}
+/* a narrow window: here the words lie on the art itself */
+.tall .ring .scene::after{height:200px;background:linear-gradient(180deg,rgb(var(--pa)/.94),rgb(var(--pa)/.86) 58%,rgb(var(--pa)/0))}
+.tall .k-ask{left:20px;top:70px;right:12px}.tall .k-ask p{font-size:19px}.tall .k-ask .lg{font-size:33px}.tall .k-ask button{min-width:46px;margin-left:16px;font-size:17px}.tall .k-ask .go{padding:0 22px;height:46px}
+.tall .ring{--ma:0%;--mt:24%;--mb:45%}.tall .k-first{left:auto;right:16px}
+/* the two sides of the page, in the middle over the board: they are there without a controller too */.k-side{position:absolute;z-index:20;left:50%;top:13px;transform:translateX(-50%)}.tall .k-side{top:66px}.k-busy .nav>.sgm{visibility:hidden}

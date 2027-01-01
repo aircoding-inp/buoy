@@ -1,6 +1,9 @@
 {
 "BC1201": ["tower-b2", "tower-b3", "tower-b4"],
 "BC1202": ["tower-b2", "tower-b3", "tower-b4"],
+"BC1203": ["tower-b3"],
+"BC1204": ["tower-b2"],
+"BC1205": ["tower-b1"],
 "BC1206": ["tower-b1", "tower-b2", "tower-b3"],
 "BC1207": ["tower-b2", "tower-b3", "tower-b4"],
 "BC1208": ["tower-b2", "tower-b3", "tower-b4"],
@@ -27,6 +30,7 @@
 "EG1207": ["tower-b1", "tower-b2", "tower-b3"],
 "EG1208": ["tower-b3"],
 "EG1209": ["tower-b3"],
+"FC1201": ["tower-b1"],
 "FC1202": ["tower-b2", "tower-b3", "tower-b4"],
 "FC1203": ["tower-b2", "tower-b3", "tower-b4"],
 "FC1204": ["tower-b1", "tower-b2", "tower-b3"],

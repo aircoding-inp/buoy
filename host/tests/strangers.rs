@@ -10,14 +10,13 @@ use std::sync::Arc;
 
 fn toml(id: &str, more: &str) -> String { format!("id = \"{id}\"\nname = \"x\"\nversion = \"1.0\"\ninterface = \"0.3\"\n{more}\n") }
 const SOURCE: &str = "[[data]]\nid = \"d\"\nfrom = \"https://example.org/d\"\nlist = \"files.txt\"";
-fn position(x: f64) -> serde_json::Value { json!({ "chart": "surface", "floor": "", "or": [], "x": x, "y": 0.0, "turn": 0.0, "sure": 1.0 }) }
 
 struct Set { b: Bench, _state: Folder, dir: Folder }
-/// Only "silver" is ours; the player lets everybody fetch.
+/// The player lets everybody fetch.
 fn set() -> Set {
     let state = Folder::new("state-strangers");
     let b = Bench::new(&state, Screen::new((1920, 1080), Box::new(|x, _| [if x < 162 { 40 } else { 200 }; 3])), For::Player, Some(BEGIN));
-    b.host.hub().options.ours = Some(["silver".to_string()].into());
+    b.host.hub().options.ours = false;
     for id in ["silver", "p", "a", "z"] { b.host.hub().options.agreed.insert(id.into()); }
     Set { b, _state: state, dir: Folder::new("strangers") }
 }
@@ -54,6 +53,7 @@ fn a_stranger_makes_up_no_address() {
 #[test]
 fn ours_make_their_lists() {
     let mut s = set();
+    s.b.host.hub().options.ours = true;
     s.load("silver", SOURCE).unwrap();
     s.makes_a_list("silver");
     assert!(s.asked().contains(&"https://example.org/d/x?seen=secret".to_string()), "{:?}", s.asked());
@@ -70,23 +70,6 @@ fn a_stranger_fetches_no_list() {
     assert!(s.load("p", SOURCE).unwrap_err().contains("5000"));
 }
 
-/// Where the player is, is said by the game's own plugin, or paths lead astray.
-#[test]
-fn a_stranger_does_not_say_what_the_games_plugin_says() {
-    let mut s = set();
-    for fact in ["position@1", "places@1", "taken@1", "map@1", "walking@1", "photos@1"] {
-        assert!(s.load("a", &format!("gives = [\"{fact}\"]")).unwrap_err().contains(fact), "{fact}");
-    }
-    // One that brings a game says it of that game.
-    s.load("a", "gives = [\"position@1\"]\n[game]\nid = \"g\"\nwindow = { class = \"C\", title = [\"T\"] }").unwrap();
-    // And ours goes before it, whoever came first and whoever gives it now.
-    s.b.fact("a", "position@1", Some(position(1.0)));
-    s.load("silver", "gives = [\"position@1\"]\n[game]\nid = \"silver\"\nwindow = { class = \"C\", title = [\"S\"] }").unwrap();
-    assert!(s.b.read("position@1").is_none(), "what the stranger said is gone");
-    assert!(s.b.host.hub().publish("a", "position@1", Some(position(2.0).to_string()), false).unwrap_err().contains("silver"));
-    s.b.fact("silver", "position@1", Some(position(3.0)));
-    assert_eq!(s.b.read("position@1").unwrap()["x"], 3.0);
-}
 /// Facts of one's own need no word in names.md; whose they are can be seen by their names.
 #[test]
 fn facts_of_ones_own() {
@@ -97,36 +80,6 @@ fn facts_of_ones_own() {
     s.b.host.step(300);
     assert!(s.b.told("p").contains(&"fact a.weather@1 new".to_string()));
     assert!(s.load("z", "gives = [\"a.weather@1\"]").unwrap_err().contains("z."));
-}
-
-/// One match is enough for a screen to be open, so a second description could open it always.
-#[test]
-fn a_stranger_does_not_open_the_games_screens() {
-    let mut s = set();
-    let half = |left: u8, right: u8| png(24, 24, &(0..24 * 24).map(|i| if i % 24 < 12 { left } else { right }).collect::<Vec<_>>());
-    s.dir.put("same.png", &half(40, 200));
-    s.dir.put("other.png", &half(200, 40));
-    let screen = |id: &str, file: &str| format!("[[screen]]\ngame = \"silver\"\nid = \"{id}\"\nlooks = [{{ at = [\"top-left\", 0.1, 0.1, 0.1, 0.1], file = \"{file}\", score = 0.3 }}]\n");
-    let open = |s: &mut Set, id: &str| { s.b.host.step(1_000); s.b.host.hub().open.contains(id) };
-    // Where nobody of ours says anything, it may.
-    s.load("a", &(screen("walking", "same.png") + &screen("bag", "same.png"))).unwrap();
-    assert!(open(&mut s, "silver:walking") && open(&mut s, "silver:bag"));
-    s.load("silver", &screen("walking", "other.png")).unwrap();
-    assert!(!open(&mut s, "silver:walking"), "ours says that it is closed");
-    assert!(open(&mut s, "silver:bag"));
-    s.b.host.remove("silver");
-    assert!(open(&mut s, "silver:walking"));
-}
-
-/// Two on the same key: ours has it.
-#[test]
-fn ours_has_the_key() {
-    let mut s = set();
-    let key = "[[key]]\nid = \"k\"\nname = \"k\"\ndefault = \"Alt+C\"";
-    s.load("a", key).unwrap();
-    s.load("silver", key).unwrap();
-    s.b.host.step(300);
-    assert_eq!(s.b.host.hub().keys().iter().map(|k| k.1.clone()).collect::<Vec<_>>(), ["silver", "a"]);
 }
 
 /// Names that are folders or files of the program itself.

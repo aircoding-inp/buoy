@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 buoy = { workspace = true }
+who = { workspace = true }
+# The maps whose colour is compared are WebP, which no few lines read; the host reads them with the same.
+image-webp = "0.2"

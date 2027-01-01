@@ -1,7 +1,7 @@
 //! The lines in the lower left for what was just picked up: "灵感露珠 ×1", "奇想星 ×1", "钻石 ×5" out of a chest. Together with where the player
 //! stands they tell which place it was. Only what can be nothing else is told.
 use minimap::buoy::{Area, Corner, Cut, capture};
-use minimap::{Clue, See};
+use minimap::{Clue, Plays, See};
 use std::collections::BTreeMap;
 
 /// Of a picture 720 high, as all lengths in pixels here.
@@ -154,29 +154,31 @@ const ODD: [i64; 5] = [17, 147, 151, 152, 259];
 /// Those of the kinds above that do not lie in piles.
 pub const MEANT: [i64; 14] = [11, 132, 145, 167, 244, 13, 14, 15, 16, 17, 147, 151, 152, 259];
 
-/// The player's arrow is on the minimap, at one of the places that has on the screen.
-fn arrow() -> bool {
-    let look = <crate::Nikki as minimap::Game>::LOOK;
-    let (n, half) = (48, look.arrow.reach);
-    look.at.iter().any(|(x, y, _)| capture::look(Area { origin: look.corner, x: (x - half) / 1440.0, y: (y - half) / 1440.0, w: 2.0 * half / 1440.0, h: 2.0 * half / 1440.0 }).is_some_and(|frame| {
-        let (w, h) = frame.size();
-        let b = frame.read(Cut { x: 0, y: 0, w, h }, (n, n), capture::Format::Rgba8);
-        let of = b.as_chunks::<4>().0.iter().filter(|p| (look.arrow.is)([p[0] as i32, p[1] as i32, p[2] as i32])).count();
-        of as f32 * (2.0 * half / n as f32).powi(2) >= look.arrow.size.0
-    }))
+/// By one player: how many of a pile, and which are told.
+#[derive(Default)]
+struct Taken { of: BTreeMap<usize, u32>, told: Vec<usize> }
+impl Taken {
+    /// Whether these were the last of it.
+    fn add(&mut self, i: usize, n: u32, all: u32) -> bool {
+        let of = self.of.entry(i).or_default();
+        *of += n;
+        let last = *of >= all && !self.told.contains(&i);
+        if last { self.told.push(i); }
+        last
+    }
 }
 
 #[derive(Default)]
 pub struct Picked { reader: Reader, pub spots: Vec<Spot>, /// Of each line: how many of it stand there, at most, since there was none; and when it was last seen.
     lines: Vec<(Line, u32, u64)>, /// What the picture before had: only what is read twice counts, for one line comes in over the other.
-    before: Vec<Line>, /// How many were taken of a pile.
-    of: BTreeMap<usize, u32>, told: Vec<usize>, /// When the arrow was last seen on the minimap.
+    before: Vec<Line>, his: Taken, /// What was taken since nobody knows who plays.
+    since: Option<Taken>, /// When the arrow was last seen on the minimap.
     arrow: u64 }
 
 impl Picked {
     /// What is certainly taken now.
     pub fn changed(&mut self, see: &See) -> Vec<String> {
-        if arrow() { self.arrow = see.now; }
+        if (see.arrow)().is_some() { self.arrow = see.now; }
         let Some(lines) = self.reader.look() else { return vec![] };
         self.read(&lines, see)
     }
@@ -200,11 +202,18 @@ impl Picked {
             #[cfg(not(test))] // The host writes it down, and there is none.
             minimap::buoy::log(&format!("picked up {line:?} {}, at {:.0} {:.0}, {} ms ago: {}", n - had, see.x, see.y, see.ago, which.map_or("which is not known", |i| &self.spots[i].id)));
             let Some(i) = which else { continue };
-            let of = self.of.entry(i).or_default();
-            *of += n - had;
-            if *of >= self.spots[i].count && !self.told.contains(&i) { self.told.push(i); taken.push(self.spots[i].id.clone()); }
+            if self.since.as_mut().unwrap_or(&mut self.his).add(i, n - had, self.spots[i].count) { taken.push(self.spots[i].id.clone()); }
         }
         taken
+    }
+    /// Returns what is whole now that all of it was taken by the same one.
+    pub fn plays(&mut self, who: Plays) -> Vec<String> {
+        let since = self.since.take().unwrap_or_default();
+        match who {
+            Plays::Unsure => { self.since = Some(Taken::default()); vec![] }
+            Plays::Other => { self.his = since; vec![] }
+            Plays::Same => since.of.into_iter().filter(|(i, n)| self.his.add(*i, *n, self.spots[*i].count)).map(|(i, _)| self.spots[i].id.clone()).collect(),
+        }
     }
     fn which(&self, line: Line, see: &See) -> Option<usize> {
         let chart = see.chart.filter(|_| see.ago <= FRESH || see.ago <= AWAY && matches!(line, Line::Kind(11) | Line::Chest(_)) && self.arrow <= see.now - see.ago + GOES)?;
@@ -220,7 +229,7 @@ impl Picked {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn at(now: u64, x: f64, ago: u64) -> See<'static> { See { now, chart: Some("1"), x, y: 0.0, z: None, ago, metres: 0.3, turn: 0.0 } }
+    fn at(now: u64, x: f64, ago: u64) -> See<'static> { See { now, chart: Some("1"), x, y: 0.0, z: None, ago, metres: 0.3, turn: 0.0, arrow: &|| None } }
     fn around(of: &[(&str, i64, f64, u32)]) -> Picked {
         Picked { spots: of.iter().map(|(id, kind, x, count)| Spot { id: id.to_string(), kind: *kind, chart: "1".into(), x: *x, y: 0.0, count: *count, runs: false }).collect(), ..Picked::default() }
     }
@@ -235,6 +244,24 @@ mod tests {
         assert_eq!(taken(&mut p, 1000, 2.0, &[&[DEW], &[DEW, DEW], &[DEW, DEW]]), [""; 0]);
         assert_eq!(taken(&mut p, 9000, 2.0, &[&[DEW], &[DEW], &[DEW]]), ["d1"]);
         assert_eq!(taken(&mut p, 20000, 38.0, &[&[DEW, DEW], &[DEW]]), [""; 0], "the second was read only once");
+    }
+    /// The dews lie there for each account: that one of them has taken some is nothing to the other.
+    #[test]
+    fn each_player_has_his_own_piles() {
+        let mut p = around(&[("d", 12, 0.0, 3), ("s", 11, 60.0, 1)]);
+        assert_eq!(taken(&mut p, 1000, 60.0, &[&[STAR], &[STAR]]), ["s"]);
+        assert_eq!(taken(&mut p, 9000, 1.0, &[&[DEW, DEW], &[DEW, DEW]]), [""; 0]);
+        // Entered again, and it is the same one after all: the third dew was the last.
+        p.plays(Plays::Unsure);
+        assert_eq!(taken(&mut p, 20_000, 1.0, &[&[DEW], &[DEW]]), [""; 0]);
+        assert_eq!(p.plays(Plays::Same), ["d"]);
+        // Another one: he takes the star too, and needs all three dews.
+        p.plays(Plays::Unsure);
+        assert_eq!(taken(&mut p, 40_000, 60.0, &[&[STAR], &[STAR]]), ["s"]);
+        assert_eq!(p.plays(Plays::Other), [""; 0]);
+        assert_eq!(taken(&mut p, 50_000, 1.0, &[&[DEW, DEW], &[DEW, DEW]]), [""; 0]);
+        assert_eq!(taken(&mut p, 60_000, 1.0, &[&[DEW], &[DEW]]), ["d"]);
+        assert_eq!(taken(&mut p, 70_000, 60.0, &[&[STAR], &[STAR]]), [""; 0], "that is told");
     }
     #[test]
     fn nothing_is_told_that_could_be_another() {

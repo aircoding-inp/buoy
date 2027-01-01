@@ -66,11 +66,12 @@ impl Line {
         let most = 2 * (H - HIGH) - 1;
         let row = |top: usize| &ground[(top / 2 + HIGH / 2) * W..][..W];
         for top in ((at.top - at.up) / 2..=(at.top + at.up).min(most) / 2).map(|t| 2 * t) { for g in row(top) { shapes.make(self, on(*g)); } }
-        let shapes = &*shapes;
+        let Shapes { on: made, missed, .. } = shapes;
+        let made = &*made;
         let half: Vec<f32> = if at.dated { vec![] } else { flat.iter().zip(flat[W..].iter().chain(&flat[W * (H - 1)..])).map(|(a, b)| (a + b) / 2.0).collect() };
         let good = |f: &Found| f.numbers >= LINE && f.worst >= SIGN && f.lead >= LEAD || at.dated && [f.numbers, f.worst, f.lead, f.score - f.numbers].iter().zip(DATED).all(|(v, least)| *v >= least);
         let mut look = |top: usize| {
-            let mut l = Look { line: self, shapes, flat: if top % 2 == 0 { &flat } else { &half }, ground: row(top), top: top / 2, dated: at.dated, digits: vec![None; W * 2], best: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
+            let mut l = Look { line: self, shapes: made, flat: if top % 2 == 0 { &flat } else { &half }, ground: row(top), top: top / 2, dated: at.dated, digits: vec![None; W * 2], best: vec![None; W * 2], signs: vec![[None; 3]; W * 2], dates: vec![None; W * 2] };
             let f = (0..=(4.0 * at.off) as u32).map(|i| l.best((at.from - at.off + i as f32 / 2.0).max(0.0))).max_by(|a, b| good(a).cmp(&good(b)).then(a.score.total_cmp(&b.score)))?;
             Some((top, l, f))
         };
@@ -81,6 +82,7 @@ impl Line {
         let (top, mut l, f) = best;
         let lies = Lies { from: f.from, off: 1.0, top, up: at.up.min(1), ..at };
         if good(&f) { return Some(((f.x, f.y, f.z), lies)) }
+        *missed = Missed { ground: row(top).iter().sum::<f32>() / W as f32, numbers: f.numbers, worst: f.worst, date: f.score - f.numbers };
         let (x, y, far) = near.filter(|n| n.2 <= FAR)?;
         let span = |v: f64| (v - far).ceil() as i64..=(v + far).floor() as i64;
         let mut all = vec![];
@@ -90,6 +92,26 @@ impl Line {
         let next = all.iter().filter(|o| (o.3 - best.3).hypot(o.4 - best.4) > CLOSE).map(|o| o.0).fold(-1.0, f32::max);
         // One digit that differs is a small part of all.
         (best.0 >= NEAR_LINE && best.2 >= NEAR_SIGN && best.5 <= BEHIND && (best.0 - next) * best.1 >= NEAR_LEAD).then_some(((best.3, best.4, f.z.filter(|_| (f.x, f.y) == (best.3, best.4))), lies))
+    }
+}
+
+/// The mean of the last pictures of a line that could not be read: while he looks around, what is printed stays and the ground behind it moves. Of 98 photos
+/// brighter than 150 with a line laid over them 28 were read alone, 46 as the mean of four and 60 of eight, none wrong. While he walks the numbers change,
+/// and it seldom helps.
+#[derive(Default)]
+pub struct Mean { sum: Vec<u16>, n: u16, at: u64 }
+/// After so many it is tried, and after so many it begins anew, for what is read twice shall come from other pictures. So long may be between two, in milliseconds.
+const TRIED: u16 = 4;
+const ANEW: u16 = 8;
+const APART: u64 = 1000;
+impl Mean {
+    pub fn clear(&mut self) { self.sum.clear(); self.n = 0; }
+    pub fn add(&mut self, now: u64, gray: &[u8]) -> Option<Vec<u8>> {
+        if now > self.at + APART || self.n == ANEW || self.sum.len() != gray.len() { self.clear(); self.sum.resize(gray.len(), 0); }
+        self.at = now;
+        for (s, g) in self.sum.iter_mut().zip(gray) { *s += *g as u16; }
+        self.n += 1;
+        (self.n % TRIED == 0).then(|| self.sum.iter().map(|s| ((s + self.n / 2) / self.n) as u8).collect())
     }
 }
 
@@ -173,14 +195,14 @@ impl Height {
 
 /// What became of what was printed, for the log: how else could be seen how well that works in a game? Numbers only.
 #[derive(Default)]
-pub struct Tally { taken: u32, unread: u32, not: [(u32, u64); 4], sum: f64, most: f64, both: u32, since: u64 }
+pub struct Tally { taken: u32, unread: u32, missed: Missed, not: [(u32, u64); 4], sum: f64, most: f64, both: u32, since: u64 }
 const WHY: [&str; 4] = ["nothing to compare it with yet", "one digit changed", "too far away", "the minimap is elsewhere"];
 /// In milliseconds: how often it is summed up, and how often the same reason is given.
 const SUMS: u64 = 60_000;
 const GIVES: u64 = 10_000;
 
 impl Tally {
-    pub fn unread(&mut self) { self.unread += 1; }
+    pub fn unread(&mut self, missed: Missed) { (self.unread, self.missed) = (self.unread + 1, missed); }
     pub fn taken(&mut self) { self.taken += 1; }
     /// The minimap told the place too, so far from there.
     pub fn both(&mut self, off: f64) { (self.sum, self.most, self.both) = (self.sum + off, self.most.max(off), self.both + 1); }
@@ -201,7 +223,9 @@ impl Tally {
         let not: Vec<String> = old.not.iter().zip(WHY).filter(|(n, _)| n.0 > 0).map(|(n, w)| format!("{} {w}", n.0)).collect();
         if old.taken + old.unread == 0 && not.is_empty() { return None }
         let both = if old.both > 0 { format!("; {} times with the minimap, {:.1} m apart, {:.0} at most", old.both, old.sum / old.both as f64, old.most) } else { String::new() };
-        Some(format!("printed for {} s: {} taken, {} unreadable, not taken: {}{both}", now.saturating_sub(old.since) / 1000, old.taken, old.unread, if not.is_empty() { "0".into() } else { not.join(", ") }))
+        let m = old.missed;
+        let last = if old.unread > 0 { format!("; the last unreadable: ground {:.0}, numbers {:.2}, least {:.2}, date {:.2}", m.ground, m.numbers, m.worst, m.date) } else { String::new() };
+        Some(format!("printed for {} s: {} taken, {} unreadable, not taken: {}{both}{last}", now.saturating_sub(old.since) / 1000, old.taken, old.unread, if not.is_empty() { "0".into() } else { not.join(", ") }))
     }
 }
 
@@ -211,7 +235,7 @@ struct Part { x: f32, sum: f32, n: u32, worst: f32, lead: f32, value: i64 }
 impl Part { fn add(&mut self, s: f32, step: f32) { (self.sum, self.n, self.worst, self.x) = (self.sum + s, self.n + 1, self.worst.min(s), self.x + step); } }
 struct Found { score: f32, numbers: f32, worst: f32, lead: f32, x: f64, y: f64, z: Option<f64>, from: f32 }
 /// `flat`: as `flatten` makes it; `ground`: how bright it is along the line. What was compared once is kept, for every half pixel.
-struct Look<'a> { line: &'a Line, shapes: &'a Shapes, flat: &'a [f32], ground: &'a [f32], top: usize, dated: bool, digits: Vec<Option<[f32; 10]>>, best: Vec<Option<(i64, f32, f32)>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
+struct Look<'a> { line: &'a Line, shapes: &'a [Option<[Vec<f32>; 13]>; GROUNDS.len()], flat: &'a [f32], ground: &'a [f32], top: usize, dated: bool, digits: Vec<Option<[f32; 10]>>, best: Vec<Option<(i64, f32, f32)>>, signs: Vec<[Option<f32>; 3]>, dates: Vec<Option<f32>> }
 
 impl Look<'_> {
     /// How alike what is there is to each of these signs, which are equally wide. What is cut out for one is so for all.
@@ -219,7 +243,7 @@ impl Look<'_> {
         let w = wide(first);
         let (i, f) = (x.floor() as usize, x.fract());
         if x < 0.0 || i + w + 1 > W { return [0.0; N] }
-        let Some(shapes) = &self.shapes.on[on(self.ground[i + w / 2])] else { return [0.0; N] };
+        let Some(shapes) = &self.shapes[on(self.ground[i + w / 2])] else { return [0.0; N] };
         let mut there = [0f32; WIDE[0] * HIGH];
         let there = &mut there[..w * HIGH];
         for (r, to) in there.chunks_exact_mut(w).enumerate() {
@@ -329,7 +353,11 @@ impl Look<'_> {
 
 /// The signs as they look after `flatten`, each around zero and of length one: HIGH rows of so many pixels as `wide` says; on each of `GROUNDS`
 /// once one is met, for they take long to make. `ink`: each sign with others beside it, and the same with their edge.
-pub struct Shapes { ink: [Vec<[Vec<f32>; 2]>; 13], on: [Option<[Vec<f32>; 13]>; GROUNDS.len()] }
+pub struct Shapes { ink: [Vec<[Vec<f32>; 2]>; 13], on: [Option<[Vec<f32>; 13]>; GROUNDS.len()], /// Of the last line that could not be read, for the log.
+    pub missed: Missed }
+/// How bright the ground was, how alike the numbers were, the least of their signs, and the date.
+#[derive(Clone, Copy, Default)]
+pub struct Missed { ground: f32, numbers: f32, worst: f32, date: f32 }
 const GROUNDS: [f32; 6] = [60.0, 125.0, 155.0, 180.0, 205.0, 235.0];
 fn on(ground: f32) -> usize { GROUNDS.windows(2).take_while(|g| ground > (g[0] + g[1]) / 2.0).count() }
 fn wide(sign: usize) -> usize { WIDE[sign.saturating_sub(9).min(3)] }
@@ -352,7 +380,7 @@ impl Line {
             let right = &right[sign.saturating_sub(MINUS - 1)];
             left.iter().zip(right).map(|(l, r)| std::array::from_fn(|k| (0..TILE * H).map(|i| me[k][i].max(l[k][i]).max(r[k][i])).collect())).collect()
         });
-        Shapes { ink, on: Default::default() }
+        Shapes { ink, on: Default::default(), missed: Missed::default() }
     }
     /// How bright that ground is with so much of the sign and of the sign with its edge on it.
     fn over(&self, ground: f32, ink: f32, wider: f32) -> f32 { ground + (self.fill.0 - self.fill.1 * ground) * ink - self.edge.1 * ground * (wider - ink) }
@@ -472,6 +500,27 @@ mod tests {
         // Known to be far from there: what is printed counts, not what was expected.
         assert_eq!(l.read(&mut shapes, &printed("-1246,656,108", 1.0), Some((-1200.0, 600.0, 20.0))), Some((-1246.0, 656.0, Some(108.0))));
     }
+    /// The ground moves on by a few pixels with each picture, and is as rough as the print is strong.
+    #[test]
+    fn the_mean_of_several_shows_what_one_does_not() {
+        let (l, mut shapes) = (line(), line().shapes());
+        let (mut alone, mut together) = (0, 0);
+        for i in 0..12i64 {
+            let (x, y) = (i * 7919 % 6001 - 3000, i * 104729 % 5003 - 2500);
+            let clean = printed_on(170.0, &format!("{x},{y},{}", i * 13 % 300 - 60), 1.0);
+            let mut m = Mean::default();
+            for k in 0..8u64 {
+                let one: Vec<u8> = clean.iter().enumerate().map(|(j, g)| { let (c, r) = ((j % W) as u64 + 37 * k, (j / W) as u64); let rough = ((c / 3 * 2654435761 ^ (r / 3 + 11) * 40503 ^ i as u64 * 97) % 27) as i32 - 13; (*g as i32 + rough).clamp(0, 255) as u8 }).collect();
+                let right = |r: Option<(f64, f64, Option<f64>)>| { assert!(r.is_none_or(|r| (r.0, r.1) == (x as f64, y as f64)), "{x},{y} is read as {r:?}"); r.is_some() as i32 };
+                if k == 0 { alone += right(l.read(&mut shapes, &one, None)); }
+                if let Some(g) = m.add(k * 250, &one) && k == 7 { together += right(l.read(&mut shapes, &g, None)); }
+            }
+        }
+        assert!(together >= alone + 4, "{alone} alone, {together} together");
+        // What is older than a moment has no part in it.
+        let mut m = Mean::default();
+        assert!((0..8).all(|k| m.add(k * 2000, &[9; 4]).is_none()));
+    }
     /// Where nothing is left of the signs but their edge, and where they are darker than the ground.
     #[test]
     fn it_reads_on_bright_ground_too() {
@@ -553,9 +602,9 @@ mod tests {
         assert_eq!(t.not(1000, Some(No::Far), (731.0, -240.0), Some((100.0, 100.0))).as_deref(), Some("printed 731 -240 not taken, too far away: 100 100"));
         assert_eq!(t.not(1250, Some(No::Far), (733.0, -241.0), None), None, "again so soon");
         t.taken();
-        t.unread();
+        t.unread(Missed { ground: 173.0, numbers: 0.62, worst: 0.3, date: 0.1 });
         t.both(3.0);
-        assert_eq!(t.sum(61_000, false).as_deref(), Some("printed for 60 s: 1 taken, 1 unreadable, not taken: 2 too far away; 1 times with the minimap, 3.0 m apart, 3 at most"));
+        assert_eq!(t.sum(61_000, false).as_deref(), Some("printed for 60 s: 1 taken, 1 unreadable, not taken: 2 too far away; 1 times with the minimap, 3.0 m apart, 3 at most; the last unreadable: ground 173, numbers 0.62, least 0.30, date 0.10"));
         assert_eq!(t.sum(62_000, true), None, "nothing new");
     }
 }

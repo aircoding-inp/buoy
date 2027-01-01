@@ -2,12 +2,13 @@
 //! which one it is. And when another name stands there, whatever it is and in whatever language, he was brought elsewhere: much on the
 //! minimap of one region is like something in another, and only the name says that he is not where he was.
 use crate::StarRail;
-use minimap::buoy::{Area, Corner, Cut, capture};
+use minimap::buoy::{Area, Corner, Cut, capture, touch};
 use minimap::{See, Told};
 
 /// The part with the name's first four signs and nine pixels around it, on a picture 1080 high.
 const SIZE: (usize, usize) = (102, 46);
 pub const AREA: Area = Area { origin: Corner::TopLeft, x: 65.0 / 1080.0, y: 5.0 / 1080.0, w: SIZE.0 as f32 / 1080.0, h: SIZE.1 as f32 / 1080.0 };
+pub const PHONE: Area = crate::on_phone(AREA);
 /// How bright each pixel of the six names is over what is around it, from 0 to f.
 const NAMES: &str = include_str!("names.txt");
 const NAME: (usize, usize) = (84, 28);
@@ -25,6 +26,7 @@ const OTHER: f32 = 0.6;
 /// behind the name has not just moved.
 const GONE: u64 = 1500;
 const AGAIN: u32 = 200;
+const LATER: u32 = 1000;
 /// With less there no name can be read: how far apart bright and dark are.
 const INK: f32 = 8.0;
 
@@ -50,7 +52,9 @@ impl Last {
 }
 
 pub fn look(game: &mut StarRail, see: &See) -> Told {
-    let Some(frame) = capture::look(AREA) else { return Told::default() };
+    // On a phone the name is where the arrow says how far the interface keeps away from the side: before that something else is there.
+    if touch() && (see.arrow)().is_none() { return Told { again: Some(LATER), ..Told::default() } }
+    let Some(frame) = capture::look(if touch() { PHONE } else { AREA }) else { return Told::default() };
     let (w, h) = frame.size();
     let gray = frame.read(Cut { x: 0, y: 0, w, h }, (SIZE.0 as u32, SIZE.1 as u32), capture::Format::Gray8);
     let Some(over) = over(&gray) else { return Told::default() };

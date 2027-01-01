@@ -5,7 +5,7 @@ use buoy::contract::{Area, Corner, Point};
 use buoy::draw::{paint::Painter, sample, skin::Skin};
 use buoy::host::Source;
 use buoy::hub::Game;
-use buoy::live::{self, Sight, hwnd, panes::Panes, screen::Screen, stage::{self, Stage}};
+use buoy::live::{self, Sight, panes::Panes, screen::Screen, stage::{self, Stage}};
 use buoy::manifest::Window;
 use buoy::overlay::{Mark, Marks, Own, Panel, Piece, Scene, View};
 use buoy::picture::{Image, Picture, Rect};
@@ -47,7 +47,8 @@ impl On {
         assert_eq!(s.game(0), (Game::Front, SIZE));
         s
     }
-    fn photo(&self) -> Picture { self.screen(Arc::new(Sight::default())).take(0, &[ALL]).unwrap().remove(0) }
+    /// What the player sees.
+    fn photo(&self) -> Picture { let mut s = self.screen(Arc::new(Sight::default())); s.whole = true; s.take(0, &[ALL]).unwrap().remove(0) }
 }
 /// Whether the monitor is on.
 fn awake() -> bool {
@@ -145,12 +146,31 @@ fn scene(at: f64, text: &str, turn: f32) -> Scene {
     s
 }
 
+/// How many of our windows are left out of everybody's pictures.
+fn left_out() -> usize {
+    let (mut n, mut h) = (0, unsafe { GetTopWindow(None) });
+    while let Ok(w) = h {
+        let (mut of, mut how) = (0, 0);
+        unsafe { GetWindowThreadProcessId(w, Some(&mut of)); }
+        if of == std::process::id() && unsafe { GetWindowDisplayAffinity(w, &mut how) }.is_ok() && how != 0 { n += 1; }
+        h = unsafe { GetWindow(w, GW_HWNDNEXT) };
+    }
+    n
+}
+
 /// The program's own pictures of the game never show the overlay, wherever it is.
 #[test]
-fn not_in_our_own_pictures() {
-    let Some(on) = on("Buoy stage not in our pictures") else { return };
+fn not_in_our_own_pictures() { not_in_pictures(false); }
+/// The same where Windows does not give the window alone.
+#[test]
+fn not_in_our_own_pictures_of_the_screen() { not_in_pictures(true); }
+
+/// `whole`: only the screen is read. Else no window of ours may stay left out: Windows does not show such a one on every PC all the time.
+fn not_in_pictures(whole: bool) {
+    let Some(on) = on(if whole { "Buoy stage not in pictures of the screen" } else { "Buoy stage not in our pictures" }) else { return };
     let mut panes = Panes::new(on.sight.clone()).unwrap();
     let mut screen = on.screen(on.sight.clone());
+    screen.whole = whole;
     let bar = Rect { x: 380, y: 10, w: 200, h: 60 };
     let clean = |p: Option<Vec<Picture>>| p.map(|p| p[0].px.chunks_exact(4).eq(ground().cut(p[0].at).px.chunks_exact(4)) || differ(&Picture { at: ALL, px: { let mut g = ground(); g.paste(&p[0]); g.px } }, &ground(), 2).0 == 0);
     assert_eq!(clean(screen.take(0, &[bar])), Some(true));
@@ -165,8 +185,10 @@ fn not_in_our_own_pictures() {
         pump(5);
         match clean(screen.take(0, &[bar])) { Some(true) => taken += 1, Some(false) => panic!("the overlay is on the picture"), None => refused += 1 }
     }
-    println!("{taken} pictures, {refused} times none");
+    println!("{taken} pictures, {refused} times none; {} windows are left out", left_out());
     assert!(taken > 20);
+    assert_eq!(left_out() > 0, whole);
+    assert!(screen.alone(&bar), "only the game is to be seen there: ours are never on it");
     // And the player still sees it: in the end it stands there, for everybody but us.
     panes.update(&scene(0.0, "宝箱", 0.0), &on.game).unwrap();
     pump(300);
@@ -178,6 +200,45 @@ fn not_in_our_own_pictures() {
     drop(panes);
     pump(100);
     assert_eq!(clean(screen.take(0, &[ALL])), Some(true));
+}
+
+/// What the next test needs over the game: this program once more, as another one. It ends when nobody listens any more.
+#[test]
+fn as_another_program() {
+    if std::env::var("BUOY_OVER").is_err() { return; }
+    live::real_pixels();
+    let mut first = Some(Picture { at: Rect { x: 0, y: 0, w: 16, h: 9 }, px: [40, 40, 250, 0].repeat(16 * 9) });
+    let _over = Stage::open("Buoy stage of another program", 320, Arc::new(Sight::default()), move |_| first.take());
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+/// A picture that others will see is only taken where nothing of another program can be on it: from the window alone, or where nothing lies over it.
+#[test]
+fn a_picture_for_others_shows_no_other_program() {
+    let Some(on) = on("Buoy stage below another program") else { return };
+    let (mut alone, mut whole) = (on.screen(on.sight.clone()), on.screen(on.sight.clone()));
+    whole.whole = true;
+    // The other one stands in the lower right corner.
+    let (below, beside) = (Rect { x: 700, y: 400, w: 200, h: 100 }, Rect { x: 380, y: 10, w: 200, h: 60 });
+    let as_it_is = |p: Option<Vec<Picture>>, at: Rect| differ(&p.unwrap()[0], &ground().cut(at), 2).0 == 0;
+    assert!(as_it_is(alone.take(0, &[below]), below) && as_it_is(whole.take(0, &[below]), below));
+    assert!(alone.alone(&below) && whole.alone(&below), "nothing lies over it");
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "as_another_program"]).env("BUOY_OVER", "1").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let t = Instant::now();
+    while whole.alone(&below) { assert!(t.elapsed() < Duration::from_secs(5), "the other one is not seen"); std::thread::sleep(Duration::from_millis(20)); }
+    std::thread::sleep(Duration::from_millis(400));
+    let seen = whole.take(0, &[ALL]).unwrap().remove(0);
+    keep("another-program", &seen);
+    assert!(!as_it_is(whole.take(0, &[below]), below), "it would be on a picture of the screen");
+    assert!(!whole.alone(&below) && whole.alone(&beside));
+    // Of the window alone it is not on it, and that is known.
+    assert!(alone.alone(&below) && as_it_is(alone.take(0, &[below]), below) && alone.alone(&below));
+    // Another window in front than the game's: none, whatever is read.
+    alone.always = false;
+    assert!(!alone.alone(&beside));
+    drop(other.stdin.take());
+    other.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(whole.alone(&below));
 }
 
 /// The map slides below a mark that is held at the rim.
@@ -242,59 +303,6 @@ fn what_it_costs() {
     run("the map too", Box::new(|i| scene(i as f64, &format!("{i} 米"), i as f32 * 5.0)));
 }
 
-/// The player drags a panel, makes it larger and puts it back. The messages go to our own window only.
-#[test]
-fn moved_by_the_player() {
-    let Some(on) = on("Buoy stage moved") else { return };
-    let mut panes = Panes::new(on.sight.clone()).unwrap();
-    let mut s = scene(0.0, "宝箱", 0.0);
-    let find = || { let mut all = vec![]; unsafe { let mut h = GetTopWindow(None); while let Ok(w) = h { let mut b = [0u16; 32]; let n = GetClassNameW(w, &mut b) as usize; let mut of = 0; GetWindowThreadProcessId(w, Some(&mut of)); if of == std::process::id() && String::from_utf16_lossy(&b[..n]) == "BuoyOverlay" { let mut r = RECT::default(); GetWindowRect(w, &mut r).unwrap(); all.push((w.0 as isize, r)); } h = GetWindow(w, GW_HWNDNEXT); } } all };
-    let show = |panes: &mut Panes, s: &Scene| { panes.update(s, &on.game).unwrap(); };
-    show(&mut panes, &s);
-    let send = |h: isize, m: u32, w: usize, x: i32, y: i32| unsafe { SendMessageW(hwnd(h), m, Some(WPARAM(w)), Some(LPARAM((x & 0xffff | y << 16) as isize))); };
-    // Not while the panels are fixed.
-    let mine = |r: &RECT| r.left > on.game.x + 300;
-    let (h, _) = find().into_iter().find(|(_, r)| mine(r)).unwrap();
-    send(h, WM_LBUTTONDOWN, 1, 5, 5); send(h, WM_MOUSEMOVE, 1, 60, 30); send(h, WM_LBUTTONUP, 0, 60, 30);
-    assert!(panes.moved().is_empty());
-    panes.set_moving(true);
-    show(&mut panes, &s);
-    let (_, was) = find().into_iter().find(|w| w.0 == h).unwrap();
-    // 54 pixels are 0.1; the window has not moved yet, so its own places are still those of the beginning.
-    send(h, WM_LBUTTONDOWN, 1, 5, 5); send(h, WM_MOUSEMOVE, 1, 59, 32);
-    let m = panes.moved();
-    let own = m[0].1.unwrap();
-    assert!((own.x - 0.1).abs() < 1e-4 && (own.y - 0.05).abs() < 1e-4, "{own:?}");
-    s.own.insert((m[0].0.plugin.clone(), m[0].0.id.clone()), own);
-    show(&mut panes, &s);
-    let (_, is) = find().into_iter().find(|w| w.0 == h).unwrap();
-    assert_eq!((is.left - was.left, is.top - was.top), (54, 27));
-    // Far beyond the edge it stops there.
-    send(h, WM_MOUSEMOVE, 1, 5000, -5000);
-    let own = panes.moved()[0].1.unwrap();
-    s.own.insert(("p".into(), "bar".into()), own);
-    show(&mut panes, &s);
-    let (_, is) = find().into_iter().find(|w| w.0 == h).unwrap();
-    assert_eq!((is.right, is.top), (on.game.right(), on.game.y));
-    send(h, WM_LBUTTONUP, 0, 5, 5);
-    send(h, WM_MOUSEWHEEL, (240u32 << 16) as usize, 0, 0);
-    let own = panes.moved()[0].1.unwrap();
-    assert!((own.size - 1.08f32.powi(2)).abs() < 1e-3);
-    send(h, WM_RBUTTONUP, 0, 5, 5);
-    assert_eq!(panes.moved()[0].1, None);
-    // One that had to stay inside the picture goes with the mouse at once, from where it is seen.
-    s.own.insert(("p".into(), "bar".into()), Own { x: 3.0, ..own });
-    show(&mut panes, &s);
-    let (_, was) = find().into_iter().find(|w| w.0 == h).unwrap();
-    assert_eq!(was.right, on.game.right());
-    send(h, WM_LBUTTONDOWN, 1, 60, 5); send(h, WM_MOUSEMOVE, 1, 40, 5);
-    let own = panes.moved()[0].1.unwrap();
-    s.own.insert(("p".into(), "bar".into()), own);
-    show(&mut panes, &s);
-    let (_, is) = find().into_iter().find(|w| w.0 == h).unwrap();
-    assert_eq!(is.right - was.right, -20);
-}
-
 /// Everything together: a plugin's panel comes, changes and goes with the game's window, all by itself.
 #[test]
 fn the_whole_program() {
@@ -310,12 +318,12 @@ fn the_whole_program() {
     let Some(on) = on("Buoy stage whole program") else { return };
     let folder = std::env::temp_dir().join(format!("buoy-live-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), ours: None, chosen: Default::default(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: folder.join("state"), every_ms: 50, agreed: Default::default(), ours: true, chosen: Default::default(), game: None, phone: false };
     let front = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut host = Host::new(options, Box::new(Switch { screen: on.screen(on.sight.clone()), front: front.clone() }), Box::new(None_), None).unwrap();
     let v = buoy::contract::version();
     host.puppet(&format!("id = \"p\"\nname = \"p\"\nversion = \"0\"\ninterface = \"{}.{}\"", v.0, v.1), &folder).unwrap();
-    host.show(on.sight.clone(), show::Options { keys: false, moves: false });
+    host.show(on.sight.clone(), show::Options { keys: false });
     let run = |host: &mut Host, ms: u64| { let t = Instant::now(); host.run(|_| t.elapsed() >= Duration::from_millis(ms)); };
     let panel = |text: &str| Arc::new(Panel { id: "a".into(), at: Area { origin: Corner::Middle, x: -0.3, y: -0.1, w: 0.6, h: 0.2 }, movable: false, pieces: vec![Piece::Text(text.into(), "title")] });
     let wide = |of: &On| { let p = of.photo(); let (g, w) = (ground(), SIZE.0 as usize); let x: Vec<usize> = (0..w).filter(|x| (200..340).any(|y| { let i = (y * w + x) * 4; (0..3).any(|c| p.px[i + c].abs_diff(g.px[i + c]) > 10) })).collect(); x.last().map_or(0, |l| l - x[0] + 1) };

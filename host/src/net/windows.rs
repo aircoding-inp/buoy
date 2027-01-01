@@ -1,11 +1,12 @@
 //! With WinHTTP: Windows' certificates and the proxy the player has set.
 
 use super::{ANSWER_MS, BEGIN, MOST, PART, SHORT, SILENT_MS, SLOW};
-use crate::files::Net;
+use crate::files::{Answer, Net, OTHER, PACKED, Part};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows::Win32::Networking::WinHttp::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{HSTRING, PCWSTR, s, w};
 
 pub struct Https { session: Handle, tls: bool, most: u64, begin: Duration }
 
@@ -62,9 +63,28 @@ impl Https {
 }
 
 impl Net for Https {
+    fn costly(&self) -> bool {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Hint { level: i32, cost: i32, near: u8, over: u8, roaming: u8 }
+        type Ask = unsafe extern "system" fn(*mut Hint) -> u32;
+        let mut h = Hint::default();
+        // SAFETY: Windows' own library, and the function and what it fills in as its documentation has them. Not linked: before Windows 10 2004 it is not there.
+        let told = unsafe {
+            LoadLibraryExW(w!("iphlpapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().and_then(|l| GetProcAddress(l, s!("GetNetworkConnectivityHint"))).is_some_and(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Ask>(f)(&mut h) == 0)
+        };
+        // 2 and 3: there is an end to them, or each costs.
+        told && (h.cost >= 2 || h.over != 0 || h.roaming != 0)
+    }
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { self.ask(w!("GET"), url, "", false, so_far) }
+    fn rest(&self, url: &str, have: &mut Part, patient: bool, goes: &mut dyn FnMut(&Part) -> bool) -> Result<(), String> {
+        self.read(w!("GET"), url, "", false, false, patient, have, goes)?;
+        if have.bytes.is_empty() { Err("the file is empty".into()) } else { Ok(()) }
+    }
     fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, String> { self.ask(w!("POST"), url, body, false, &mut |_| ()) }
     fn named(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, String> { self.ask(if body.is_some() { w!("POST") } else { w!("GET") }, url, body.unwrap_or(""), true, &mut |_| ()) }
+    fn any(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Answer, String> { self.whole(w!("GET"), url, "", false, true, so_far) }
+    fn tell(&self, url: &str, body: &str) -> Result<Answer, String> { self.whole(w!("POST"), url, body, false, true, &mut |_| ()) }
     fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> {
         let (r, _to) = self.open(w!("GET"), url)?;
         // SAFETY: nothing is handed over.
@@ -121,13 +141,29 @@ impl Https {
         }
     }
     fn ask(&self, how: PCWSTR, url: &str, body: &str, named: bool, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+        let all = self.whole(how, url, body, named, false, so_far)?.body;
+        if all.is_empty() { Err("the file is empty".into()) } else { Ok(all) }
+    }
+    fn whole(&self, how: PCWSTR, url: &str, body: &str, named: bool, any: bool, so_far: &mut dyn FnMut(u64)) -> Result<Answer, String> {
+        let mut all = Part::default();
+        let (status, to) = self.read(how, url, body, named, any, false, &mut all, &mut |p| { so_far(p.bytes.len() as u64); true })?;
+        Ok(Answer { status, to, body: all.bytes })
+    }
+    /// `any`: also an answer that is not the file. `have`: what has come of it earlier, and what comes now, also if it breaks off. `patient`: it may
+    /// be slow. The result: the status, and where to it sends us.
+    #[allow(clippy::too_many_arguments)]
+    fn read(&self, how: PCWSTR, url: &str, body: &str, named: bool, any: bool, patient: bool, have: &mut Part, goes: &mut dyn FnMut(&Part) -> bool) -> Result<(u16, Option<String>), String> {
         let begun = Instant::now();
         let (r, _to) = self.open(how, url)?;
         // SAFETY: every pointer is to something that lives through its call, and lengths are those of the buffers.
         unsafe {
-            // Lists of places come packed at a tenth of their size, if one asks. Not from every Windows 8; there they come as they are.
-            let _ = WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DECOMPRESSION, Some(&WINHTTP_DECOMPRESSION_FLAG_GZIP.to_ne_bytes()));
+            // Lists of places come packed at a tenth of their size, if one asks. Not from every Windows 8; there they come as they are. The rest of a
+            // file has to come as the file is.
+            let rest = !have.bytes.is_empty();
+            let unpacks = !rest && WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DECOMPRESSION, Some(&WINHTTP_DECOMPRESSION_FLAG_GZIP.to_ne_bytes())).is_ok();
+            let range = format!("Range: bytes={}-", have.bytes.len());
             let mut head = vec![];
+            if rest { head.push(&*range); }
             if named { head.push("User-Agent: Buoy"); }
             if !body.is_empty() { head.push("Content-Type: application/json"); }
             let head: Vec<u16> = head.join("\r\n").encode_utf16().collect();
@@ -135,15 +171,22 @@ impl Https {
             WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(why)?;
 
             let status = header(&r, WINHTTP_QUERY_STATUS_CODE).unwrap_or_default();
-            if status != "200" { return Err(format!("the server answers {status}")); }
+            let goes_on = rest && status == "206";
+            if goes_on && !have.goes_on(&header(&r, WINHTTP_QUERY_CONTENT_RANGE).unwrap_or_default()) { return Err(OTHER.into()); }
+            if !any && status != "200" && !goes_on { return Err(format!("the server answers {status}")); }
             // A page instead of the file is a message of somebody on the way.
-            if header(&r, WINHTTP_QUERY_CONTENT_TYPE).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html")) { return Err("the server answers with a web page".into()); }
+            if !any && header(&r, WINHTTP_QUERY_CONTENT_TYPE).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html")) { return Err("the server answers with a web page".into()); }
+            let packed = header(&r, WINHTTP_QUERY_CONTENT_ENCODING).map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty() && p != "identity");
+            if packed.as_ref().is_some_and(|p| !unpacks || p != "gzip") { return Err(PACKED.into()); }
             // Of what came packed the length says nothing.
-            let long: Option<u64> = header(&r, WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| header(&r, WINHTTP_QUERY_CONTENT_ENCODING).is_none()).and_then(|l| l.trim().parse().ok());
+            let long: Option<u64> = header(&r, WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| packed.is_none()).and_then(|l| l.trim().parse().ok());
             let large = || format!("larger than {} MB", self.most >> 20);
             if long.is_some_and(|l| l > self.most) { return Err(large()); }
 
-            let (mut all, mut part) = (Vec::with_capacity(long.unwrap_or(0) as usize), vec![0u8; 64 << 10]);
+            if !goes_on { *have = Part { bytes: vec![], of: long }; }
+            let before = have.bytes.len();
+            have.bytes.reserve(long.unwrap_or(0) as usize);
+            let mut part = vec![0u8; 64 << 10];
             loop {
                 // Only what is there: a read waits until all it asks for has come, however long that takes.
                 let (mut there, mut n) = (0, 0);
@@ -151,14 +194,13 @@ impl Https {
                 if there == 0 { break; }
                 WinHttpReadData(r.0, part.as_mut_ptr().cast(), there.min(part.len() as u32), &mut n).map_err(why)?;
                 if n == 0 { break; }
-                all.extend_from_slice(&part[..n as usize]);
-                if all.len() as u64 > self.most { return Err(large()); }
-                so_far(all.len() as u64);
-                if begun.elapsed() > self.begin && (all.len() as f64) < SLOW as f64 * begun.elapsed().as_secs_f64() { return Err("the server is too slow".into()); }
+                have.bytes.extend_from_slice(&part[..n as usize]);
+                if have.bytes.len() as u64 > self.most { return Err(large()); }
+                if !goes(have) { return Err("stopped".into()); }
+                if !patient && begun.elapsed() > self.begin && ((have.bytes.len() - before) as f64) < SLOW as f64 * begun.elapsed().as_secs_f64() { return Err("the server is too slow".into()); }
             }
-            if long.is_some_and(|l| l != all.len() as u64) { return Err("the connection broke off".into()); }
-            if all.is_empty() { return Err("the file is empty".into()); }
-            Ok(all)
+            if long.is_some_and(|l| l != (have.bytes.len() - before) as u64) { return Err("the connection broke off".into()); }
+            Ok((status.parse().map_err(|_| "no answer")?, header(&r, WINHTTP_QUERY_LOCATION)))
         }
     }
 }
@@ -181,9 +223,14 @@ mod tests {
 
     /// A server that gives this answer to one request, with a pause between the parts; it returns what it was asked.
     fn serve(parts: Vec<Vec<u8>>, pause: Duration) -> (String, std::thread::JoinHandle<String>) {
+        let (at, asked) = serves(vec![parts], pause);
+        (at, std::thread::spawn(move || asked.join().unwrap().remove(0)))
+    }
+    /// The same with an answer for each request, one after the other.
+    fn serves(answers: Vec<Vec<Vec<u8>>>, pause: Duration) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        (at, std::thread::spawn(move || {
+        (at, std::thread::spawn(move || answers.into_iter().map(|parts| {
             let (mut s, _) = l.accept().unwrap();
             let (mut asked, mut b) = (vec![], [0; 4096]);
             // What is posted here ends with a brace, or is nothing.
@@ -194,7 +241,7 @@ mod tests {
             }
             for p in parts { if s.write_all(&p).is_err() { break; } std::thread::sleep(pause); }
             String::from_utf8(asked).unwrap()
-        }))
+        }).collect()))
     }
     fn net(most: u64, begin: Duration) -> Https { Https::with(WINHTTP_ACCESS_TYPE_NO_PROXY, false, most, begin).unwrap() }
     fn answer(head: &str, body: &[u8]) -> Vec<Vec<u8>> { vec![[format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").as_bytes(), body].concat()] }
@@ -225,6 +272,28 @@ mod tests {
             assert!(net(1 << 20, BEGIN).get(&(at + "/x"), &mut |_| ()).unwrap() == body.as_bytes());
             assert!(asked.join().unwrap().contains("Accept-Encoding: gzip"));
         }
+    }
+
+    /// A store gives the file as somebody else has asked for it. What lies on the disk then is the file all the same, also after a break.
+    #[test]
+    fn what_came_packed_for_another_is_not_kept() {
+        let (list, zstd) = (r#"{"format":"apmap/4"}"#, b"\x28\xb5\x2f\xfd\x04\x00not to be read");
+        let to = std::env::temp_dir().join(format!("buoy-packed-{}.json", std::process::id()));
+        let some = to.with_added_extension("some");
+        for (how, broken) in [("zstd", false), ("br", false), ("zstd", true)] {
+            let _ = std::fs::remove_file(&to);
+            // As `Far` writes down what has come: how long all of it is, and the beginning.
+            if broken { std::fs::write(&some, [&(list.len() as u64).to_le_bytes()[..], &list.as_bytes()[..5]].concat()).unwrap(); }
+            let (at, asked) = serves(vec![answer(&format!("200 OK\r\nContent-Encoding: {how}\r\nContent-Length: {}", zstd.len()), zstd), answer(&format!("200 OK\r\nContent-Length: {}", list.len()), list.as_bytes())], Duration::ZERO);
+            crate::files::Far { urls: vec![format!("{at}/map.json?buoy=1")], post: None, named: false, without: vec![], still: broken, to: to.clone() }.bring(&net(1 << 20, BEGIN), &Default::default(), &|| true, &|_| ()).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), list);
+            let asked = asked.join().unwrap();
+            assert!(asked[0].starts_with("GET /map.json?buoy=1 HTTP") && asked[1].starts_with("GET /map.json?buoy=1&") && asked[1].contains("Range: ") == broken, "{asked:?}");
+        }
+        std::fs::remove_file(&to).unwrap();
+        assert!(!some.exists());
+        assert_eq!(get(answer("200 OK\r\nContent-Encoding: identity\r\nContent-Length: 2", b"ok")).unwrap(), b"ok");
+        assert_eq!(get(answer("200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 2", b"no")).unwrap_err(), PACKED);
     }
 
     #[test]
@@ -319,12 +388,48 @@ mod tests {
     }
 
     #[test]
+    fn any_answer_is_taken_if_it_is_whole() {
+        let any = |parts| net(1 << 20, BEGIN).any(&(serve(parts, Duration::ZERO).0 + "/x"), &mut |_| ());
+        let a = any(answer("403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 13", br#"{"code":7002}"#)).unwrap();
+        assert_eq!((a.status, a.to, a.body), (403, None, br#"{"code":7002}"#.to_vec()));
+        let a = any(answer("302 Found\r\nLocation: https://example.org/f?key=1\r\nContent-Length: 0", b"")).unwrap();
+        assert_eq!((a.status, a.to.as_deref(), a.body.len()), (302, Some("https://example.org/f?key=1"), 0));
+        assert!(any(answer("200 OK\r\nContent-Length: 10", b"half")).err().unwrap().contains("broke off"));
+        assert!(any(answer("200 OK\r\nContent-Length: 2000000", b"")).err().unwrap().contains("larger"));
+    }
+
+    #[test]
     fn where_to_it_sends_us() {
         let far = format!("https://example.org/{}", "x".repeat(2000));
         let lead = |parts| net(1 << 20, BEGIN).lead(&(serve(parts, Duration::ZERO).0 + "/x"));
         assert_eq!(lead(answer(&format!("302 Found\r\nLocation: {far}\r\nContent-Length: 0"), b"")).unwrap(), (302, Some(far)));
         assert_eq!(lead(answer("404 Not Found\r\nContent-Length: 0", b"")).unwrap(), (404, None));
         assert!(net(1 << 20, BEGIN).lead("http://127.0.0.1:1/x").is_err());
+    }
+
+    #[test]
+    fn a_file_that_broke_off_goes_on() {
+        let n = net(1 << 20, Duration::from_millis(400));
+        let mut have = Part::default();
+        let (at, _) = serve(answer("200 OK\r\nContent-Length: 10", b"half"), Duration::ZERO);
+        assert!(n.rest(&(at + "/x"), &mut have, false, &mut |_| true).is_err());
+        assert_eq!(have, Part { bytes: b"half".into(), of: Some(10) });
+        // A server that has another file, one that is busy, and one that gives the rest, as slowly as it likes if nobody else has it.
+        assert!(n.rest(&(serve(answer("503 Busy\r\nContent-Length: 2", b"no"), Duration::ZERO).0 + "/x"), &mut have, false, &mut |_| true).is_err() && have.bytes == b"half");
+        let (at, asked) = serve(answer("206 Partial Content\r\nContent-Range: bytes 4-8/9\r\nContent-Length: 5", b"other"), Duration::ZERO);
+        let mut other = have.clone();
+        assert!(n.rest(&(at + "/x"), &mut other, false, &mut |_| true).is_err() && other == have);
+        assert!(asked.join().unwrap().contains("Range: bytes=4-\r\n"));
+        let mut parts = answer("206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6", b"");
+        parts.extend(b"-whole".map(|b| vec![b]));
+        let (at, asked) = serve(parts, Duration::from_millis(150));
+        n.rest(&(at + "/x"), &mut have, true, &mut |_| true).unwrap();
+        assert_eq!(have.bytes, b"half-whole");
+        assert!(!asked.join().unwrap().contains("gzip"));
+        // One that knows no parts gives all of it, and one that is packed is not kept half.
+        let mut have = Part { bytes: b"half".into(), of: Some(10) };
+        n.rest(&(serve(answer("200 OK\r\nContent-Length: 3", b"new"), Duration::ZERO).0 + "/x"), &mut have, false, &mut |_| true).unwrap();
+        assert_eq!(have.bytes, b"new");
     }
 
     #[test]

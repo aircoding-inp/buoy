@@ -1,0 +1,32 @@
+{
+ "buoy": "routes",
+ "by": "0.3.6",
+ "form": 1,
+ "now": "",
+ "rev": 1,
+ "routes": {
+  "1cdb8f8fab837602": {
+   "at": 1767100000000,
+   "loop": true,
+   "name": "屋顶一圈",
+   "stops": [
+    {
+     "chart": "surface",
+     "grid": 1,
+     "id": "S7",
+     "kind": "chest",
+     "x": 991.5,
+     "y": 1002
+    },
+    {
+     "chart": "tower-b1",
+     "grid": 1,
+     "how": "down",
+     "x": 3,
+     "y": 4,
+     "z": 5
+    }
+   ]
+  }
+ }
+}

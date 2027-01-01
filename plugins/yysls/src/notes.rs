@@ -22,6 +22,12 @@ pub fn later_step(t: &str) -> bool {
     t.match_indices('第').any(|(i, _)| { let mut c = t[i + '第'.len_utf8()..].chars(); matches!((c.next(), c.next()), (Some(n), Some('步')) if !"一1".contains(n)) })
 }
 
+/// Whether it is a way in and nothing to collect: "地窖入口".
+pub fn door(title: &str, said: &str) -> bool {
+    let short = said.lines().next().unwrap_or("").trim();
+    ["入口", "洞口"].iter().any(|w| title.contains(w) || short.ends_with(w) && short.chars().count() < 5)
+}
+
 /// The hint, or nothing.
 pub fn tip(title: &str, said: &str, known: &[&str]) -> String {
     let said = without_links(said);
@@ -135,6 +141,7 @@ mod tests {
     fn what_was_sent_to_try_the_locks_is_no_place() {
         assert!(junk("arx9c_123", "ARX9C|a=1; b=2") && junk("宝箱", "a=1; b=2") && junk("宝箱", "<img src=x>") && junk("z", ""));
         assert!(!junk("宝箱", "从井口下去") && !junk("13", "") && !junk("宝箱", "[详细教程](http://a.b/c?d=e;f)") && !junk("", ""));
+        assert!(door("老鼠洞入口", "") && door("天工地窟·心如止水", "入口") && !door("宝箱两个", "开听声，找灰色活板门"));
         assert!(later_step("阴兵借道 第二步") && !later_step("白头偕老 第一步") && !later_step("第三层"));
     }
 }

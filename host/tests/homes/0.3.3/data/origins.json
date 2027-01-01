@@ -1,0 +1,58 @@
+{
+  "collect": {
+    "from": "ours",
+    "repo": "",
+    "print": "19a1109033152507f88be817b1b7b182141103ab23fc3043e246972ed90bbaf3",
+    "since": 0,
+    "deeds": {
+      "keys": [],
+      "from": [],
+      "reads": [],
+      "gives": [],
+      "game": null,
+      "awake": []
+    }
+  },
+  "every": {
+    "from": "ours",
+    "repo": "",
+    "print": "afb250156bea440767516602a9a57f15f623f408228322ea1ccdcaf6825b677f",
+    "since": 0,
+    "deeds": {
+      "keys": [],
+      "from": [],
+      "reads": [],
+      "gives": [],
+      "game": null,
+      "awake": []
+    }
+  },
+  "place": {
+    "from": "ours",
+    "repo": "",
+    "print": "c04352bc295a6668d35c54c9ecfb60b55674ccaef41cfa1ec08a8800e40b9ca7",
+    "since": 0,
+    "deeds": {
+      "keys": [],
+      "from": [],
+      "reads": [],
+      "gives": [],
+      "game": null,
+      "awake": []
+    }
+  },
+  "there": {
+    "from": "ours",
+    "repo": "",
+    "print": "b201d2687e933c8ed33e86b35bdcba7d15078d0bd2b22cbecb11d0a016951cf4",
+    "since": 0,
+    "deeds": {
+      "keys": [],
+      "from": [],
+      "reads": [],
+      "gives": [],
+      "game": null,
+      "awake": []
+    }
+  }
+}

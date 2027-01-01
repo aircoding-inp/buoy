@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The same lines as host/src/mark.rs, without the field below them. -->
+<!-- For the notification, the arrow of her hair clip: Android takes only its outline. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#f0cd84" android:fillType="evenOdd" android:pathData="M4.4,17.4a6.2,2.7 0,1 0,12.4 0a6.2,2.7 0,1 0,-12.4 0zM5.9,17.4a4.7,1.4 0,1 0,9.4 0a4.7,1.4 0,1 0,-9.4 0z" />
-    <path android:fillColor="#f0cd84" android:pathData="M9.8,4.8h7.4v5.2h-5.8v7.4h-1.6z" />
+    <group android:rotation="-20" android:pivotX="12" android:pivotY="12">
+        <path android:fillColor="#ffb066" android:strokeColor="#ffb066" android:strokeWidth="3" android:strokeLineJoin="round" android:pathData="M4.2,9.6h7.2v-3.8l8.4,6.2l-8.4,6.2v-3.8h-7.2z" />
+    </group>
 </vector>

@@ -79,13 +79,16 @@ impl Panel {
     pub fn outline(&self) -> Option<&'static str> { self.pieces.iter().find_map(|p| match p { Piece::Outline(l) => Some(*l), _ => None }) }
 }
 
-/// What the player has made of a movable panel: moved so far, in units of `area`, drawn so large, its plate so strong.
+/// What the player has made of a movable panel: moved so far, in units of `area`, drawn so large, its plate so strong; and whether it is to
+/// stay where it is while others are moved.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Own { pub x: f32, pub y: f32, pub size: f32, pub shade: f32 }
-impl Default for Own { fn default() -> Own { Own { x: 0.0, y: 0.0, size: 1.0, shade: 1.0 } } }
+pub struct Own { pub x: f32, pub y: f32, pub size: f32, pub shade: f32, #[serde(default)] pub locked: bool }
+impl Default for Own { fn default() -> Own { Own { x: 0.0, y: 0.0, size: 1.0, shade: 1.0, locked: false } } }
 impl Own {
     /// Within what can still be read and found.
-    pub fn sane(self) -> Own { let n = |v: f32, or: f32| if v.is_finite() { v } else { or }; Own { x: n(self.x, 0.0).clamp(-8.0, 8.0), y: n(self.y, 0.0).clamp(-8.0, 8.0), size: n(self.size, 1.0).clamp(0.6, 2.0), shade: n(self.shade, 1.0).clamp(0.0, 1.0) } }
+    pub fn sane(self) -> Own { let n = |v: f32, or: f32| if v.is_finite() { v } else { or }; Own { x: n(self.x, 0.0).clamp(-8.0, 8.0), y: n(self.y, 0.0).clamp(-8.0, 8.0), size: n(self.size, 1.0).clamp(0.6, 2.0), shade: n(self.shade, 1.0).clamp(0.0, 1.0), locked: self.locked } }
+    /// Only how it looks.
+    pub fn look(self) -> Own { Own { locked: false, ..self } }
 }
 
 #[derive(Clone, Debug)]
@@ -139,9 +142,16 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Whether the player can take hold of it while he moves panels.
+    pub fn moves(&self, plugin: &str, p: &Panel) -> bool { p.movable && p.outline().is_none() && !self.own(plugin, p).locked }
     pub fn own(&self, plugin: &str, p: &Panel) -> Own { if p.movable { self.own.get(&(plugin.to_string(), p.id.clone())).copied().unwrap_or_default() } else { Own::default() } }
     /// Lists of marks on the chart of a view, with the plugin of each.
     pub fn on<'a>(&'a self, v: &'a View) -> impl Iterator<Item = (&'a str, &'a Marks)> { self.marks.iter().filter(|m| m.2.chart == v.chart).map(|m| (m.0.as_str(), &*m.2)) }
+}
+
+impl Panel {
+    /// It stands on the game's picture itself, without a plate.
+    pub fn free(&self) -> bool { matches!(self.pieces.iter().find(|p| !matches!(p, Piece::Outline(_))), Some(Piece::Row("free") | Piece::Column("free"))) }
 }
 
 impl std::fmt::Display for Panel {

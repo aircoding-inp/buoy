@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -13,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -23,6 +25,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -46,6 +49,7 @@ public final class Main extends Activity {
 
     private WebView web;
     private boolean ready;
+    private String cut = "cut(0,0)";
     /** What the page has asked for that waits for the player. */
     private JSONObject asked;
     /** The page waits for pictures that the player chooses. */
@@ -55,8 +59,10 @@ public final class Main extends Activity {
         super.onCreate(b);
         Side.start(this);
         now = this;
+        // Only what was built for trying out lets a PC look into its page.
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
-        web.setBackgroundColor(0xff182025);
+        web.setBackgroundColor(0xffeef0fa);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setAllowFileAccess(false);
@@ -74,7 +80,7 @@ public final class Main extends Activity {
                 int n = 0;
                 while (all[n] != '\n') n++;
                 String[] kind = new String(all, 0, n, StandardCharsets.US_ASCII).split("; charset=");
-                return new WebResourceResponse(kind[0], kind.length > 1 ? kind[1] : null, 200, "OK", Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff", "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"), new ByteArrayInputStream(all, n + 1, all.length - n - 1));
+                return new WebResourceResponse(kind[0], kind.length > 1 ? kind[1] : null, 200, "OK", Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff", "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'"), new ByteArrayInputStream(all, n + 1, all.length - n - 1));
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !r.getUrl().toString().startsWith(ORIGIN); }
             // Android may end what draws the page when a game needs the memory. Unanswered, that would end the guide too.
@@ -84,11 +90,27 @@ public final class Main extends Activity {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> to, FileChooserParams p) {
                 if (shots != null) shots.onReceiveValue(null);
                 shots = to;
-                try { startActivityForResult(p.createIntent().addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), SHOT); } catch (Exception e) { shots = null; say(e); return false; }
+                try { startActivityForResult(p.createIntent().addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), SHOT); } catch (Exception e) { shots = null; say("没打开，再试一次", e); return false; }
                 return true;
             }
         });
-        setContentView(web);
+        FrameLayout room = new FrameLayout(this);
+        room.addView(web);
+        setContentView(room);
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Room for Android's bars and the keyboard, but the page goes on beside the camera and is told how much that takes.
+            getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setDecorFitsSystemWindows(false);
+            room.setOnApplyWindowInsetsListener((v, i) -> {
+                Insets a = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()), c = i.getInsets(WindowInsets.Type.displayCutout());
+                boolean lies = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+                v.setPadding(a.left, lies ? a.top : Math.max(a.top, c.top), a.right, a.bottom);
+                float d = getResources().getDisplayMetrics().density;
+                cut = "cut(" + Math.max(0, c.left - a.left) / d + "," + Math.max(0, c.right - a.right) / d + ")";
+                if (ready) web.evaluateJavascript(cut, null);
+                return WindowInsets.CONSUMED;
+            });
+        }
         fit(getResources().getConfiguration());
         web.loadUrl(ORIGIN);
     }
@@ -105,19 +127,24 @@ public final class Main extends Activity {
 
     // ---- what the page wants; not on the main thread
 
-    @JavascriptInterface public void ready() { ready = true; }
-    @JavascriptInterface public void says(String json) { MAIN.post(() -> { try { wants(new JSONObject(json)); } catch (Exception e) { say(e); } }); }
+    @JavascriptInterface public void ready() { MAIN.post(() -> { ready = true; web.evaluateJavascript(cut, null); }); }
+    @JavascriptInterface public void says(String json) { MAIN.post(() -> { try { wants(new JSONObject(json)); } catch (Exception e) { say("没打开，再试一次", e); } }); }
     static void heard(String json) { Side.heard(json); }
 
     private void wants(JSONObject v) throws Exception {
         switch (v.optString("do")) {
             case "close": case "minimize": moveTaskToBack(true); return;
-            case "folder": return;
+            // In the player's own browser, and nowhere but where page.rs lets a PC go.
+            case "visit": { String to = v.optString("to"); if (to.startsWith("https://github.com/aircoding-inp/") || to.startsWith("https://mirrorchyan.com/")) startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(to))); return; }
             case "start":
                 if (!v.optBoolean("on")) { heard(v.toString()); Guide.stop(this); return; }
                 asked = v;
                 allowed();
                 return;
+            case "edge": { org.json.JSONArray c = v.getJSONArray("color"); int k = android.graphics.Color.rgb(c.getInt(0), c.getInt(1), c.getInt(2)); getWindow().setStatusBarColor(k); getWindow().setNavigationBarColor(k);
+                // What Android writes on them is dark on a light page.
+                android.view.View d = getWindow().getDecorView(); int dark = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR, was = d.getSystemUiVisibility();
+                d.setSystemUiVisibility(android.graphics.Color.luminance(k) > .5 ? was | dark : was & ~dark); return; }
             case "import": asked = v; pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), IMPORT); return;
             case "export": asked = v; pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, v.optString("name") + ".json"), EXPORT); return;
             case "ground": if ("own".equals(v.optString("how"))) { asked = v; pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*"), PICTURE); return; }
@@ -139,7 +166,8 @@ public final class Main extends Activity {
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
         startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice()) : m.createScreenCaptureIntent(), RECORD);
     }
-    static void say(Exception e) { try { heard(new JSONObject().put("do", "say").put("text", String.valueOf(e.getMessage())).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); } }
+    /** To the player. Of what went wrong only the kind goes into the log: Android's own words may name a file of his. */
+    private static void say(String text, Exception e) { try { heard(new JSONObject().put("do", "say").put("text", text).put("why", e.getClass().getName()).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); } }
 
     @Override protected void onActivityResult(int what, int code, Intent got) {
         super.onActivityResult(what, code, got);
@@ -161,7 +189,8 @@ public final class Main extends Activity {
         new Thread(() -> {
             try {
                 if (what == IMPORT) {
-                    heard(new JSONObject().put("do", "page").put("plugin", v.optString("plugin")).put("id", "import").put("value", new String(read(at, 4 << 20), StandardCharsets.UTF_8)).toString());
+                    JSONObject o = v.optString("to").equals("route") ? new JSONObject().put("do", "map").put("what", "route") : new JSONObject().put("do", "page").put("plugin", v.optString("plugin")).put("id", "import");
+                    heard(o.put("in", v.optString("in")).put("value", new String(read(at, 4 << 20), StandardCharsets.UTF_8)).toString());
                 } else if (what == PICTURE) {
                     File f = new File(getCacheDir(), "picture");
                     try (OutputStream o = new FileOutputStream(f)) { o.write(read(at, 64 << 20)); }
@@ -173,7 +202,8 @@ public final class Main extends Activity {
                     for (int i = 0; i < 100 && !f.exists(); i++) Thread.sleep(50);
                     try (OutputStream o = getContentResolver().openOutputStream(at, "wt")) { Files.copy(f.toPath(), o); }
                 }
-            } catch (Exception e) { say(e); }
+            } catch (Large e) { say("文件太大", e);
+            } catch (Exception e) { say(what == IMPORT ? "没导入，再试一次" : what == PICTURE ? "没换上，再试一次" : "没导出，再试一次", e); }
         }).start();
     }
     /** One, or several that Android gives in another way. */
@@ -185,11 +215,12 @@ public final class Main extends Activity {
         for (int i = 0; i < u.length; i++) u[i] = all.getItemAt(i).getUri();
         return u;
     }
+    private static class Large extends Exception {}
     private byte[] read(Uri at, int most) throws Exception {
         try (InputStream i = getContentResolver().openInputStream(at)) {
             ByteArrayOutputStream o = new ByteArrayOutputStream();
             byte[] b = new byte[64 << 10];
-            for (int n; (n = i.read(b)) > 0; ) { o.write(b, 0, n); if (o.size() > most) throw new Exception("文件太大"); }
+            for (int n; (n = i.read(b)) > 0; ) { o.write(b, 0, n); if (o.size() > most) throw new Large(); }
             return o.toByteArray();
         }
     }

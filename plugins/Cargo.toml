@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["library", "minimap", "silver", "endfield", "genshin", "wuwa", "nikki", "starrail", "promilia", "nte", "yysls", "collect", "examples/*"]
+members = ["library", "who", "minimap", "silver", "endfield", "genshin", "wuwa", "nikki", "starrail", "promilia", "nte", "yysls", "collect", "examples/*"]
 
 [workspace.dependencies]
 buoy = { path = "library" }
+who = { path = "who" }
 serde_json = { version = "1", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 

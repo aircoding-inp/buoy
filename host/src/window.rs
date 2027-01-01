@@ -1,5 +1,5 @@
 //! The program's window: a page in the browser that Windows has anyway, and the icon in the tray that stays when the window
-//! is closed. Closing it ends the browser with all its processes; what is guided goes on.
+//! is closed. Closing it ends the browser with all its processes; a game with a function that is on goes on being guided.
 //!
 //! The page and all its pictures come from this program. Nothing the page asks for goes to the network.
 
@@ -11,14 +11,13 @@ use crate::journal::{self, Journal};
 use crate::live::{self, Sight};
 use crate::machine;
 use crate::manifest;
-use crate::mark::mark;
 use crate::page::page;
 use crate::files::Net;
-use crate::picture::Image;
 use crate::shop;
 use crate::program::{Line, Msg, Program, Shelf, World};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -27,6 +26,7 @@ use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows::Win32::System::{Com::*, LibraryLoader::GetModuleHandleW, Registry::*};
 use windows::Win32::UI::{HiDpi::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*};
@@ -44,11 +44,14 @@ const ICON: u32 = WM_APP + 3;
 const ASK: u32 = WM_APP + 4;
 /// The program has begun anew, and this one is to go.
 const LEAVE: u32 = WM_APP + 5;
+/// Clocks: each minute, and once when the page should have been there for long.
+const MINUTE: usize = 1;
+const EMPTY: usize = 2;
 /// In units of 1/96 inch.
 const SIZE: (i32, i32) = (1180, 760);
 const LEAST: (i32, i32) = (980, 640);
 /// Behind the page until it is there.
-const GROUND: (u8, u8, u8) = (0x18, 0x20, 0x25);
+const GROUND: (u8, u8, u8) = (0xee, 0xf0, 0xfa);
 
 /// What the program behind the window writes for it.
 #[derive(Clone)]
@@ -62,6 +65,12 @@ impl Desk {
         // SAFETY: a plain call; without a window it fails.
         if !tray.is_invalid() { let _ = unsafe { PostMessageW(Some(tray), NEWS, WPARAM(0), LPARAM(0)) }; }
     }
+    /// The window comes before the game: he has pressed a key for it there.
+    fn show(&self) {
+        let tray = HWND(*lock(&self.tray) as _);
+        // SAFETY: a plain call; without a window it fails.
+        if !tray.is_invalid() { let _ = unsafe { PostMessageW(Some(tray), SHOW, WPARAM(0), LPARAM(0)) }; }
+    }
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -70,15 +79,19 @@ struct App {
     journal: Journal,
     desk: Desk,
     data: PathBuf,
-    plugins: PathBuf,
     tray: HWND,
     icon: HICON,
     /// What Windows tells all windows when the bar with the icons is made anew.
     bar: u32,
     window: Cell<HWND>,
+    /// It can be seen, as the program was told.
+    seen: Cell<bool>,
     view: RefCell<Option<(ICoreWebView2Controller, ICoreWebView2)>>,
     asked: RefCell<Option<Value>>,
     failed: Cell<Option<Instant>>,
+    /// Minutes since it began, and how busy the program and each process of its page had been when that was written down last.
+    minutes: Cell<u32>,
+    worked: RefCell<(Option<Instant>, u64, BTreeMap<u32, u64>)>,
 }
 thread_local!(static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) });
 fn app() -> Option<Rc<App>> { APP.with(|a| a.try_borrow().ok()?.clone()) }
@@ -86,7 +99,7 @@ fn app() -> Option<Rc<App>> { APP.with(|a| a.try_borrow().ok()?.clone()) }
 /// Before there is a window, or without one.
 pub fn say(text: &str) {
     // SAFETY: a plain call.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("浮标"), MB_ICONERROR); }
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Buoy"), MB_ICONERROR); }
 }
 
 /// Another program that runs on the same folder shows its window instead. Whether there is one.
@@ -112,8 +125,8 @@ pub fn wait_for_the_old(homes: &[PathBuf]) {
 }
 
 /// Runs the program with its window on this folder. `source`: where pictures of a game come from; `there`: which games have a
-/// window now; `program`: the folder with its own files, if it may renew them; `community`: where the list of plugins by others is.
-pub fn start(home: impl Into<Home>, program: Option<PathBuf>, community: Option<shop::Address>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
+/// window now, and `front`: which of them is in front; `program`: the folder with its own files, if it may renew them; `shop`: where the list is, if not where ours is; `community`: where the list of plugins by others is.
+pub fn start(home: impl Into<Home>, program: Option<PathBuf>, shop: Option<shop::Address>, community: Option<shop::Address>, net: impl Fn() -> std::result::Result<Box<dyn Net>, String> + Send + 'static, source: impl Fn(&manifest::Window, Arc<Sight>) -> Box<dyn Source> + Send + 'static, there: impl Fn(&[&manifest::Window]) -> Vec<bool> + Send + 'static, front: impl Fn(&[&manifest::Window]) -> Option<usize> + Send + 'static, overlay: bool) -> std::result::Result<(), String> {
     // Whole until the end: it keeps others out of the folder.
     let kept: Home = home.into();
     let home = std::path::absolute(&kept.folder).map_err(|e| e.to_string())?;
@@ -127,7 +140,7 @@ pub fn start(home: impl Into<Home>, program: Option<PathBuf>, community: Option<
     for t in &kept.told { journal.say(|| t.clone()); }
     let desk = Desk::new();
     let (send, line) = std::sync::mpsc::channel();
-    let (d, at) = (desk.clone(), (plugins.clone(), data.clone()));
+    let (d, at) = (desk.clone(), (plugins, data.clone()));
     let (exe, tray) = (program.as_ref().map(|p| p.join("buoy.exe")), desk.tray.clone());
     let named = kept.named.then_some(home);
     let again = move || {
@@ -139,44 +152,42 @@ pub fn start(home: impl Into<Home>, program: Option<PathBuf>, community: Option<
     // The painter for the previews belongs to one thread, so the program is made in the one where it runs.
     let log = journal.clone();
     let program = std::thread::spawn(move || {
-        let (shelf, guides) = (d.shelf.clone(), d.guides.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), net: Box::new(net), shop: shop::ours(), community, journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)) });
+        let (shelf, guides, shown) = (d.shelf.clone(), d.guides.clone(), d.clone());
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), front: Box::new(front), pad: Box::new(live::pad::there), net: Box::new(net), shop: shop.unwrap_or_else(shop::ours), community, journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)), show: Box::new(move || shown.show()) });
         let _ = send.send(line);
         p.run();
     });
     let line = line.recv().map_err(|e| e.to_string())?;
-    let done = run(line.clone(), journal.clone(), desk, plugins, data).map_err(|e| e.message());
+    let done = run(line.clone(), journal.clone(), desk, data).map_err(|e| e.message());
     if let Err(e) = &done { journal.say(|| format!("! the window: {e}")); }
     line.tell(Msg::Quit);
-    let ended = program.join().map_err(|_| "程序出错了，已停止".to_string());
+    let ended = program.join().map_err(|_| "Buoy 意外退出，重新打开就行".to_string());
     // One that fell did not end as it should.
     if ended.is_ok() { journal.end(); } else { journal.flush(); }
     done.and(ended)
 }
-fn icon() -> Result<HICON> {
+/// As build.rs has put it in, in the size that is asked for: a small one is another picture than a large one.
+fn icon(side: SYSTEM_METRICS_INDEX) -> Result<HICON> {
     // SAFETY: plain calls.
-    unsafe {
-        let side = GetSystemMetrics(SM_CXICON).max(32) as u32;
-        let png = Image { w: side, h: side, rgba: mark(side) }.png().unwrap_or_default();
-        CreateIconFromResourceEx(&png, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR)
-    }
+    unsafe { LoadImageW(Some(HINSTANCE(GetModuleHandleW(None)?.0)), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(side), GetSystemMetrics(side), LR_DEFAULTCOLOR).map(|h| HICON(h.0)) }
 }
 /// When it is only tried out no window comes up.
 fn reveal(file: &Path) { if std::env::var_os("BUOY_ASIDE").is_none() { machine::reveal(file); } }
 
 /// Shows the window and serves it until the program is to end.
-fn run(line: Line, journal: Journal, desk: Desk, plugins: PathBuf, data: PathBuf) -> Result<()> {
+fn run(line: Line, journal: Journal, desk: Desk, data: PathBuf) -> Result<()> {
     // SAFETY: plain calls; all windows belong to this thread, and what they use lives in `APP` until the loop has ended.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let inst = HINSTANCE(GetModuleHandleW(None)?.0);
-        let icon = icon()?;
+        let (large, icon) = (icon(SM_CXICON)?, icon(SM_CXSMICON)?);
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray), hInstance: inst, lpszClassName: TRAY, ..Default::default() });
         let (r, g, b) = GROUND;
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });
+        RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: large, hIconSm: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, TRAY, &HSTRING::from(data.as_path()), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
         *lock(&desk.tray) = h.0 as isize;
-        let a = App { line, journal, desk, data, plugins, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), view: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None) };
+        let a = App { line, journal, desk, data, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), seen: Cell::new(true), view: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None), minutes: Cell::new(0), worked: RefCell::default() };
+        SetTimer(Some(h), MINUTE, 60_000, None);
         APP.with(|s| *s.borrow_mut() = Some(Rc::new(a)));
         if let Some(a) = app() { a.show_icon(NIM_ADD); a.open()?; }
         let mut m = MSG::default();
@@ -186,6 +197,19 @@ fn run(line: Line, journal: Journal, desk: Desk, plugins: PathBuf, data: PathBuf
         let _ = DestroyWindow(h);
     }
     Ok(())
+}
+
+/// A folder in `all` that no browser holds. One that was closed just now takes about ten seconds to end, and a new one on its folder waits
+/// for that or is refused. The page keeps nothing there, so any will do, and those left over go.
+fn free(all: &Path) -> PathBuf {
+    // It lets others read its lock, but not write.
+    let held = |d: &Path| std::fs::File::options().write(true).open(d.join("EBWebView/lockfile")).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+    let own = (0..).map(|n: u32| all.join(n.to_string())).find(|d| !held(d)).expect("numbers do not run out");
+    for d in std::fs::read_dir(all).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| *d != own) {
+        // Up to 0.3.6 the browser lay in `all` itself.
+        if !held(if d.ends_with("EBWebView") { all } else { &d }) { let _ = std::fs::remove_dir_all(&d); }
+    }
+    own
 }
 
 /// The browser also makes everything as much larger as the player has set texts to be in Windows, in percent.
@@ -203,7 +227,7 @@ impl App {
 
     fn show_icon(&self, what: NOTIFY_ICON_MESSAGE) {
         let mut n = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.tray, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: ICON, hIcon: self.icon, ..Default::default() };
-        for (to, c) in n.szTip.iter_mut().zip("浮标".encode_utf16()) { *to = c; }
+        for (to, c) in n.szTip.iter_mut().zip("Buoy".encode_utf16()) { *to = c; }
         // SAFETY: a plain call.
         let _ = unsafe { Shell_NotifyIconW(what, &n) };
     }
@@ -218,7 +242,7 @@ impl App {
             let _ = SetForegroundWindow(self.tray);
             let did = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, self.tray, None);
             let _ = DestroyMenu(m);
-            match did.0 { 1 => { let _ = self.open(); } 2 => PostQuitMessage(0), _ => {} }
+            match did.0 { 1 => { let _ = self.open(); } 2 => { self.journal.say(|| "ends: he has chosen so at the icon".into()); PostQuitMessage(0) } _ => {} }
         }
     }
 
@@ -244,7 +268,7 @@ impl App {
             let _ = GetDpiForMonitor(on, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
             let (r, (w, hi)) = (i.rcWork, scaled(SIZE, dpi));
             let (w, hi) = (w.min(r.right - r.left), hi.min(r.bottom - r.top));
-            let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, WINDOW, w!("浮标"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, (r.left + r.right - w) / 2, (r.top + r.bottom - hi) / 2, w, hi, None, None, Some(inst), None)?;
+            let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, WINDOW, w!("Buoy"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, (r.left + r.right - w) / 2, (r.top + r.bottom - hi) / 2, w, hi, None, None, Some(inst), None)?;
             self.window.set(h);
             let dark = BOOL(1);
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
@@ -253,8 +277,30 @@ impl App {
             if std::env::var_os("BUOY_ASIDE").is_some() { let _ = SetWindowPos(h, None, -20000, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); }
             else { let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); }
         }
+        self.seen.set(true);
+        self.journal.say(|| "the window opens".into());
         self.line.tell(Msg::Window(true));
         self.browse()
+    }
+    /// Now and then: what the program and its page take of the PC.
+    fn load(&self) {
+        let pages = || -> Result<Vec<u32>> {
+            let Some((_, v)) = self.view.borrow().clone() else { return Ok(vec![]) };
+            // SAFETY: plain calls with places to write to.
+            unsafe {
+                let all = v.cast::<ICoreWebView2_2>()?.Environment()?.cast::<ICoreWebView2Environment8>()?.GetProcessInfos()?;
+                let (mut n, mut ids) = (0, vec![]);
+                all.Count(&mut n)?;
+                for i in 0..n { let mut id = 0; all.GetValueAtIndex(i)?.ProcessId(&mut id)?; ids.push(id as u32); }
+                Ok(ids)
+            }
+        };
+        let (now, (busy, memory)) = (Instant::now(), machine::load());
+        let pages: BTreeMap<u32, (u64, u64)> = pages().unwrap_or_default().into_iter().filter_map(|id| Some((id, machine::load_of_page(id)?))).collect();
+        let (since, before, each) = self.worked.replace((Some(now), busy, pages.iter().map(|p| (*p.0, p.1.0)).collect()));
+        let worked: u64 = pages.iter().map(|(id, l)| l.0.saturating_sub(each.get(id).copied().unwrap_or(0))).sum();
+        let (ms, mb) = (since.map_or(self.journal.age(), |t| t.elapsed().as_millis() as u64).max(1), |b: u64| b >> 20);
+        self.journal.say(|| format!("load: the program {:.1} % of a core, {} MB; its page {:.1} %, {} MB in {} processes; the PC's memory {} % full{}", (busy - before) as f64 * 100.0 / ms as f64, mb(memory), worked as f64 * 100.0 / ms as f64, mb(pages.values().map(|l| l.1).sum()), pages.len(), machine::memory_used(), machine::free(&self.data).map_or(String::new(), |n| format!(", {} GB free on the disk", n >> 30))));
     }
     /// Begins the browser for the window.
     fn browse(self: &Rc<Self>) -> Result<()> {
@@ -269,6 +315,8 @@ impl App {
                 let done = r.and_then(|()| env.ok_or_else(|| E_POINTER.into())).and_then(|env: ICoreWebView2Environment| {
                     let (h, own) = (me.window.get(), env.clone());
                     if h.is_invalid() { return Ok(()); }
+                    let mut version = PWSTR::null();
+                    if env.BrowserVersionString(&mut version).is_ok() { let v = text(version); me.journal.say(|| format!("the browser is there, WebView2 {v}, {} ms after the log began", me.journal.age())); }
                     let app = me.clone();
                     env.CreateCoreWebView2Controller(h, &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, c| {
                         let done = r.and_then(|()| c.ok_or_else(|| E_POINTER.into())).and_then(|c: ICoreWebView2Controller| {
@@ -283,15 +331,17 @@ impl App {
                 if let Err(e) = &done { me.complain(e); }
                 Ok(())
             }));
-            CreateCoreWebView2EnvironmentWithOptions(None, &HSTRING::from(self.data.join("browser").as_path()), &options, &made)
+            SetTimer(Some(self.tray), EMPTY, 15_000, None);
+            CreateCoreWebView2EnvironmentWithOptions(None, &HSTRING::from(free(&self.data.join("browser")).as_path()), &options, &made)
         }
     }
     fn complain(&self, e: &windows::core::Error) {
         // Closing the window while it is being made is no fault.
         if self.window.get().is_invalid() { return; }
         self.journal.say(|| format!("! the page: {}", e.message()));
+        if std::env::var_os("BUOY_ASIDE").is_some() { return; }
         // SAFETY: a plain call.
-        unsafe { MessageBoxW(Some(self.window.get()), &HSTRING::from(format!("窗口打不开：{}", e.message())), w!("浮标"), MB_ICONERROR); }
+        unsafe { MessageBoxW(Some(self.window.get()), &HSTRING::from(format!("窗口打不开：{}", e.message())), w!("Buoy"), MB_ICONERROR); }
     }
     fn fill(self: &Rc<Self>, env: &ICoreWebView2Environment, c: ICoreWebView2Controller) -> Result<()> {
         // SAFETY: plain calls; as above for the handlers.
@@ -316,15 +366,17 @@ impl App {
 
             let mut token = 0;
             v.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-            let (shelf, env) = (self.desk.shelf.clone(), env.clone());
+            let (shelf, env, log) = (self.desk.shelf.clone(), env.clone(), self.journal.clone());
             v.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Request()?.Uri(&mut uri)?;
                 let uri = text(uri);
                 let found = uri.strip_prefix(ORIGIN).and_then(|p| page(p.split(['?', '#']).next().unwrap_or(""), &shelf));
+                // A picture may have gone while it was asked for; a file of the page's own is always there.
+                if found.is_none() { let p = uri.strip_prefix(ORIGIN).unwrap_or("elsewhere"); log.say(|| format!("{}the page asked for {}, which is not there", if p.starts_with("shelf/") || p == "favicon.ico" { "" } else { "! " }, journal::id(p))); }
                 let (code, kind, bytes) = found.map_or((404, "text/plain", vec![]), |(k, b)| (200, k, b));
-                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
+                let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'");
                 args.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(&bytes)).as_ref(), code, w!("OK"), &HSTRING::from(head))?)
             })), &mut token)?;
             v.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_, args| {
@@ -332,6 +384,14 @@ impl App {
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
                 if !text(uri).starts_with(ORIGIN) { args.SetCancel(true)?; }
+                Ok(())
+            })), &mut token)?;
+            let log = self.journal.clone();
+            v.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let (Some(args), mut good, mut why) = (args, BOOL(0), COREWEBVIEW2_WEB_ERROR_STATUS::default()) else { return Ok(()) };
+                args.IsSuccess(&mut good)?;
+                args.WebErrorStatus(&mut why)?;
+                if !good.as_bool() { log.say(|| format!("! the page did not load, reason {}", why.0)); }
                 Ok(())
             })), &mut token)?;
             v.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(|_, args| args.map_or(Ok(()), |a| a.SetHandled(true)))), &mut token)?;
@@ -345,9 +405,12 @@ impl App {
             })), &mut token)?;
             let me = self.clone();
             v.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, args| {
-                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                if let Some(a) = args { a.ProcessFailedKind(&mut kind)?; }
-                me.journal.say(|| format!("! the browser: a process of kind {} fell", kind.0));
+                let (mut kind, mut why, mut code) = (COREWEBVIEW2_PROCESS_FAILED_KIND::default(), COREWEBVIEW2_PROCESS_FAILED_REASON::default(), 0);
+                if let Some(a) = args {
+                    a.ProcessFailedKind(&mut kind)?;
+                    if let Ok(a) = a.cast::<ICoreWebView2ProcessFailedEventArgs2>() { a.Reason(&mut why)?; a.ExitCode(&mut code)?; }
+                }
+                me.journal.say(|| format!("! the browser: a process of kind {} fell, reason {}, code {code:#x}", kind.0, why.0));
                 // Others are begun anew by the browser itself.
                 if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED { let _ = PostMessageW(Some(me.window.get()), SHOW, WPARAM(0), LPARAM(0)); }
                 Ok(())
@@ -362,12 +425,21 @@ impl App {
     }
     /// As large as the window.
     fn fit(&self) {
-        let Some((c, _)) = self.view.borrow().clone() else { return };
+        // SAFETY: a plain call.
+        let hidden = unsafe { IsIconic(self.window.get()) }.as_bool();
+        let changed = self.seen.replace(!hidden) == hidden;
+        if changed {
+            self.journal.say(|| if hidden { "the window is put away" } else { "the window is back" }.into());
+            self.line.tell(Msg::Window(!hidden));
+        }
+        let Some((c, v)) = self.view.borrow().clone() else { return };
         let mut r = RECT::default();
         // SAFETY: plain calls.
         unsafe {
-            let hidden = IsIconic(self.window.get()).as_bool();
             let _ = c.SetIsVisible(!hidden);
+            // Put away, it needs its memory least of all: the browser gives back what it can while he plays, and takes it again when the
+            // window is back. An older browser does not know this and keeps it.
+            if changed && let Ok(v) = v.cast::<ICoreWebView2_19>() { let _ = v.SetMemoryUsageTargetLevel(if hidden { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL }); }
             if !hidden && GetClientRect(self.window.get(), &mut r).is_ok() { let _ = c.SetBounds(r); }
         }
     }
@@ -377,7 +449,7 @@ impl App {
         // SAFETY: a plain call.
         if !t.is_empty() { let _ = unsafe { v.PostWebMessageAsJson(&t) }; }
     }
-    /// The browser and the window go; the program goes on if a game is guided.
+    /// The browser and the window go; the program goes on if there is a game to guide.
     fn close(&self) {
         let view = self.view.borrow_mut().take();
         // SAFETY: plain calls.
@@ -395,9 +467,11 @@ impl App {
         // SAFETY: plain calls.
         unsafe {
             match v["do"].as_str().unwrap_or_default() {
+                "shown" => { let _ = KillTimer(Some(self.tray), EMPTY); self.line.tell(Msg::Do(v)); }
                 "close" => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                 "minimize" => { let _ = ShowWindow(h, SW_MINIMIZE); }
-                "folder" => { ShellExecuteW(Some(h), w!("open"), &HSTRING::from(self.plugins.as_path()), None, None, SW_SHOWNORMAL); }
+                // In the player's own browser, and nowhere but there.
+                "visit" => if let Some(to) = v["to"].as_str().filter(|t| crate::page::known(t)) { ShellExecuteW(Some(h), w!("open"), &HSTRING::from(to), None, None, SW_SHOWNORMAL); }
                 // A dialog waits for messages itself, and the browser allows that only outside of its own.
                 "import" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
                 "export" => { *self.asked.borrow_mut() = Some(v); let _ = PostMessageW(Some(h), ASK, WPARAM(0), LPARAM(0)); }
@@ -411,12 +485,12 @@ impl App {
         let Some(mut v) = self.asked.borrow_mut().take() else { return };
         let import = v["do"] == "import";
         let as_name = (v["do"] == "export").then(|| v["name"].as_str().unwrap_or_default().replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], ""));
-        let kinds = if import || as_name.is_some() { (w!("进度"), w!("*.json")) } else if v["do"] == "add" { (w!("插件包"), w!("*.zip")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
+        let kinds = if import || as_name.is_some() { if v["to"] == "route" { (w!("路线"), w!("*.json")) } else if v["to"] == "map" { (w!("地图"), w!("*.json")) } else { (w!("进度"), w!("*.json")) } } else if v["do"] == "add" { (w!("插件包"), w!("*.zip")) } else { (w!("图片"), w!("*.png;*.jpg;*.jpeg;*.webp")) };
         let Some(file) = self.pick(kinds, as_name.as_deref()) else { return };
         if import {
             // The page would only pass it on.
-            let text = std::fs::metadata(&file).map_err(|e| e.to_string()).and_then(|m| if m.len() > 4 << 20 { Err("文件太大".into()) } else { std::fs::read_to_string(&file).map_err(|e| e.to_string()) });
-            match text { Ok(t) => v = json!({ "do": "page", "plugin": v["plugin"], "id": "import", "value": t }), Err(e) => v = json!({ "do": "say", "text": format!("读不出来：{e}") }) }
+            let text = std::fs::metadata(&file).and_then(|m| if m.len() > 4 << 20 { Ok(None) } else { std::fs::read(&file).map(|b| Some(written(b))) });
+            match text { Ok(Some(t)) => v = imported(&v, t), Ok(None) => v = json!({ "do": "say", "text": "文件太大" }), Err(e) => { self.journal.say(|| format!("! a file to import not read: {e}")); v = json!({ "do": "say", "text": "这个文件打不开" }) } }
         } else { v[if as_name.is_some() { "to" } else { "file" }] = json!(file); }
         self.line.tell(Msg::Do(v));
     }
@@ -435,15 +509,35 @@ impl App {
     }
 }
 
+/// What the page's order to import becomes once the file is read: it still says which plugin it is for.
+fn imported(v: &Value, text: String) -> Value {
+    if v["to"] == "route" { json!({ "do": "map", "in": v["in"], "what": "route", "value": text }) } else { json!({ "do": "page", "in": v["in"], "plugin": v["plugin"], "id": "import", "value": text }) }
+}
+
+/// A text file as it was written: a spreadsheet in Chinese saves its tables in the old way of this Windows.
+fn written(b: Vec<u8>) -> String {
+    String::from_utf8(b).unwrap_or_else(|e| {
+        let b = e.into_bytes();
+        // SAFETY: the buffer is as long as the first call says.
+        unsafe {
+            let mut to = vec![0; MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), &b, None).max(0) as usize];
+            MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), &b, Some(&mut to));
+            String::from_utf16_lossy(&to)
+        }
+    })
+}
+
 unsafe extern "system" fn tray(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let Some(a) = app() else { return unsafe { DefWindowProcW(h, m, w, l) } };
     match m {
         SHOW => { let _ = a.open(); }
         NEWS => a.news(),
-        LEAVE => unsafe { PostQuitMessage(0) },
+        LEAVE => { a.journal.say(|| "ends: it has begun anew".into()); unsafe { PostQuitMessage(0) } }
+        WM_TIMER if w.0 == MINUTE => { let n = a.minutes.get(); a.minutes.set(n + 1); if n % 10 == 0 { a.load(); } }
+        WM_TIMER if w.0 == EMPTY => { let _ = unsafe { KillTimer(Some(h), EMPTY) }; if !a.window.get().is_invalid() { a.journal.say(|| "! the window is still empty after 15 s".into()); } }
         ICON => match l.0 as u32 & 0xffff { WM_LBUTTONUP => { let _ = a.open(); } WM_RBUTTONUP => a.menu(), _ => {} },
         // Windows is about to end: what is not written yet has to be.
-        WM_ENDSESSION if w.0 != 0 => { a.line.tell(Msg::Quit); a.journal.end(); }
+        WM_ENDSESSION if w.0 != 0 => { a.journal.say(|| "ends: Windows ends".into()); a.line.tell(Msg::Quit); a.journal.end(); }
         m if m == a.bar => a.show_icon(NIM_ADD),
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     }
@@ -470,7 +564,12 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             WM_MOVE | WM_MOVING => { if let Some((c, _)) = &*a.view.borrow() { let _ = c.NotifyParentWindowPositionChanged(); } }
             WM_SETFOCUS => { if let Some((c, _)) = a.view.borrow().clone() { let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } }
             WM_DPICHANGED => { let r = *(l.0 as *const RECT); let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); }
-            WM_CLOSE => { a.close(); if !a.desk.guides.load(Relaxed) { PostQuitMessage(0); } }
+            WM_CLOSE => {
+                a.close();
+                let goes_on = a.desk.guides.load(Relaxed);
+                a.journal.say(|| if goes_on { "the window is closed, the program goes on" } else { "ends: the window is closed" }.into());
+                if !goes_on { PostQuitMessage(0); }
+            }
             // The browser is gone; begun anew, but not over and over.
             SHOW => {
                 let old = a.view.borrow_mut().take();
@@ -481,5 +580,36 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             _ => return normal(),
         }
         LRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Without `in` the program knows no plugin that it could give the file to.
+    #[test]
+    fn what_is_imported_goes_to_the_plugin_that_asked() {
+        assert_eq!(imported(&json!({ "do": "import", "in": "genshin", "plugin": "collect" }), "{}".into()), json!({ "do": "page", "in": "genshin", "plugin": "collect", "id": "import", "value": "{}" }));
+        assert_eq!(imported(&json!({ "do": "import", "in": "genshin", "to": "route" }), "{}".into()), json!({ "do": "map", "in": "genshin", "what": "route", "value": "{}" }));
+    }
+
+    /// The window is there at once, also when the browser of the one before is still ending.
+    #[test]
+    fn a_browser_never_waits_for_the_one_before() {
+        let all = std::env::temp_dir().join(format!("buoy-browser-{}", std::process::id()));
+        let hold = |d: &str| { let d = all.join(d).join("EBWebView"); std::fs::create_dir_all(&d).unwrap(); std::fs::File::options().write(true).create(true).truncate(true).share_mode(FILE_SHARE_READ.0).open(d.join("lockfile")).unwrap() };
+        assert_eq!(free(&all), all.join("0"));
+        let (before, first) = (hold(""), hold("0"));
+        assert_eq!(free(&all), all.join("1"));
+        assert!(all.join("EBWebView").is_dir(), "it is still in use");
+        std::fs::create_dir_all(all.join("1/EBWebView")).unwrap();
+        // A lock that was left behind when the power went holds nothing.
+        drop((before, first));
+        assert_eq!(free(&all), all.join("0"));
+        assert!(!all.join("EBWebView").exists() && !all.join("1").exists() && all.join("0").is_dir());
+        std::fs::remove_dir_all(&all).unwrap();
     }
 }

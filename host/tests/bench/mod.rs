@@ -15,12 +15,13 @@ pub const BEGIN: u64 = 1_766_480_000_000;
 
 /// The game: a function from a pixel to its colour (red, green, blue).
 pub type Paint = Box<dyn Fn(u32, u32) -> [u8; 3] + Send>;
-pub struct World { pub game: Game, pub size: (u32, u32), pub paint: Paint, pub taken: Vec<(u64, Vec<Rect>)> }
+pub struct World { pub game: Game, pub size: (u32, u32), pub paint: Paint, pub taken: Vec<(u64, Vec<Rect>)>, /// Nothing else is to be seen in it.
+    pub alone: bool }
 #[derive(Clone)]
 pub struct Screen(pub Arc<Mutex<World>>);
 
 impl Screen {
-    pub fn new(size: (u32, u32), paint: Paint) -> Screen { Screen(Arc::new(Mutex::new(World { game: Game::Front, size, paint, taken: vec![] }))) }
+    pub fn new(size: (u32, u32), paint: Paint) -> Screen { Screen(Arc::new(Mutex::new(World { game: Game::Front, size, paint, taken: vec![], alone: false }))) }
     pub fn game(&self, g: Game) { self.0.lock().unwrap().game = g; }
 }
 impl Source for Screen {
@@ -33,15 +34,19 @@ impl Source for Screen {
             Picture { at: *r, px }
         }).collect())
     }
+    fn alone(&self, _: &Rect) -> bool { self.0.lock().unwrap().alone }
 }
 
 /// A network that has everything below example.org, and remembers what was asked for.
 #[derive(Clone, Default)]
-pub struct Web(pub Arc<Mutex<Vec<String>>>);
+pub struct Web(pub Arc<Mutex<Vec<String>>>, /// Whether what is missing has come back.
+    pub Arc<std::sync::atomic::AtomicBool>, /// What is in the address of files that the network does not reach just now.
+    pub Arc<Mutex<Option<&'static str>>>);
 impl Net for Web {
     fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         self.0.lock().unwrap().push(url.into());
-        if url.contains("missing") { return Err("404".into()); }
+        if url.contains("missing") && !self.1.load(Relaxed) { return Err("404".into()); }
+        if self.2.lock().unwrap().is_some_and(|lost| url.contains(lost)) { return Err("no network".into()); }
         if url.ends_with("files.txt") { return Ok((1..=40).map(|i| format!("photos/{i:03}.jpg\tp/{i}.jpg\n")).chain(["missing.bin\tp/missing.bin\n".to_string()]).collect::<String>().into_bytes()); }
         if url.ends_with(".jpg") { return Ok(include_bytes!("grey.png").to_vec()); }
         Ok(vec![1])
@@ -80,7 +85,7 @@ pub struct Bench { pub host: Host, pub screen: Screen, pub web: Web, pub trace: 
 impl Bench {
     /// `state`: what outlasts the host.
     pub fn new(state: &Folder, screen: Screen, who: For, start: Option<u64>) -> Bench {
-        let options = Options { who, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["silver".to_string()]), ours: None, chosen: BTreeMap::new(), game: None, phone: false };
+        let options = Options { who, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["silver".to_string()]), ours: true, chosen: BTreeMap::new(), game: None, phone: false };
         let web = Web::default();
         let host = Host::new(options, Box::new(screen.clone()), Box::new(web.clone()), start).unwrap();
         let trace = Arc::new(Mutex::new(vec![]));
@@ -130,5 +135,18 @@ impl Bench {
         let (from, n) = (self.now(), self.calls(id, ""));
         during(self);
         (self.calls(id, "") - n) as f64 * 1000.0 / (self.now() - from) as f64
+    }
+}
+
+/// As if the program itself had installed them there, also those from before 0.4.0, some of which belong to no game.
+#[allow(dead_code)]
+pub fn installed(home: &std::path::Path, ids: &[&str]) {
+    use buoy::{manifest::Manifest, origins::{Origin, Origins, Via}, package::Whole, words::For};
+    let mut o = Origins::read(&home.join("data"));
+    for id in ids {
+        let at = home.join("plugins").join(id);
+        let w = Whole::at(&at, For::Player).unwrap_or_else(|_| { let m = Manifest::read(&std::fs::read_to_string(at.join("plugin.toml")).unwrap(), For::Player).unwrap(); Whole { is: m.clone(), parts: vec![(String::new(), m)] } });
+        let print = o.print(&at, &w).unwrap();
+        o.put(id, Origin { from: Via::Ours, print, ..Origin::default() }).unwrap();
     }
 }

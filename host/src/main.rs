@@ -24,5 +24,5 @@ fn run() -> Result<(), String> {
     // What cargo has built is not the program that players have.
     let players = !cfg!(debug_assertions);
     let home = match named { Some(n) => Home::from(n), None if !players => Home::from(own.clone()), None => match window::while_moving(|moves| home::settle(&own, fixed, window::other, moves))? { Some(h) => h, None => return Ok(()) } };
-    window::start(home, players.then_some(own), buoy::community::ours(), || Ok(Box::new(Https::new()?)), |w, sight| Box::new(screen::Screen::new(vec![w.clone()], sight)), screen::there, true)
+    window::start(home, players.then_some(own), None, buoy::community::ours(), || Ok(Box::new(Https::new()?)), |w, sight| Box::new(screen::Screen::new(vec![w.clone()], sight)), screen::there, screen::front, true)
 }

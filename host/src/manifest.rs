@@ -29,7 +29,14 @@ pub struct Manifest {
     #[serde(default)] pub panel: Vec<Named>,
     #[serde(default)] pub screen: Vec<Screen>,
     #[serde(default)] pub data: Vec<Data>,
+    /// What this part has to say under a setting of another part of the same plugin, by that setting's id: the words for `{says}` in its `line`.
+    /// So a part for all games names what it does in this one without knowing any. `lines_phone`: on a phone, where it is other there; empty
+    /// words: nothing.
+    #[serde(default)] pub lines: BTreeMap<String, String>,
+    #[serde(default)] pub lines_phone: BTreeMap<String, String>,
     pub game: Option<Game>,
+    /// Folders in its own, each with a plugin.toml and a plugin.wasm: it does nothing itself, they do, and they know each other's facts.
+    #[serde(default)] pub parts: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +46,9 @@ pub struct Key { pub id: String, pub name: String, pub default: String, /// Only
 #[serde(deny_unknown_fields)]
 pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
     #[serde(default)] pub choices: Vec<(String, String)>, /// As of a key.
-    pub with: Option<String> }
+    pub with: Option<String>,
+    /// What he reads under its name, and on a phone if it is other there: see `told`.
+    pub line: Option<String>, #[serde(rename = "line-phone")] pub line_phone: Option<String> }
 /// What the player reads of a panel.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,7 +61,7 @@ pub struct Screen { pub game: Option<String>, pub id: String, #[serde(default)] 
     pub fact: Option<String> }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Look { pub at: (String, f32, f32, f32, f32), pub file: String, pub score: f32 }
+pub struct Look { pub at: At, pub file: String, pub score: f32 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Data { pub id: String, /// What the player reads when he is asked whether it may be fetched.
@@ -76,9 +85,16 @@ pub enum From { One(String), Any(Vec<String>) }
 impl From { pub fn all(&self) -> &[String] { match self { From::One(a) => std::slice::from_ref(a), From::Any(all) => all } } }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Game { pub id: String, pub window: Window, pub skin: Option<String>,
+pub struct Game { pub id: String, /// What the player calls it. Our list knows it for most.
+    pub name: Option<String>, pub window: Window, pub skin: Option<String>,
     /// How far its interface may keep away from the left and right edge of a phone's screen, because of the camera there.
-    #[serde(default)] pub inset: f32 }
+    #[serde(default)] pub inset: f32,
+    /// The part of the picture that never shows who plays, while the game's screen `walking` is open. Without it no picture goes with a sign.
+    pub photo: Option<At> }
+/// Corner, x, y, width and height.
+pub type At = (String, f32, f32, f32, f32);
+fn area((corner, x, y, w, h): &At) -> Result<Option<Area>, String> { let a = Area { origin: named(corner)?, x: *x, y: *y, w: *w, h: *h }; Ok(picture::sane(&a).then_some(a)) }
+impl Game { pub fn photo(&self) -> Option<Area> { area(self.photo.as_ref()?).ok()? } }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Window { /// Empty if it is another one each time the game starts.
@@ -117,20 +133,35 @@ impl Manifest {
                 if ids[..i].contains(id) { return Err(format!("two {what} ids \"{id}\"")); }
             }
         }
+        if !m.parts.is_empty() {
+            let own = [m.needs.len(), m.uses.len(), m.gives.len(), m.key.len(), m.setting.len(), m.panel.len(), m.screen.len(), m.data.len(), m.lines.len(), m.lines_phone.len(), m.game.iter().len(), m.awake_on.iter().len()];
+            if own.iter().any(|n| *n > 0) { return Err("a plugin with `parts` says only what it is: the rest stands in the plugin.toml of its parts".into()); }
+            for (i, p) in m.parts.iter().enumerate() {
+                if let Some(e) = wrong("part", p) { return Err(e); }
+                if m.parts[..i].contains(p) { return Err(format!("two parts \"{p}\"")); }
+            }
+        }
         if OWN.contains(&m.id.as_str()) { return Err(format!("plugin id \"{}\": the program needs that name itself", m.id)); }
         for s in &m.screen { if let Some(e) = wrong("screen", &s.id) { return Err(e); } }
         for f in m.needs.iter().chain(&m.uses).chain(&m.gives) {
             if who == For::Developer && !words::FACTS.contains(&f.as_str()) && words::owner(f).is_none() { return Err(format!("{}; one of a plugin's own begins with its id: \"{}.name@1\"", words::unknown("fact", f, words::FACTS), m.id)); }
         }
+        if let Some(f) = m.gives.iter().find(|f| words::OF_THE_HOST.contains(&f.as_str())) { return Err(format!("fact \"{f}\": the host itself gives it")); }
         if let Some(f) = m.gives.iter().find(|f| words::owner(f).is_some_and(|o| o != m.id)) { return Err(format!("fact \"{f}\": only that plugin gives it; one of this plugin's own begins with \"{}.\"", m.id)); }
         let with = m.key.iter().map(|k| (&k.id, &k.with)).chain(m.setting.iter().map(|s| (&s.id, &s.with))).chain(m.panel.iter().map(|p| (&p.id, &p.with)));
         for (id, f) in with { if let Some(f) = f && !m.reads().any(|r| r == f) { return Err(format!("\"{id}\": `with = \"{f}\"` is one of `needs` or `uses`")); } }
         let presses = m.key.iter().map(|k| keys::read(&k.default).map_err(|e| format!("key \"{}\": {e}", k.id))).collect::<Result<Vec<_>, _>>()?;
         if let Some(i) = (1..presses.len()).find(|i| presses[..*i].contains(&presses[*i])) { return Err(format!("two keys on {}", m.key[i].default)); }
+        let keys: Vec<&str> = m.key.iter().map(|k| k.id.as_str()).collect();
         for s in &m.setting {
             let t = s.text().ok_or(format!("setting \"{}\": `default` is true, false, a number or a text", s.id))?;
             s.takes(&t).map_err(|e| format!("setting \"{}\": `default`: {e}", s.id))?;
+            // A phone has no keys.
+            for (name, line, keys) in [("line", &s.line, Some(keys.as_slice())), ("line-phone", &s.line_phone, None)] {
+                if let Some(l) = line { fills(l, keys).map_err(|e| format!("setting \"{}\": `{name}`: {e}", s.id))?; }
+            }
         }
+        for id in m.lines.keys().chain(m.lines_phone.keys()) { if let Some(e) = wrong("setting", id) { return Err(format!("`lines`: {e}")); } }
         for s in &m.screen {
             match &s.fact {
                 Some(f) if !s.looks.is_empty() || !m.gives.contains(f) => return Err(format!("screen \"{}\": `fact` stands for `looks` and is one of `gives`", s.id)),
@@ -142,6 +173,10 @@ impl Manifest {
         }
         if m.screen.iter().map(|s| s.looks.len()).sum::<usize>() > 64 { return Err("more than 64 `looks`: they are compared all the time".into()); }
         if m.game.as_ref().is_some_and(|g| !(0.0..=0.5).contains(&g.inset)) { return Err("`inset` is from 0 to 0.5".into()); }
+        if let Some(g) = &m.game && let Some(p) = &g.photo {
+            if area(p)?.is_none() { return Err("`photo` is [corner, x, y, width, height]; 1 is the height of the screen".into()); }
+            if !m.screen.iter().any(|s| s.id == "walking") { return Err("`photo` counts while the screen \"walking\" is open, and there is none".into()); }
+        }
         if let Some(d) = m.data.iter().find(|d| d.from.all().is_empty() || d.from.all().iter().any(|f| f.strip_prefix("https://").is_none_or(|r| !server(r.split('/').next().unwrap_or_default())))) { return Err(format!("data source \"{}\": `from` has to begin with https:// and the name of a server", d.id)); }
         if let Some(d) = m.data.iter().find(|d| !files::plain(&d.list)) { return Err(format!("data source \"{}\": `list` is the name of a file in the plugin's folder or below `from`", d.id)); }
         for d in &m.data { if let Some((setting, value)) = &d.when {
@@ -151,6 +186,7 @@ impl Manifest {
         if m.home.as_ref().is_some_and(|h| !h.starts_with("https://")) { return Err("`home` has to begin with https://".into()); }
         // Programs before that stop at a word they do not know, and would not say that they are too old.
         if who == For::Developer && v < (0, 3, 9) && (m.author.is_some() || m.home.is_some() || m.about.is_some() || !m.tags.is_empty()) { return Err("`author`, `home`, `about` and `tags` came with interface 0.3.9: write that under `interface`".into()); }
+        if who == For::Developer && v < (0, 3, 15) && (!m.lines.is_empty() || !m.lines_phone.is_empty() || m.setting.iter().any(|s| s.line.is_some() || s.line_phone.is_some())) { return Err("`line`, `line-phone`, `lines` and `lines-phone` came with interface 0.3.15: write that under `interface`".into()); }
         if who == For::Developer && let Some(t) = m.tags.iter().find(|t| !words::TAGS.contains(&t.as_str())) { return Err(words::unknown("tag", t, words::TAGS)); }
         if m.tags.len() > 2 || m.tags.len() == 2 && m.tags[0] == m.tags[1] { return Err("`tags`: one or two different ones".into()); }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
@@ -163,6 +199,8 @@ impl Manifest {
     pub fn chooses(&self, setting: &str) -> bool { self.data.iter().any(|d| d.when.as_ref().is_some_and(|w| w.0 == setting)) }
     /// The facts it may read.
     pub fn reads(&self) -> impl Iterator<Item = &String> { self.needs.iter().chain(&self.uses) }
+    /// What it says under the setting `id` of another part, on this kind of device.
+    pub fn says(&self, id: &str, phone: bool) -> Option<&str> { self.lines_phone.get(id).filter(|_| phone).or_else(|| self.lines.get(id)).map(String::as_str) }
     /// Whether its `awake-on` names this screen.
     pub fn names(&self, screen: &str) -> bool { self.awake_on.iter().flatten().any(|w| matches(w, screen)) }
     /// The names of its screens, `game:screen`.
@@ -170,6 +208,22 @@ impl Manifest {
         let own = self.game.as_ref().map(|g| g.id.as_str());
         self.screen.iter().map(move |s| (format!("{}:{}", s.game.as_deref().or(own).unwrap_or(""), s.id), s))
     }
+}
+
+/// Whether a line can be filled: in braces stands `says`, or `key:` and the id of one of these keys.
+fn fills(line: &str, keys: Option<&[&str]>) -> Result<(), String> {
+    let mut rest = line;
+    while let Some((_, after)) = rest.split_once('{') {
+        let (slot, after) = after.split_once('}').ok_or("a `{` without its `}`")?;
+        match (slot.strip_prefix("key:"), keys) {
+            (Some(k), Some(keys)) if !keys.contains(&k) => return Err(words::unknown("key", k, keys)),
+            (Some(_), None) => return Err("`{key:…}`: nothing has keys on a phone".into()),
+            (None, _) if slot != "says" => return Err(format!("`{{{slot}}}`: in braces stands `says`, or `key:` and the id of a key of this plugin")),
+            _ => {}
+        }
+        rest = after;
+    }
+    Ok(())
 }
 
 fn server(name: &str) -> bool { !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') }
@@ -184,6 +238,22 @@ pub fn wrong(what: &str, id: &str) -> Option<String> {
 }
 
 impl Setting {
+    /// What the player reads under its name, among the parts of its plugin: its line, with the words of the first part that has some for
+    /// `{says}` and with what `key` gives for each `{key:<id>}`. `Some(None)`: no line, also where a key in it has no press: half a sentence is
+    /// worse than none. `None`: it waits for words that no part has, so there is no use for it here and it is not shown.
+    pub fn told<'a>(&self, mut parts: impl Iterator<Item = &'a Manifest>, phone: bool, key: impl Fn(&str) -> Option<String>) -> Option<Option<String>> {
+        let Some(line) = self.line_phone.as_deref().filter(|_| phone).or(self.line.as_deref()).filter(|l| !l.is_empty()) else { return Some(None) };
+        let says = if line.contains("{says}") { parts.find_map(|p| p.says(&self.id, phone)).filter(|s| !s.is_empty())? } else { "" };
+        let (mut out, mut rest) = (String::new(), line);
+        while let Some((before, slot, after)) = rest.split_once('{').and_then(|(b, a)| a.split_once('}').map(|(s, a)| (b, s, a))) {
+            out.push_str(before);
+            match slot.strip_prefix("key:") { Some(k) => match key(k) { Some(press) => out.push_str(&press), None => return Some(None) }, None => out.push_str(says) }
+            rest = after;
+        }
+        Some(Some(out + rest))
+    }
+    /// Whether the player writes it himself.
+    pub fn written(&self) -> bool { self.choices.is_empty() && matches!(self.default, toml::Value::String(_)) }
     /// Whether it can have this value.
     pub fn takes(&self, value: &str) -> Result<(), String> {
         if self.choices.is_empty() || self.choices.iter().any(|c| c.0 == value) { return Ok(()); }
@@ -213,10 +283,7 @@ pub fn named(name: &str) -> Result<Corner, String> { CORNERS.iter().find(|c| c.0
 
 impl Look {
     pub fn area(&self) -> Result<Area, String> {
-        let (corner, x, y, w, h) = &self.at;
-        let origin = named(corner)?;
-        let a = Area { origin, x: *x, y: *y, w: *w, h: *h };
-        if picture::sane(&a) { Ok(a) } else { Err(format!("{}: `at` is [corner, x, y, width, height]; 1 is the height of the screen", self.file)) }
+        area(&self.at)?.ok_or_else(|| format!("{}: `at` is [corner, x, y, width, height]; 1 is the height of the screen", self.file))
     }
 }
 
@@ -235,7 +302,7 @@ mod tests {
     fn the_example_is_read_also_with_its_switched_off_parts() {
         let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
         assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
-        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if r.starts_with('[') || r.contains(" = ") => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.9\"", 1).replace("https://…", "https://example.org");
+        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if !r.starts_with("parts = ") && (r.starts_with('[') || r.contains(" = ")) => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.15\"", 1).replace("https://…", "https://example.org");
         let m = Manifest::read(&all.replace("default = true", "default = \"long\"").replace("gives = []", "gives = [\"position@1\"]"), For::Developer).unwrap();
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
         let all = all.replace("gives = []", "gives = [\"position@1\"]");
@@ -243,7 +310,32 @@ mod tests {
         assert_eq!((m.screens().next().unwrap().0.as_str(), m.screen[1].fact.as_deref()), ("silver:bag", Some("position@1")));
         assert!(m.data[0].live && m.chooses("hint") && m.sources(&[("hint".into(), "short".into())].into()).is_empty());
         assert_eq!((m.data[0].list.as_str(), m.data[0].from.all().len(), m.data[0].whole), ("files.txt", 2, true));
+        assert_eq!((m.setting[0].line_phone.as_deref(), m.says("hint", false), m.says("hint", true)), (Some("提示{says}怎么走"), Some("宝箱和解谜"), Some("")));
+        assert_eq!(m.setting[0].told(std::iter::once(&m), false, |k| Some(format!("<{k}>"))), Some(Some("提示宝箱和解谜怎么走，拿到后按 <collect>".into())));
+        assert_eq!(m.setting[0].told(std::iter::once(&m), true, |_| None), None, "on a phone the example says that there is nothing");
         assert!(m.game.unwrap().window.title.contains(&"SilverPalace".to_string()));
+    }
+
+    /// A part for all games has the sentence, the game's part the words for it, and the key is whatever the player has given it.
+    #[test]
+    fn a_line_is_filled_by_the_other_parts_and_the_players_key() {
+        let part = |id: &str, more: &str| Manifest::read(&format!("id = \"{id}\"\nname = \"n\"\nversion = \"1\"\ninterface = \"0.3.15\"\n{more}"), For::Developer).unwrap();
+        let line = "[[key]]\nid = \"collect\"\nname = \"k\"\ndefault = \"Alt+C\"\n[[setting]]\nid = \"taken\"\nname = \"s\"\ndefault = true\nline = \"能认出{says}，没标上的按 {key:collect}\"\n";
+        let all = part("all", &format!("{line}line-phone = \"能认出{{says}}，没标上的点「标为已收集」\"\n[[setting]]\nid = \"plain\"\nname = \"s\"\ndefault = 1\nline = \"只在夜里\"\n[[setting]]\nid = \"bare\"\nname = \"s\"\ndefault = 1\n"));
+        let (game, other, none) = (part("game", "[lines]\ntaken = \"宝箱\"\n"), part("other", "[lines]\ntaken = \"神瞳\"\n[lines-phone]\ntaken = \"\"\n"), part("none", "[lines]\nelse = \"宝箱\"\n"));
+        let his = |k: &str| (k == "collect").then(|| "Ctrl+侧键 1".to_string());
+        let (taken, plain, bare) = (&all.setting[0], &all.setting[1], &all.setting[2]);
+        assert_eq!(taken.told([&all, &none].into_iter(), false, his), None, "no part says what it knows here: there is no use for the setting");
+        assert_eq!(taken.told([&all, &none, &game].into_iter(), false, his), Some(Some("能认出宝箱，没标上的按 Ctrl+侧键 1".into())), "the words of the game's part, and his key");
+        assert_eq!(taken.told([&game].into_iter(), false, |_| None), Some(None), "a key without a press: the setting without a line");
+        assert_eq!(taken.told([&game].into_iter(), true, |_| None), Some(Some("能认出宝箱，没标上的点「标为已收集」".into())), "on a phone its own line, with the same words");
+        assert_eq!((taken.told([&other].into_iter(), false, his).flatten().is_some_and(|l| l.contains("神瞳")), taken.told([&other, &game].into_iter(), true, his)), (true, None), "a part can say that there is nothing on a phone");
+        assert_eq!((plain.told(std::iter::empty(), true, his), bare.told(std::iter::empty(), false, his)), (Some(Some("只在夜里".into())), Some(None)), "a line that asks for nothing stands as it is, also on a phone");
+        // A line that cannot be filled is named when the plugin is read.
+        let bad = |from: &str, to: &str| Manifest::read(&format!("id = \"all\"\nname = \"n\"\nversion = \"1\"\ninterface = \"0.3.15\"\n{}", line.replace(from, to)), For::Player).unwrap_err();
+        assert!(bad("{key:collect}", "{key:colect}").contains("Known: collect") && bad("{says}", "{say}").contains("`{say}`") && bad("{key:collect}", "{key:collect").contains("without"));
+        assert!(bad("line = ", "line-phone = ").contains("phone") && Manifest::read(&format!("id = \"all\"\nname = \"n\"\nversion = \"1\"\ninterface = \"0.3.14\"\n{line}"), For::Developer).unwrap_err().contains("0.3.15"));
+        assert!(Manifest::read("id = \"all\"\nname = \"n\"\nversion = \"1\"\ninterface = \"0.3.15\"\nparts = [\"a\"]\n[lines]\ntaken = \"宝箱\"\n", For::Player).unwrap_err().contains("parts"));
     }
 
     #[test]

@@ -29,7 +29,7 @@ color = "#9fd6cc"
 [window]
 title = ["Noto Serif SC", "STZhongsong", "SimSun"]
 color = "#f5eedc"
-accent = "#dcb878"
-shade = "#12100c"
+accent = "#ff9a55"
+shade = "#17120f"
 sky = "#5d5747"
 ground = "#2b271f"

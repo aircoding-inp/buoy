@@ -1,0 +1,32 @@
+:root { --a: 255 176 102; --sink: 14 16 41; --deep: 23 26 61; color-scheme: dark; font: 17px/1.5 "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif }
+* { box-sizing: border-box; margin: 0 }
+[hidden] { display: none !important }
+body { min-height: 100vh; background: radial-gradient(120vmax 90vmax at 50% -20%, rgb(53 58 116), rgb(var(--deep)) 45%, rgb(var(--sink))) fixed; color: #f3f1ff }
+button, input { font: inherit; color: inherit; border: 0 }
+button:focus-visible, input:focus-visible { outline: 2px solid rgb(var(--a)); outline-offset: 4px }
+
+#door { min-height: 100vh; display: grid; place-content: center; grid-auto-flow: column; gap: 14px }
+#door input { width: 260px; padding: 12px 4px; background: none; border-bottom: 2px solid rgb(255 255 255 / .35); border-radius: 0; outline-offset: 8px }
+#door.no input { border-color: #ff7d7d }
+#door button { padding: 12px 28px; border-radius: 30px; background: rgb(var(--a)); color: rgb(var(--sink)); font-weight: 700; cursor: pointer }
+#none { position: fixed; inset: 0; display: grid; place-content: center; font-size: 26px; opacity: .7 }
+
+main { padding: 40px 32px 0 }
+section { margin-bottom: 56px } h2 { margin-bottom: 18px; font-size: 22px }
+/* Pictures side by side, as many as the screen has room for: one looks over them at once. */
+.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-items: start; gap: 30px 20px }
+.one { transition: opacity .25s, filter .25s } .one img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; margin-bottom: 8px; border-radius: 6px; background: rgb(0 0 0 / .4) }
+.one p { font-size: 18px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere } .one.say p { font-weight: 500 }
+.one svg { width: 22px; height: 22px; margin-right: 8px; vertical-align: -5px; fill: none; stroke: rgb(var(--a)); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.one div { max-height: 30vh; margin-top: 6px; overflow: auto; font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; opacity: .85 }
+.one small { display: block; margin-top: 2px; opacity: .72; font-size: 13px }
+.person div { max-height: 8em } footer { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 4px; font-size: 14px } footer button, .more { padding: 4px 0; background: none; cursor: pointer; color: rgb(var(--a)) } footer .all { color: inherit; opacity: .6 }
+.back, .done footer button { display: none } .done footer .back { display: block } .gone:not(.done) footer { display: none } .gone { opacity: .45; filter: grayscale(1) } .gone p { text-decoration: line-through }
+.more { display: block; margin: 26px auto 0; font-size: 17px }
+#games { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; padding: 0 5vw 30px; font-size: 14px }
+#games button { padding: 6px 0; background: none; cursor: pointer; opacity: .72 }
+#games button[aria-pressed=false] { opacity: 1; font-weight: 700 }
+main:empty ~ #games { position: fixed; inset: auto 0 0 }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+@media (max-width: 600px) { main { padding: 24px 14px 0 } .wall { grid-template-columns: 1fr 1fr; gap: 24px 12px } .one p { font-size: 16px } }
+.moment { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: none; cursor: pointer } .moment img { width: 80px; border-radius: 6px } .moment:hover { opacity: .5 }

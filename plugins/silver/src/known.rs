@@ -12,11 +12,13 @@ const SEEN: (f64, f64) = (22.0, 80.0);
 /// So often, and for so long: what is needed to call a place empty.
 const ENOUGH: (u32, u64) = (6, 1200);
 
+#[derive(Clone)]
 pub struct Known { bits: Vec<u8>, looks: BTreeMap<usize, (u32, u64)> }
 
 impl Known {
     pub fn read(bits: Option<Vec<u8>>) -> Known { Known { bits: bits.filter(|b| b.len() == WIDE * HIGH / 8).unwrap_or_else(|| vec![0; WIDE * HIGH / 8]), looks: BTreeMap::new() } }
     pub fn bits(&self) -> &[u8] { &self.bits }
+    pub fn add(&mut self, other: &Known) { for (a, b) in self.bits.iter_mut().zip(&other.bits) { *a |= b; } }
     fn has(&self, cell: usize) -> bool { self.bits[cell / 8] & 128 >> (cell % 8) != 0 }
 
     /// The player stood at (x, y), `sight`: metres in a pixel. `sure`: the game shows its signs. Whether more is known now.
@@ -35,7 +37,7 @@ impl Known {
         !new.is_empty()
     }
     /// As `known@1`. `kinds`: those of which the game shows what is left.
-    pub fn fact(&self, chart: &str, kinds: &[&str]) -> Value { json!({ "chart": chart, "x": 0.0, "y": 0.0, "cell": CELL, "wide": WIDE, "bits": buoy::base64(&self.bits), "kinds": kinds }) }
+    pub fn fact(&self, chart: &str, kinds: &std::collections::BTreeSet<&str>) -> Value { json!({ "chart": chart, "x": 0.0, "y": 0.0, "cell": CELL, "wide": WIDE, "bits": buoy::base64(&self.bits), "kinds": kinds }) }
 }
 
 #[cfg(test)]

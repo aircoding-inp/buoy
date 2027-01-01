@@ -20,12 +20,12 @@ fn a_plugin_from_the_template() {
     let files = package::open(&zip).unwrap();
     let m = package::check(&files, For::Developer).unwrap();
     package::runs(&files, &m).unwrap();
-    assert!(m.id == "mine" && zip.len() < package::MOST / 4, "{} bytes", zip.len());
+    assert!(m.is.id == "mine" && zip.len() < package::MOST / 4, "{} bytes", zip.len());
 
     let (state, to) = (Folder::new("state-author"), Folder::new("installed"));
     for (n, b) in &files { to.put(n, b); }
     let mut b = Bench::new(&state, Screen::new((1920, 1080), Box::new(|_, _| [50; 3])), For::Developer, Some(BEGIN));
-    b.host.hub().options.ours = Some(Default::default());
+    b.host.hub().options.ours = false;
     b.host.add(&to.0).unwrap();
     b.host.step(1_000);
     b.screen.0.lock().unwrap().paint = Box::new(|_, _| [200; 3]);
@@ -62,7 +62,8 @@ fn more_than_it_says() {
     let f = plugin("every");
     let mut files = package::gather(&f.0).unwrap();
     let text = String::from_utf8(files["plugin.toml"].clone()).unwrap();
-    let m = buoy::manifest::Manifest::read(&text.replace(&format!("interface = \"{}\"", buoy::contract::version_text()), "interface = \"0.3.2\""), For::Player).unwrap();
+    let text = text.replace("needs = [\"position@1\"]", "needs = []").replace("uses = [", "uses = [\"position@1\", ").replace(&format!("interface = \"{}\"", buoy::contract::version_text()), "interface = \"0.3.2\"");
+    let m = package::Whole::read(For::Player, |_| Ok(text.clone())).unwrap();
     assert!(package::runs(&files, &m).unwrap_err().contains("interface 0.3."));
     files.insert("plugin.wasm".into(), b"\0asm\x0d\0\x01\0".to_vec());
     assert!(package::runs(&files, &m).is_ok(), "an empty one asks for nothing");

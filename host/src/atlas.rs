@@ -100,6 +100,11 @@ fn lightest(on: &[&Sheet], gray: &[u8]) -> u8 {
     let most = (top + top / 4 + 8).min(255) as u8;
     if gray.iter().filter(|g| **g > most).count() * MANY > gray.len() { 255 } else { most }
 }
+/// A picture has to have so many cells with edges, of this many across, or it is no map. A score is the same however little there is to be
+/// alike: the rim of one dark box on an empty screen came to 0.95 on a shore, 0.2 ahead of all else. It had 14 of them; of 240 pictures of
+/// opened maps, of eight games, none had less than 110.
+const TELLING: f64 = 60.0;
+const SEEN: f64 = 72.0;
 /// How many spots of all sheets together are followed to each finer level.
 const FOLLOWED: [usize; 4] = [160, 48, 16, 6];
 /// How many steps of the scale a spot may go on for at each of them.
@@ -107,12 +112,14 @@ const WALKS: usize = 3;
 
 /// As `align`, for a map that may be any of many: all sheets are searched together, between these scales, and only what looks best on
 /// any of them is looked at closely. So a sheet may be left out of the answer. Half of the picture must lie on what is there.
+/// Empty for a screen with hardly anything on it.
 pub fn survey(on: &[&Sheet], view: (usize, usize, &[u8]), near: &[Place], scales: (f64, f64), threads: usize) -> Vec<Place> {
     let (w, h, gray) = view;
     let (least, most) = scales;
     if w == 0 || h == 0 || Some(gray.len()) != w.checked_mul(h) || !(least > 0.0 && most >= least && most / least < 1000.0) { return vec![]; }
     let most_light = lightest(on, gray);
     let pic = Picture::new(w, h, gray.iter().map(|&g| g.clamp(1, most_light)).collect());
+    if pic.telling() < TELLING { return vec![]; }
     let known = around(on, &pic, near, threads);
     if !known.is_empty() { return known; }
     let pic = Picture { share: 0.5, ..pic };
@@ -292,6 +299,12 @@ impl Picture {
             g = g.half();
         }
         Picture { levels, w: w as f64, h: h as f64, filled, share: SHARE }
+    }
+    /// How many cells of equally strong edges would tell as much as all of its cells do.
+    fn telling(&self) -> f64 {
+        let Some(s) = self.stamp(Try { scale: 1.0, turn: 0.0 }, self.w.max(self.h) / SEEN, (0.0, 0.0), 1.0) else { return 0.0 };
+        let (all, squares) = s.c.planes[1].iter().zip(&s.c.planes[2]).map(|(&e, &s)| (e as f64).powi(2) + (s as f64).powi(2)).fold((0.0, 0.0), |(a, b), v| (a + v, b + v * v));
+        if squares > 0.0 { all * all / squares } else { 0.0 }
     }
     /// `off`: how far the picture's middle lies from the middle of its cell, in cells. `like`: shrunk beforehand as for this scale;
     /// scales that are compared with each other must have it in common, or one would look better for its smoother pixels.

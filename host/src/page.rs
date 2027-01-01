@@ -3,13 +3,68 @@
 use crate::program::Shelf;
 use std::path::Path;
 
-const PAGE: [(&str, &str, &[u8]); 5] = [
+const PAGE: [(&str, &str, &[u8]); 55] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
+    ("fonts/sans.ttf", "font/ttf", include_bytes!("../ui/fonts/sans.ttf")),
+    ("fonts/serif.ttf", "font/ttf", include_bytes!("../ui/fonts/serif.ttf")),
+    // It goes wherever the fonts go.
+    ("fonts/OFL.txt", "text/plain; charset=utf-8", include_bytes!("../ui/fonts/OFL.txt")),
+    ("buoy.webp", "image/webp", include_bytes!("../ui/buoy.webp")),
+    ("logo.webp", "image/webp", include_bytes!("../ui/logo.webp")),
+    // The ground of what has no picture yet.
+    ("land.webp", "image/webp", include_bytes!("../ui/land.webp")),
     ("fault.js", "text/javascript; charset=utf-8", include_bytes!("../ui/fault.js")),
     ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
-    ("map.js", "text/javascript; charset=utf-8", include_bytes!("../ui/map.js")),
+    ("base.js", "text/javascript; charset=utf-8", include_bytes!("../ui/base.js")),
+    ("card.js", "text/javascript; charset=utf-8", include_bytes!("../ui/card.js")),
+    ("nav.js", "text/javascript; charset=utf-8", include_bytes!("../ui/nav.js")),
+    ("home.js", "text/javascript; charset=utf-8", include_bytes!("../ui/home.js")),
+    ("games.js", "text/javascript; charset=utf-8", include_bytes!("../ui/games.js")),
+    ("deck.js", "text/javascript; charset=utf-8", include_bytes!("../ui/deck.js")),
+    ("land.js", "text/javascript; charset=utf-8", include_bytes!("../ui/land.js")),
+    ("ground.js", "text/javascript; charset=utf-8", include_bytes!("../ui/ground.js")),
+    ("maps.js", "text/javascript; charset=utf-8", include_bytes!("../ui/maps.js")),
+    ("own.css", "text/css; charset=utf-8", include_bytes!("../ui/own.css")),
+    ("stage.css", "text/css; charset=utf-8", include_bytes!("../ui/stage.css")),
+    ("screen.css", "text/css; charset=utf-8", include_bytes!("../ui/screen.css")),
+    ("ring.css", "text/css; charset=utf-8", include_bytes!("../ui/ring.css")),
+    ("news.css", "text/css; charset=utf-8", include_bytes!("../ui/news.css")),
+    ("deck.css", "text/css; charset=utf-8", include_bytes!("../ui/deck.css")),
+    ("maps.css", "text/css; charset=utf-8", include_bytes!("../ui/maps.css")),
+    ("routes.css", "text/css; charset=utf-8", include_bytes!("../ui/routes.css")),
+    ("city.css", "text/css; charset=utf-8", include_bytes!("../ui/city.css")),
+    ("caps.css", "text/css; charset=utf-8", include_bytes!("../ui/caps.css")),
+    ("quick.css", "text/css; charset=utf-8", include_bytes!("../ui/quick.css")),
+    ("lead.css", "text/css; charset=utf-8", include_bytes!("../ui/lead.css")),
+    ("space.js", "text/javascript; charset=utf-8", include_bytes!("../ui/space.js")),
+    ("news.js", "text/javascript; charset=utf-8", include_bytes!("../ui/news.js")),
+    ("own.js", "text/javascript; charset=utf-8", include_bytes!("../ui/own.js")),
+    ("trace.js", "text/javascript; charset=utf-8", include_bytes!("../ui/trace.js")),
+    ("edit.js", "text/javascript; charset=utf-8", include_bytes!("../ui/edit.js")),
+    ("route.js", "text/javascript; charset=utf-8", include_bytes!("../ui/route.js")),
+    ("mark.js", "text/javascript; charset=utf-8", include_bytes!("../ui/mark.js")),
+    ("commons.js", "text/javascript; charset=utf-8", include_bytes!("../ui/commons.js")),
+    ("signs.js", "text/javascript; charset=utf-8", include_bytes!("../ui/signs.js")),
+    ("people.js", "text/javascript; charset=utf-8", include_bytes!("../ui/people.js")),
+    ("routes.js", "text/javascript; charset=utf-8", include_bytes!("../ui/routes.js")),
+    ("city.js", "text/javascript; charset=utf-8", include_bytes!("../ui/city.js")),
+    ("caps.js", "text/javascript; charset=utf-8", include_bytes!("../ui/caps.js")),
+    ("quick.js", "text/javascript; charset=utf-8", include_bytes!("../ui/quick.js")),
+    ("lead.js", "text/javascript; charset=utf-8", include_bytes!("../ui/lead.js")),
+    ("runs.js", "text/javascript; charset=utf-8", include_bytes!("../ui/runs.js")),
+    ("screen.js", "text/javascript; charset=utf-8", include_bytes!("../ui/screen.js")),
+    ("backdrop.js", "text/javascript; charset=utf-8", include_bytes!("../ui/backdrop.js")),
+    ("store.js", "text/javascript; charset=utf-8", include_bytes!("../ui/store.js")),
+    ("pad.js", "text/javascript; charset=utf-8", include_bytes!("../ui/pad.js")),
+    ("ring.js", "text/javascript; charset=utf-8", include_bytes!("../ui/ring.js")),
+    ("sign.js", "text/javascript; charset=utf-8", include_bytes!("../ui/sign.js")),
+    ("buoy.js", "text/javascript; charset=utf-8", include_bytes!("../ui/buoy.js")),
+    ("letter.js", "text/javascript; charset=utf-8", include_bytes!("../ui/letter.js")),
 ];
+
+/// Where the page may send the player's own browser: to our repository, and to where a key for the second line is had.
+pub fn known(address: &str) -> bool { ["https://github.com/aircoding-inp/", "https://mirrorchyan.com/"].iter().any(|a| address.starts_with(a)) }
 
 /// A file of the page or something from the shelf.
 pub fn page(path: &str, shelf: &Shelf) -> Option<(&'static str, Vec<u8>)> {
@@ -35,13 +90,12 @@ mod tests {
     #[test]
     fn older_browsers_know_every_word() {
         let of = |name: &str| std::str::from_utf8(PAGE.iter().find(|p| p.0 == name).unwrap().2).unwrap();
-        for late in [".toSorted(", ".toReversed(", ".toSpliced(", ".with(", ".at(", ".findLast", ".replaceAll(", ".groupBy(", ".hasOwn(", "structuredClone", ".any(", "||=", "&&=", "??=", ".replaceChildren("] {
-            for page in ["app.js", "map.js"] { assert!(!of(page).contains(late), "{page}: {late}"); }
+        for late in [".toSorted(", ".toReversed(", ".toSpliced(", ".with(", ".at(", ".findLast", ".replaceAll(", ".groupBy(", ".hasOwn(", "structuredClone", ".any(", "||=", "&&=", "??=", ".replaceChildren(", ".roundRect("] {
+            for (page, ..) in PAGE.iter().filter(|p| p.0.ends_with(".js")) { assert!(!of(page).contains(late), "{page}: {late}"); }
         }
-        // Of the title bar, which phones do not have.
-        let css = of("style.css").replace("#win:has(#over:not(:empty,.note)) #bar{", "");
+        let css = PAGE.iter().filter(|p| p.0.ends_with(".css")).map(|p| of(p.0)).collect::<String>();
         for late in ["inset:", ":has(", ":is(", ":where(", "aspect-ratio", "container", "cqw", "cqh", "dvh", "svh", ";translate:", "{translate:", ";scale:", "{scale:", ";rotate:", "{rotate:", "color-mix", "oklch", "@layer"] {
-            assert!(!css.contains(late), "style.css: {late}");
+            assert!(!css.contains(late), "a style: {late}");
         }
     }
 

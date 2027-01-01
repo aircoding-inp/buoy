@@ -1,7 +1,9 @@
 //! The host: it knows no game. docs/plan.md says why it is built this way, interface/ what plugins see of it.
 
+pub mod account;
 pub mod atlas;
 pub mod bell;
+pub mod commons;
 pub mod community;
 pub mod contract;
 pub mod cut;
@@ -23,7 +25,14 @@ pub mod live;
 pub mod machine;
 pub mod make;
 pub mod manifest;
-pub mod mark;
+pub mod lost;
+pub mod maps;
+pub mod table;
+pub mod track;
+pub mod traffic;
+pub mod walk;
+pub mod mirror;
+pub mod me;
 pub mod moments;
 mod motion;
 pub mod net;
@@ -32,16 +41,21 @@ pub mod github;
 pub mod origins;
 pub mod package;
 pub mod page;
+pub mod photos;
 pub mod picture;
 pub mod plugin;
 pub mod program;
+pub mod record;
 pub mod recording;
+pub mod replay;
 pub mod route;
 pub mod seal;
 pub mod sheets;
 pub mod shop;
+pub mod signs;
 pub mod stock;
 pub mod store;
+pub mod ways;
 #[cfg(windows)]
 pub mod window;
 pub mod words;

@@ -1,7 +1,7 @@
 id = "wuwa"
 name = "鸣潮"
-version = "0.1.8"
-interface = "0.3.11"
+version = "0.1.10"
+interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
 
@@ -9,6 +9,8 @@ gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
 id = "wuwa"
 skin = "skin.toml"
 window = { class = "UnrealWindow", title = ["鸣潮", "鳴潮", "Wuthering Waves"], apps = ["com.kurogame.mingchao", "com.kurogame.wutheringwaves.global"] }
+# Between the task list, the team and the chat; the number is at the edge below.
+photo = ["middle", -0.55, -0.31, 1.1, 0.62]
 
 [[screen]]
 id = "walking"
@@ -34,6 +36,13 @@ from = "https://web-static.kurobbs.com/mcmap"
 list = "places.txt"
 whole = true
 live = true
+
+# The same: what kinds there are, the floors, the names of the ground. Where they lie only the index says, so the plugin makes the list.
+[[data]]
+id = "more"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap"
+list = "more.txt"
 
 [[data]]
 id = "small"
@@ -75,3 +84,6 @@ from = [
 list = "heights.txt"
 whole = true
 spare = true
+
+[lines]
+taken = "宝箱"

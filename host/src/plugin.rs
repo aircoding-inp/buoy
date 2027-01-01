@@ -358,6 +358,11 @@ impl capture::Host for Ctx {
         if !(0.0..=0.5).contains(&by) { h.report(&self.me.id, &format!("capture.aside: {by} is not from 0 to 0.5")); } else { h.keep_aside(by); }
         Ok(())
     }
+    fn private(&mut self, areas: Vec<Area>) -> Res<()> {
+        for a in &areas { self.area("capture.private", a)?; }
+        self.call("capture.private", || areas.iter().map(crate::overlay::area).collect::<Vec<_>>().join(", ")).private(&self.me, areas);
+        Ok(())
+    }
     fn unwatch(&mut self, id: String) -> Res<()> { self.call("capture.unwatch", || id.clone()).unwatch(&self.me, &id); Ok(()) }
     fn look(&mut self, at: Area) -> Res<Option<Resource<Frame>>> {
         self.area("capture.look", &at)?;
@@ -471,8 +476,13 @@ impl atlas::HostSheets for Ctx {
         let t = Instant::now();
         // All are asked for before the first is read, so that all that are missing come.
         let read = |all: &[String]| -> Vec<_> { let mut h = self.shared.hub(); all.iter().map(|f| h.ask_file(&self.me.id, f)).collect() };
-        let all = sheets::open(&files, read);
-        self.shared.hub().worked(&self.me, "open sheets", t.elapsed().as_secs_f64() * 1000.0);
+        let bad = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let all = sheets::open(&files, read, &|f| { bad.lock().unwrap_or_else(|e| e.into_inner()).insert(f.to_string()); });
+        {
+            let mut h = self.shared.hub();
+            h.worked(&self.me, "open sheets", t.elapsed().as_secs_f64() * 1000.0);
+            for f in bad.into_inner().unwrap_or_else(|e| e.into_inner()) { h.spoilt(&self.me.id, &f); }
+        }
         self.shared.bell.ring();
         let all = match all { Ok(a) => a, Err(e) => return self.noted("sheets.open", Err(e)) };
         self.sheets += bytes(&all);
@@ -604,6 +614,8 @@ impl store::Host for Ctx {
     fn file(&mut self, name: String) -> Res<Result<Vec<u8>, String>> {
         let at = self.call("store.file", || name.clone()).ask_file(&self.me.id, &name);
         self.shared.bell.ring();
+        // Nothing is wrong: it has to be fetched first.
+        if let Err(Miss::Coming(why, _)) = at { self.shared.hub().note(&self.me.id, || format!("waits: {why}")); return Ok(Err(why)); }
         self.noted("store.file", at.map_err(Miss::why).and_then(|a| a.read()))
     }
     fn prepare(&mut self, names: Vec<String>) -> Res<()> {
@@ -614,6 +626,41 @@ impl store::Host for Ctx {
             _ => {}
         } }
         drop(h);
+        self.shared.bell.ring();
+        Ok(())
+    }
+    fn spoilt(&mut self, name: String) -> Res<()> {
+        self.call("store.spoilt", || name.clone()).spoilt(&self.me.id, &name);
+        self.shared.bell.ring();
+        Ok(())
+    }
+}
+
+impl keeping::Host for Ctx {
+    fn mark(&mut self, all: Vec<keeping::Step>) -> Res<Result<(), String>> {
+        let mut h = self.call("keeping.mark", || all.iter().map(|m| format!("{} {} {}", m.place, m.state, m.grounds)).collect::<Vec<_>>().join(", "));
+        let (who, id) = (h.options.who, &self.me.id);
+        for m in &all {
+            for (what, word, known) in [("state", &m.state, words::STATES), ("grounds", &m.grounds, words::GROUNDS)] {
+                if !known.contains(&word.as_str()) { if who == For::Developer { drop(h); return stop(words::unknown(what, word, known)); } return Ok(Err(words::unknown(what, word, known))); }
+            }
+        }
+        if !h.slot(&self.me).is_some_and(|s| s.manifest.gives.iter().any(|g| g == "collected@1")) { drop(h); return self.noted("keeping.mark", Err("only the plugin that gives collected@1 keeps the record".into())); }
+        // What becomes of a place is the first that is asked when a record is not as the player knows it.
+        for m in all.iter().take(20) { h.note(id, || format!("{} {}, {}", crate::journal::own(&m.place), m.state, m.grounds)); }
+        if all.len() > 20 { h.note(id, || format!("and {} more", all.len() - 20)); }
+        let r = h.records.mark(all.iter().map(|m| (m.place.clone(), (m.state.clone(), m.at, m.grounds.clone()))).collect());
+        if r.is_ok() { for m in &all { if m.state == "later" && m.grounds == "player" { h.track_later(&m.place); } } }
+        if r.is_ok() { h.note_unwritten(); }
+        // The file itself is his: what came of it is all that can be told.
+        if r.is_ok() && all.iter().any(|m| m.grounds == "file") { h.told_record(); }
+        drop(h);
+        self.noted("keeping.mark", r)
+    }
+    fn all(&mut self) -> Res<String> { Ok(self.call("keeping.all", String::new).records.all().to_string()) }
+    fn account(&mut self, seen: String) -> Res<()> {
+        // What it says is nobody's business, so it is not in the trace either.
+        self.call("keeping.account", String::new).plays(&seen);
         self.shared.bell.ring();
         Ok(())
     }

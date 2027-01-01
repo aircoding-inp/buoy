@@ -1,6 +1,6 @@
 //! Which files of the source become which kinds: its name, the kind's, its group, its picture, and whether it comes back.
 pub struct Kind { pub id: &'static str, pub name: &'static str, pub group: &'static str, pub icon: &'static str, pub again: bool }
-const fn k(id: &'static str, name: &'static str, group: &'static str, icon: &'static str, again: bool) -> Kind { Kind { id, name, group, icon, again } }
+pub const fn k(id: &'static str, name: &'static str, group: &'static str, icon: &'static str, again: bool) -> Kind { Kind { id, name, group, icon, again } }
 
 const FOOT: &str = "探索度";
 const FINDS: &str = "收集物";
@@ -14,6 +14,17 @@ pub const GIFT: &str = "gift-21";
 /// many stones. Set there, the opened map tells of each of these stones whether it is collected.
 pub const CRYSTAL: Kind = k("crystal", "谕石水晶摆放处", FINDS, "crystal.png", false);
 pub fn crystals() -> impl Iterator<Item = (&'static str, u32)> { include_str!("crystals.txt").lines().filter_map(|l| { let (id, n) = l.split_once('\t')?; Some((id, n.parse().ok()?)) }) }
+
+/// What nobody collects but looks for on the map, and the files of each: they stay off until they are wanted. The source counts 无首铁驭 among the
+/// places to travel to, but its name in the game is that of a boss like the other six.
+const TRAVEL: &str = "挑战和传送";
+pub const ASIDE: &[(Kind, &[&str])] = &[
+    (k("hunt", "异象追猎", TRAVEL, "teleport/boss-07.png", false), &["boss-07", "boss-08", "boss-09", "boss-15", "boss-19", "boss-33", "headless-rider"]),
+    (k("rounds", "异象巡礼", TRAVEL, "teleport/boss-10.png", false), &["boss-05", "boss-10", "boss-26", "boss-36"]),
+    (k("travel", "传送点", TRAVEL, "teleport/mnzj.png", false), &["pinkpaw", "witch"]),
+];
+/// Every file with the kind of what is in it.
+pub fn files() -> impl Iterator<Item = (&'static Kind, &'static str)> { KINDS.iter().map(|k| (k, k.id)).chain(ASIDE.iter().flat_map(|(k, of)| of.iter().map(move |f| (k, *f)))) }
 
 pub const KINDS: &[Kind] = &[
     k(STONE, "谕石", FOOT, "explore/ys.png", false),

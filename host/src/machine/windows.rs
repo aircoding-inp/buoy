@@ -5,9 +5,25 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dxgi::{Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, *};
-use windows::Win32::Storage::FileSystem::WriteFile;
+use windows::Win32::Security::Cryptography::*;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, WriteFile};
 use windows::Win32::System::{Diagnostics::Debug::*, LibraryLoader::*, ProcessStatus::*, Registry::*, SystemInformation::*, Threading::*};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
+
+/// For the player's account on this PC: elsewhere, or for somebody else, it cannot be opened.
+pub fn lock(b: &[u8]) -> Result<Vec<u8>, String> { locks(b, true) }
+pub fn unlock(b: &[u8]) -> Option<Vec<u8>> { locks(b, false).ok() }
+fn locks(b: &[u8], shut: bool) -> Result<Vec<u8>, String> {
+    let from = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `from` is only read and lives through the call; what Windows has made is copied and given back once.
+    unsafe {
+        if shut { CryptProtectData(&from, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) } else { CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }.map_err(|e| e.message())?;
+        let all = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(to.pbData.cast())));
+        Ok(all)
+    }
+}
 
 fn word(at: PCWSTR, name: PCWSTR) -> String {
     let (mut b, mut n) = ([0u16; 256], 512);
@@ -25,6 +41,7 @@ fn value(at: PCWSTR, name: PCWSTR) -> u32 {
 
 /// Windows, the processor, the memory, the graphics cards and the screens; a line each.
 pub fn about() -> String {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let now = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: a plain call.
@@ -42,8 +59,9 @@ pub fn about() -> String {
             let _ = write!(t, "\ngraphics {}, {:.0} GB, driver {}.{}.{}.{}", wide(&d.Description), d.DedicatedVideoMemory as f64 / (1u64 << 30) as f64, v >> 48 & 0xffff, v >> 32 & 0xffff, v >> 16 & 0xffff, v & 0xffff);
             for o in (0..).map_while(|i| a.EnumOutputs(i).ok()) {
                 let Ok(d) = o.cast::<IDXGIOutput6>().and_then(|o| o.GetDesc1()) else { continue };
-                let r = d.DesktopCoordinates;
-                let _ = write!(t, "\nscreen {} x {} at {}, {}{}", r.right - r.left, r.bottom - r.top, r.left, r.top, if d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 { ", HDR" } else { "" });
+                let (r, mut dpi, mut same) = (d.DesktopCoordinates, 96, 0);
+                let _ = GetDpiForMonitor(d.Monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+                let _ = write!(t, "\nscreen {} x {} at {}, {}, scaled {} %{}", r.right - r.left, r.bottom - r.top, r.left, r.top, dpi * 100 / 96, if d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 { ", HDR" } else { "" });
             }
         }
     }
@@ -63,13 +81,39 @@ pub fn ahead_of_utc_ms() -> i64 {
 
 /// How long this program has kept a core busy in all, in milliseconds, and its memory in bytes.
 pub fn load() -> (u64, u64) {
+    // SAFETY: a plain call.
+    load_of(unsafe { GetCurrentProcess() })
+}
+/// The same of one of the processes that Windows' browser has for this program's page. No other number is ever handed in here.
+pub fn load_of_page(id: u32) -> Option<(u64, u64)> {
+    // SAFETY: a process of our own browser, only asked how much it uses, and closed again.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let l = load_of(p);
+        let _ = CloseHandle(p);
+        Some(l)
+    }
+}
+/// How much of the PC's memory all programs together use, in percent.
+pub fn memory_used() -> u32 {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a plain call.
+    let _ = unsafe { GlobalMemoryStatusEx(&mut m) };
+    m.dwMemoryLoad
+}
+/// How many bytes can still be written where this folder lies.
+pub fn free(at: &std::path::Path) -> Option<u64> {
+    let mut n = 0;
+    // SAFETY: `n` is a place to write to.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(at), Some(&mut n), None, None) }.ok().map(|()| n)
+}
+fn load_of(p: HANDLE) -> (u64, u64) {
     let [mut a, mut b, mut kernel, mut user] = [FILETIME::default(); 4];
     let mut m = PROCESS_MEMORY_COUNTERS::default();
-    // SAFETY: plain calls about this process itself.
+    // SAFETY: plain calls with places to write to.
     unsafe {
-        let me = GetCurrentProcess();
-        let _ = GetProcessTimes(me, &mut a, &mut b, &mut kernel, &mut user);
-        let _ = GetProcessMemoryInfo(me, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+        let _ = GetProcessTimes(p, &mut a, &mut b, &mut kernel, &mut user);
+        let _ = GetProcessMemoryInfo(p, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
     }
     let ms = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000;
     (ms(kernel) + ms(user), m.WorkingSetSize as u64)
@@ -125,9 +169,11 @@ pub fn window(of: isize) -> String {
     let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: plain calls.
     let dpi = unsafe { let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i); GetDpiForWindow(h) };
+    // While a program has the screen for itself Windows shows nothing above it.
+    let alone = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState() }.is_ok_and(|s| s == windows::Win32::UI::Shell::QUNS_RUNNING_D3D_FULL_SCREEN);
     let r = i.rcMonitor;
     let whole = (at.x, at.y, at.right(), at.bottom()) == (r.left, r.top, r.right, r.bottom);
-    format!("{} x {} at {}, {}, {} of a screen of {} x {}, scaled {} %", at.w, at.h, at.x, at.y, if whole { "all" } else { "a part" }, r.right - r.left, r.bottom - r.top, dpi * 100 / 96)
+    format!("{} x {} at {}, {}, {} of a screen of {} x {}, scaled {} %{}", at.w, at.h, at.x, at.y, if whole { "all" } else { "a part" }, r.right - r.left, r.bottom - r.top, dpi * 100 / 96, if alone { ", a full screen of its own" } else { "" })
 }
 
 /// Shows a file in its folder.

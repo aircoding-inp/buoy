@@ -1,5 +1,6 @@
-//! What there is to collect. 17173 has some sixty kinds, by numbers that all begin alike; those of which it has only a few are one here.
-//! Left out is what cannot be collected (ways to travel, people, tasks of several steps), what nobody has sorted, and 猫戏: see plugin.toml.
+//! What there is to collect. 17173 has some sixty kinds, by numbers that all begin alike; those of which it has only a few are one here. The makers' map
+//! has some of them, by the same names.
+//! Left out are only people and the single steps of tasks.
 
 /// Which of 17173's it is; what it is called here, by what name and in which group; and the picture 17173 has for it.
 pub struct Kind { pub of: &'static [u64], pub id: &'static str, pub name: &'static str, pub group: &'static str, pub icon: u64 }
@@ -8,6 +9,9 @@ pub const BASE: u64 = 17_310_010_000;
 pub const CHEST: &str = "chest";
 pub const CAVE: &str = "chest-below";
 pub const ODDITY: &str = "oddity";
+/// To travel, and what players did not know where to put: these two are switched off until he wants them.
+pub const WAY: &str = "waypoint";
+pub const UNSORTED: &str = "unsorted";
 const fn kind(of: &'static [u64], id: &'static str, name: &'static str, group: &'static str) -> Kind { Kind { of, id, name, group, icon: of[0] } }
 pub static KINDS: &[Kind] = &[
     kind(&[6, 103], CHEST, "宝箱", "宝箱"),
@@ -41,11 +45,21 @@ pub static KINDS: &[Kind] = &[
     kind(&[95], "hero", "四海豪客", "雅趣"),
     Kind { icon: 0, ..kind(&[91], "riddle", "射覆", "雅趣") },
     Kind { icon: 0, ..kind(&[98], "dog", "犬戏", "雅趣") },
+    kind(&[4], "cat-play", "猫戏", "雅趣"),
     Kind { icon: 0, ..kind(&[89, 93, 96, 97, 99, 100, 101, 104, 105, 106, 107], "others", "其他玩法", "雅趣") },
+    kind(&[83], WAY, "传送点", "探索"),
+    kind(&[88], UNSORTED, "其他", "其他"),
 ];
-pub fn of(category: u64) -> Option<&'static Kind> {
-    let n = category.checked_sub(BASE)?;
-    KINDS.iter().find(|k| k.of.contains(&n))
+const LEFT: [(u64, &str, &str); 2] = [(84, "万事知", "a step of a task"), (81, "江湖故人", "people")];
+/// Two numbers were typed wrong: the titles of the 17 and the 8 places that have them say what they are.
+const MISTYPED: [(u64, u64); 2] = [(173_100_100_592, BASE + 9), (17_310_013_036, BASE + 84)];
+/// Why this one is not on the map, by what it is called.
+pub fn left(name: &str) -> Option<&'static str> { LEFT.iter().find(|l| l.1 == name).map(|l| l.2) }
+/// Or what it is called and why it is not on the map. One that nobody has seen yet is there with the unsorted.
+pub fn of(category: u64) -> Result<&'static Kind, (&'static str, &'static str)> {
+    let n = MISTYPED.iter().find(|m| m.0 == category).map_or(category, |m| m.1).wrapping_sub(BASE);
+    if let Some(l) = LEFT.iter().find(|l| l.0 == n) { return Err((l.1, l.2)) }
+    Ok(KINDS.iter().find(|k| k.of.contains(&n)).unwrap_or(&KINDS[KINDS.len() - 1]))
 }
 
 /// The oddities: what players write of one, what it is called, and how it is caught where guides agree on that.
@@ -67,3 +81,16 @@ const ODDITIES: [(&[&str], &str, &str); 22] = [
 fn oddity(title: &str, said: &str) -> (&'static str, &'static str) { ODDITIES.iter().find(|w| w.0.iter().any(|t| title.contains(t) || said.contains(t))).map_or(("", ""), |w| (w.1, w.2)) }
 pub fn species(title: &str, said: &str) -> &'static str { oddity(title, said).0 }
 pub fn way(title: &str, said: &str) -> &'static str { oddity(title, said).1 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_kind_is_lost_in_silence() {
+        assert_eq!(of(173_100_100_592).ok().map(|k| k.name), Some("不平事"));
+        assert_eq!(of(17_310_013_036).err().map(|l| l.0), Some("万事知"));
+        for unknown in [0, BASE + 500, u64::MAX] { assert_eq!(of(unknown).ok().map(|k| k.id), Some(UNSORTED), "{unknown}"); }
+        assert_eq!(of(BASE + 4).ok().map(|k| k.name), Some("猫戏"));
+    }
+}

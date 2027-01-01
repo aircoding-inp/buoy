@@ -146,8 +146,8 @@ const TILES: usize = 4096;
 /// Pixels of a sheet laid from tiles: they are all kept, as its author has chosen how fine they are.
 const LARGEST: usize = 32 << 20;
 
-/// `find`: where these files are, asked for all together, so that all that are missing come.
-pub fn open(files: &[String], find: impl Fn(&[String]) -> Vec<Result<Where, Miss>>) -> Result<Vec<Sheet>, String> {
+/// `find`: where these files are, asked for all together, so that all that are missing come. `spoilt` hears of each that is there and is no picture.
+pub fn open(files: &[String], find: impl Fn(&[String]) -> Vec<Result<Where, Miss>>, spoilt: &(dyn Fn(&str) + Sync)) -> Result<Vec<Sheet>, String> {
     let mut found: HashMap<String, Result<Where, Miss>> = files.iter().cloned().zip(find(files)).collect();
     let read = |found: &HashMap<String, Result<Where, Miss>>, f: &str| match found.get(f) { Some(Ok(w)) => w.read().map_err(|e| format!("{f}: {e}")), Some(Err(m)) => Err(m.clone().why()), None => Err(format!("{f}: not asked for")) };
     let plans = files.iter().map(|f| {
@@ -175,7 +175,7 @@ pub fn open(files: &[String], find: impl Fn(&[String]) -> Vec<Result<Where, Miss
     let mut by: HashMap<&str, usize> = HashMap::new();
     for l in layers() { *uses.entry(&l.file).or_default() += 1; let n = by.entry(&l.file).or_insert(usize::MAX); *n = (*n).min(if l.curve.is_empty() { l.per as usize } else { 1 }); }
     let by = |f: &str| by.get(f).copied().filter(|n| *n >= SMALLER).unwrap_or(1);
-    let gray = |f: &str| read(&found, f).and_then(|b| Gray::read(&b, by(f)).map_err(|e| format!("{f}: {e}")));
+    let gray = |f: &str| read(&found, f).and_then(|b| Gray::read(&b, by(f)).map_err(|e| { spoilt(f); format!("{f}: {e}") }));
     let mut kept: HashMap<&str, Gray> = HashMap::new();
     files.iter().zip(&plans).map(|(f, plan)| {
         let Some(plan) = plan else { return gray(f)?.sheet().ok_or(format!("{f}: an empty picture")) };
@@ -254,21 +254,28 @@ mod tests {
     fn all_that_is_missing_is_asked_for() {
         let asked = std::cell::RefCell::new(vec![]);
         let plan: std::sync::Arc<[u8]> = br#"{"layers":[{"file":"a.png","light":0.5},{"file":"b.png"}]}"#.as_slice().into();
-        let r = open(&["s.json".into()], |names| names.iter().map(|n| { asked.borrow_mut().push(n.clone()); if n == "s.json" { Ok(Where::Bytes(plan.clone())) } else { Err(Miss::Nowhere(format!("no {n}"))) } }).collect());
+        let r = open(&["s.json".into()], |names| names.iter().map(|n| { asked.borrow_mut().push(n.clone()); if n == "s.json" { Ok(Where::Bytes(plan.clone())) } else { Err(Miss::Nowhere(format!("no {n}"))) } }).collect(), &|_| ());
         assert_eq!((r.unwrap_err(), asked.into_inner()), ("no a.png".to_string(), vec!["s.json".to_string(), "a.png".into(), "b.png".into()]));
         // Tiles: as large as said, what lies nowhere is not there, and one that cannot be had is a gap if gaps may be.
         let tile = |v: u8| Where::Bytes(crate::picture::Image { w: 2, h: 2, rgba: [v, v, v, 255].repeat(4) }.png().unwrap().into());
         let tiles = |gaps: bool| open(&["m.json".into()], |names| names.iter().map(|n| match n.as_str() {
             "m.json" => Ok(Where::Bytes(format!(r#"{{"size":[6,2],"gaps":{gaps},"layers":[{{"file":"a"}},{{"file":"b","x":-2}},{{"file":"c","x":-4}}]}}"#).as_bytes().into())),
             "a" => Ok(tile(100)), "c" => Ok(tile(200)), _ => Err(Miss::Failed("no b".into(), Default::default())),
-        }).collect());
+        }).collect(), &|_| ());
         assert_eq!(tiles(false).unwrap_err(), "no b");
         assert_eq!(tiles(true).unwrap()[0].size(), (6.0, 2.0));
         // Where nothing is laid it is as bright as said, and what is darker or brighter than the levels becomes black or white.
-        let r = open(&["m.json".into()], |names| names.iter().map(|n| if n == "a" { Ok(tile(150)) } else { Ok(Where::Bytes(br#"{"size":[3,2],"ground":60,"levels":[100,200],"layers":[{"file":"a"}]}"#.as_slice().into())) }).collect()).unwrap();
+        let r = open(&["m.json".into()], |names| names.iter().map(|n| if n == "a" { Ok(tile(150)) } else { Ok(Where::Bytes(br#"{"size":[3,2],"ground":60,"levels":[100,200],"layers":[{"file":"a"}]}"#.as_slice().into())) }).collect(), &|_| ()).unwrap();
         // 0 would mean that nothing is there.
         assert_eq!(r[0].finest(), [127, 127, 1, 127, 127, 1]);
-        let bad = open(&["s.json".into()], |names| names.iter().map(|_| Ok(Where::Bytes(br#"{"layers":[{"file":"a","per":0}]}"#.as_slice().into()))).collect());
+        let bad = open(&["s.json".into()], |names| names.iter().map(|_| Ok(Where::Bytes(br#"{"layers":[{"file":"a","per":0}]}"#.as_slice().into()))).collect(), &|_| ());
         assert!(bad.unwrap_err().contains("above 0"));
+        // One that is there and is no picture is named, also where it may be a gap.
+        for gaps in [false, true] {
+            let heard = std::sync::Mutex::new(vec![]);
+            let plan = format!(r#"{{"size":[4,2],"gaps":{gaps},"layers":[{{"file":"a"}},{{"file":"b","x":-2}}]}}"#);
+            let r = open(&["m.json".into()], |names| names.iter().map(|n| Ok(match n.as_str() { "a" => tile(150), "b" => Where::Bytes(b"RIFF half of it".as_slice().into()), _ => Where::Bytes(plan.as_bytes().into()) })).collect(), &|f| heard.lock().unwrap().push(f.to_string()));
+            assert_eq!((r.is_ok(), heard.into_inner().unwrap()), (gaps, vec!["b".to_string()]));
+        }
     }
 }

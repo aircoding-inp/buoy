@@ -61,7 +61,7 @@ fn what_breaks_comes_back_later_each_time() {
     assert_eq!(all.len(), 6, "{all:#?}");
     for (l, s) in all.iter().zip([2, 10, 30, 120, 600]) { assert!(l.ends_with(&format!("; begins again in {s} s")), "{l}"); }
     assert!(all[5].ends_with("; does not begin again by itself"));
-    assert_eq!(says(&b), ["指引出错了"]);
+    assert_eq!(says(&b), ["指引已停止"]);
     // The player begins it again: it has all its tries. And whoever ran well for a while has them too.
     b.host.hub().set_setting("unruly", "act", "panic").unwrap();
     b.host.add(&f.0).unwrap();

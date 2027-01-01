@@ -1,0 +1,57 @@
+# commons.py, walked.py, look.*, numbers.json, words.txt and the page's signs.js lie in /opt/buoy-commons. What it keeps is /var/lib/buoy-commons, what
+# everybody may read /var/lib/buoy-commons-public, and nginx reads that alone. The list of refused words that counts is words.txt in what it keeps,
+# made from the one in /opt when there is none.
+[Unit]
+Description=Signs, comments, routes, maps and ways of players of Buoy
+After=network.target
+
+[Service]
+User=buoy-commons
+Group=buoy-commons
+LoadCredential=key:/etc/buoy-commons/key
+LoadCredential=password:/etc/buoy-commons/password
+LoadCredential=seal.pem:/etc/buoy-commons/seal.pem
+# Empty as long as there is no checker.
+LoadCredential=check:/etc/buoy-commons/check
+ExecStart=/usr/bin/python3 -I -B /opt/buoy-commons/commons.py serve /var/lib/buoy-commons /var/lib/buoy-commons-public /opt/buoy-commons/numbers.json /opt/buoy-commons/signs.js ${CREDENTIALS_DIRECTORY} 17872 17873
+Restart=on-failure
+RestartSec=5
+StateDirectory=buoy-commons
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/buoy-commons-public
+UMask=0077
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=48
+CPUQuota=50%
+Nice=10
+LimitCORE=0
+StandardOutput=null
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

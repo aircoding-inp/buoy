@@ -12,6 +12,8 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 const RECORD: &str = "data/games/silver/collect";
+/// Where all of it lies once a program of today has run there.
+fn kept(home: &Path) -> std::path::PathBuf { let new = home.join("data/plugins/place-collect"); if new.exists() { new } else { home.join("data/games/silver") } }
 
 /// A folder as a program leaves it: a game with these places, and what is collected of them.
 fn left(home: &Path, collect: &Folder, places: &[&str], got: &[&str]) {
@@ -23,6 +25,7 @@ fn left(home: &Path, collect: &Folder, places: &[&str], got: &[&str]) {
     put("plugins/place/plugin.toml", toml.as_bytes());
     for (from, to) in [(&place, "place"), (collect, "collect")] { put(&format!("plugins/{to}/plugin.wasm"), &std::fs::read(from.0.join("plugin.wasm")).unwrap()); }
     put("plugins/collect/plugin.toml", &std::fs::read(collect.0.join("plugin.toml")).unwrap());
+    installed(home, &["place", "collect"]);
     let list = json!({
         "charts": [{ "id": "surface", "picture": "surface.json" }], "kinds": [{ "id": "chest", "name": "木箱", "group": "宝箱", "image": "chest.png" }], "areas": [{ "id": "tower", "name": "塔", "shape": [[0, 0], [100, 0], [100, 100], [0, 100]] }],
         "progress": { "head": { "__scheme": "v1" }, "same": { "OLD": "P3" } },
@@ -37,7 +40,8 @@ fn left(home: &Path, collect: &Folder, places: &[&str], got: &[&str]) {
     }
 }
 
-/// Runs the program there until the page shows that so many are collected, and does this. What it has said by then.
+/// Runs the program there until the page shows that so many are collected, does this if there is something to do (else the page may
+/// never show that number: what is joined comes at once), and goes on until it shows `till`. What it has said by then.
 fn run(home: &Path, number: u64, then: &[Value], till: u64) -> Vec<String> {
     let ((out, news), (send, line)) = (channel(), channel());
     let (plugins, data) = (home.join("plugins"), home.join("data"));
@@ -45,7 +49,7 @@ fn run(home: &Path, number: u64, then: &[Value], till: u64) -> Vec<String> {
     let thread = std::thread::spawn(move || {
         let screen = Screen::new((1920, 1080), Box::new(|_, _| [90; 3]));
         let (p, l) = Program::new(Around {
-            plugins, data, shelf: Shelf::default(), guides: Default::default(), overlay: false, journal, reveal: Box::new(|_| {}), source: Box::new(move |_, _| Box::new(screen.clone())), there: Box::new(|all| vec![false; all.len()]),
+            plugins, data, shelf: Shelf::default(), guides: Default::default(), overlay: false, journal, show: Box::new(|| ()), reveal: Box::new(|_| {}), source: Box::new(move |_, _| Box::new(screen.clone())), there: Box::new(|all| vec![false; all.len()]), front: Box::new(|_| None), pad: Box::new(|| None),
             shop: buoy::shop::Address { urls: vec![], branch: "main", key: [b'0'; 64] }, community: None, program: None, phone: false, again: Box::new(|| Ok(())), net: Box::new(|| Ok(Box::new(Web::default()))), out: Box::new(move |t| { let _ = out.send(t); }),
         });
         send.send(l).unwrap();
@@ -53,7 +57,7 @@ fn run(home: &Path, number: u64, then: &[Value], till: u64) -> Vec<String> {
     });
     let line = line.recv().unwrap();
     for m in [Msg::Window(true), Msg::Do(json!({ "do": "hello" })), Msg::Do(json!({ "do": "enter", "game": "silver" }))] { line.tell(m); }
-    let (begun, mut said, mut last, mut then) = (Instant::now(), vec![], Value::Null, Some(then));
+    let (begun, mut said, mut last, mut then) = (Instant::now(), vec![], Value::Null, Some(then).filter(|t| !t.is_empty()));
     let mut quiet = None;
     // A while longer than it takes: nothing may come after.
     while quiet.is_none_or(|q: Instant| q.elapsed() < Duration::from_millis(700)) {
@@ -62,7 +66,7 @@ fn run(home: &Path, number: u64, then: &[Value], till: u64) -> Vec<String> {
             last = serde_json::from_str(&t).unwrap();
             if let Some(s) = last["says"][1].as_str().map(str::to_string).filter(|s| !s.is_empty() && said.last() != Some(s)) { said.push(s); }
         }
-        let n = last["open"]["plugins"].as_array().and_then(|a| a.iter().find(|p| p["id"] == "collect")).and_then(|p| p["choice"]["number"][0].as_u64());
+        let n = last["open"]["plugins"][0]["parts"].as_array().and_then(|a| a.iter().find(|p| p["id"] == "collect")).and_then(|p| p["choice"]["number"][0].as_u64());
         if then.is_some() && n == Some(number) { for v in then.take().unwrap() { line.tell(Msg::Do(v.clone())); } }
         if then.is_none() && n == Some(till) { quiet.get_or_insert_with(Instant::now); } else { quiet = None; }
     }
@@ -70,8 +74,14 @@ fn run(home: &Path, number: u64, then: &[Value], till: u64) -> Vec<String> {
     thread.join().unwrap();
     said
 }
-fn got(home: &Path) -> Vec<String> { serde_json::from_slice(Store::open(home.join(RECORD).join("store.bin")).unwrap().0.get("got").unwrap()).unwrap() }
-fn joined(home: &Path) -> Value { serde_json::from_slice(&std::fs::read(home.join(RECORD).join("joined.json")).unwrap()).unwrap() }
+/// The same as the plugin kept it itself until 0.3.14.
+fn before(home: &Path) -> Vec<String> { serde_json::from_slice(Store::open(home.join(RECORD).join("store.bin")).unwrap().0.get("got").unwrap()).unwrap() }
+/// What the host's record says is collected, by name.
+fn got(home: &Path) -> Vec<String> {
+    let v: Value = serde_json::from_slice(&std::fs::read(kept(home).join("me/record/a1.json")).unwrap()).unwrap();
+    v["places"].as_object().unwrap().iter().filter(|p| p.1.as_array().unwrap().last().unwrap()[0] == "got").map(|p| p.0.clone()).collect()
+}
+fn joined(home: &Path) -> Value { serde_json::from_slice(&std::fs::read(kept(home).join("collect/joined.json")).unwrap()).unwrap() }
 fn start(own: &Path, fixed: &Path) { drop(home::settle(own, Some(fixed.into()), |_| false, || ()).unwrap().unwrap()); }
 
 #[test]
@@ -90,15 +100,15 @@ fn what_another_folder_had_more_is_collected_once() {
     assert_eq!(got(&fixed)[..4], ["P1", "P2", "P3", "P4"].map(String::from));
     assert_eq!(joined(&fixed)["add"], json!({}));
     // Taken back stays taken back, whichever folder the program is started in, and nothing more is said.
-    let back = json!({ "do": "page", "plugin": "collect", "id": "back", "value": { "ids": ["P2", "P4"] } });
-    run(&fixed, 4, &[back], 2);
+    let back = ["P2", "P4"].map(|i| json!({ "do": "page", "in": "place-collect", "plugin": "collect", "id": "mark", "value": { "id": i, "got": false } }));
+    run(&fixed, 4, &back, 2);
     for own in [&a, &b] { start(own, &fixed); }
     assert_eq!(run(&fixed, 2, &[], 2), [""; 0]);
     // The old program has gone on there.
     left(&b, &collect, &places, &["P2", "OLD", "P4", "P6"]);
     start(&b, &fixed);
     assert_eq!(run(&fixed, 2, &[], 3), ["并入了原来的 1 处收集记录"]);
-    assert_eq!(got(&b), ["P2", "OLD", "P4", "P6"]);
+    assert_eq!(before(&b), ["P2", "OLD", "P4", "P6"]);
 }
 
 /// A file that the plugin refuses: it waits, and the player is told nothing he could not make sense of.
@@ -113,4 +123,24 @@ fn what_the_plugin_does_not_take_waits() {
     let waits = joined(&fixed);
     assert_eq!(run(&fixed, 1, &[], 1), [""; 0]);
     assert!(joined(&fixed) == waits && waits["add"]["X1"] == true);
+}
+
+/// What was handed over waits until the host's record is on the disk, not only the plugin's own store.
+#[test]
+fn what_is_not_on_the_disk_yet_waits() {
+    let (collect, pc) = (plugin("collect"), Folder::new("unwritten"));
+    let [a, b, fixed] = ["a", "b", "fixed"].map(|f| pc.0.join(f));
+    left(&a, &collect, &["P1", "P2"], &["P1"]);
+    left(&b, &collect, &["P1", "P2"], &["P2"]);
+    start(&a, &fixed);
+    run(&fixed, 1, &[], 1);
+    start(&b, &fixed);
+    // Where the new one would be written first.
+    let stands = kept(&fixed).join("me/record/a1.new");
+    std::fs::create_dir(&stands).unwrap();
+    run(&fixed, 1, &[], 2);
+    std::fs::remove_dir(&stands).unwrap();
+    assert_eq!((got(&fixed), joined(&fixed)["add"]["P2"].clone()), (vec!["P1".to_string()], json!(true)));
+    run(&fixed, 1, &[], 2);
+    assert_eq!((got(&fixed), joined(&fixed)["add"].clone()), (vec!["P1".to_string(), "P2".to_string()], json!({})));
 }

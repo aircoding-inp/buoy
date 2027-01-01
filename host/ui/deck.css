@@ -1,0 +1,62 @@
+/* 插件: thick cards in one long box. deck.js reckons where each stands and draws what is thick or soft; --x, --y, --w and --h are the foot and the size of
+   the chosen card, --sp the ground of the names, --rim its white edge, --rd its corners. The ground of all light pages is in stage.css. */
+.deck .scene{--ma:21%;--mc:46%;--mt:70%;--mb:79%}.deck.sole .scene{--mt:86%;--mb:99%}.tall .deck .scene{--mt:47%;--mb:70%}
+.tall .deck.finds .scene::after{height:23%;background:linear-gradient(180deg,rgb(var(--pa)/.96) 20%,rgb(var(--pa)/.84) 54%,rgb(var(--pa)/0))}
+.kbx,.kfo,.kfo canvas,.ksd,.ktg,.klp,.kas,.kfc,.kin,.kfu,.kpc,.kgr,.krs,.kbk,.kad{position:absolute}
+.kbx{top:0;pointer-events:none}
+.deck .kro,.deck .kro *{touch-action:none}
+.kro{position:absolute;top:0;right:0;bottom:0;left:0;z-index:1}
+.kro>*{transform-origin:0 0}.kfo{left:0;top:0;pointer-events:none}.kfo canvas{left:0;top:0;width:100%;height:100%}.kli{opacity:0;transition:opacity .3s}.kfo.on .kli{opacity:1}
+.moves .cd,.moves .kfo,.moves .ksd,.moves .ktg{will-change:transform}
+.deck .cd{left:0;top:0;width:var(--w);height:var(--h);color:rgb(var(--in))}
+.cd.big.gone1::after{content:"";position:absolute;top:0;right:-16px;bottom:0;width:30px}
+.kup{position:absolute;top:0;right:0;bottom:0;left:0;transition:transform .22s var(--e)}
+.ksd{left:calc(var(--w) - var(--rd));top:-20px;width:calc(var(--rd) + 110px);height:calc(var(--h) + 40px);transform-origin:0 0;pointer-events:none}
+/* on a phone he looks down on it, and sees its top */
+.tall .kup::before{content:"";position:absolute;left:calc(var(--rd)*1.15);right:var(--rd);top:-2.6px;height:8px;border-radius:8px 0 0 0;background:var(--sc)}
+/* the face: a white rim, the picture, and at the right the paper on which the name stands */
+.kfc{top:0;right:0;bottom:0;left:0;overflow:hidden;border-radius:var(--rd) var(--rd) 0 0;background:linear-gradient(160deg,#fff,rgb(var(--pa)) 60%,rgb(var(--pb)))}
+.kin{top:var(--rim);right:var(--rim);bottom:0;left:var(--rim);border-radius:calc(var(--rd) - var(--rim)) calc(var(--rd) - var(--rim)) 0 0;overflow:hidden}
+.kpc{top:0;left:0;width:100%;height:100%;object-fit:cover;background:50% 50%/cover no-repeat}.kgr{top:0;right:0;bottom:0;width:calc(var(--sp)*1.62)}
+.cd:not(.on):not(.glass) .kpc{filter:saturate(.8) brightness(1.25);opacity:.5}
+.glass .kfc{background:rgb(var(--pa)/.74);box-shadow:inset 0 0 0 1.6px #fff}.glass .kin .kpc{opacity:.42;filter:saturate(.75) brightness(1.3)}.glass .kgr{opacity:.8}.knw .kfc{background:rgb(var(--pa)/.88)}
+/* it takes its colour from below as it comes */
+.kfu{top:0;right:0;bottom:0;left:0;background:#fff;-webkit-clip-path:inset(var(--l) 0 0 0);clip-path:inset(var(--l) 0 0 0);transition:clip-path .4s}.glass .kfu .kpc{opacity:1;filter:none}.glass .kfu .kgr{opacity:1}
+.kfc s{position:absolute;left:0;right:0;top:0;height:4px;margin-top:-2px;transform:translateY(var(--l));background:#fff;box-shadow:0 0 16px 6px rgba(255,255,255,.85);transition:transform .4s}
+.kfc>b{position:absolute;right:4px;top:var(--nt);width:var(--sp);display:flex;align-items:center;writing-mode:vertical-rl;font-weight:900;line-height:1;letter-spacing:.05em;white-space:nowrap}
+.kfc>em{position:absolute;right:12px;bottom:38px;width:68px;border-radius:20px;background:var(--go);font-style:normal;font-weight:900;font-size:27px;line-height:40px;text-align:center}.mid .kfc>em,.mute .kfc>em{display:none}
+.krs{left:0;right:0;bottom:0;height:12%;border-bottom:4px solid #fff;background:linear-gradient(0deg,var(--go),rgba(255,255,255,0));opacity:0;transition:opacity .3s}.on .krs{opacity:.9}
+.ktg{pointer-events:none}
+/* what one by somebody else is and does slides up out of the slot, beside its name */
+.kbk{left:var(--rim);right:calc(var(--sp) + 4px);bottom:0;padding:22px 20px 24px;border-radius:20px 20px 0 0;background:rgb(var(--pa));box-shadow:0 -10px 30px rgb(var(--in)/.24);font-weight:700;font-size:15px;line-height:1.5;transform:translateY(calc(100% + 40px));transition:transform .4s var(--e);visibility:hidden}
+.shows .kbk{transform:none;visibility:visible}.kbk:empty{display:none}.kbk>*+*{margin-top:9px}.kbk h3{font-size:25px;font-weight:900;line-height:1.25;overflow-wrap:anywhere}.kbk kbd{margin-right:9px;padding:3px 9px;border-radius:7px;background:rgb(var(--in));color:#fff;font:900 14px "Noto Sans SC","Microsoft YaHei UI",sans-serif;white-space:nowrap}.kbk small{display:block;font-size:13px;line-height:1.4;opacity:.8;word-break:break-all}
+.ktg{transition:filter .2s}.shows .ktg{visibility:hidden}
+/* one that is to come in: from an address, which is written on it */
+.knw .kup{animation:rise .4s var(--e)}@keyframes rise{from{opacity:0;transform:translateY(60px)}}
+.kad{left:calc(var(--rim) + 18px);right:calc(var(--sp) + 14px);bottom:56px}.kad input{display:block;border-radius:0;width:100%;height:50px;padding:0 2px;border-bottom:3px solid rgb(var(--in));font-weight:700;font-size:18px;user-select:text;-webkit-user-select:text}.kad input::placeholder,.kas::placeholder{color:inherit;opacity:.72}.kad input:focus{box-shadow:0 3px 0 var(--go)}.kad p{margin-top:12px;font-weight:700;font-size:14px;line-height:1.45}
+/* the end of the box */
+.klp{display:flex;align-items:center;font-weight:700;font-size:17px;white-space:nowrap}.klp>*{flex:none}.klp>:last-child:not(:first-child){margin-left:auto}.klp>span{margin-left:auto;font-size:16px}.klp>span+.ib,.klp>span+.go{margin-left:18px!important}
+.klp>b{font-size:25px;font-weight:900}.klp p{flex:0 1 auto;min-width:0;margin-right:14px;font-weight:900;font-size:19px;line-height:1.35;overflow:hidden;text-overflow:ellipsis}.klp p small{display:block;font-weight:700;font-size:14px}
+/* whether it is in use is the main thing here */.klp .swt{height:46px;font-weight:900;font-size:19px}.klp .swt i{width:57px;height:32px;margin-right:12px;border-radius:16px}.klp .swt i svg{left:4px;top:4px;width:24px;height:24px}.klp .swt.on i svg{transform:translateX(25px)}
+/* above it */
+.finds .scene::after{height:19%;background:radial-gradient(190px 100px at 96% 20%,rgb(var(--pa)/.85),rgb(var(--pa)/0)),linear-gradient(180deg,rgb(var(--pa)/.94) 20%,rgb(var(--pa)/.78) 52%,rgb(var(--pa)/0))}.deck .tabs button{opacity:1}.deck .tabs small{margin-left:5px;font-size:13px}.deck .tabs:empty{display:none}.deck .tabs button{flex:none}
+.kas{left:calc(var(--pad) + var(--cl,0px));top:16px;right:200px;height:60px;z-index:21;font-weight:900;font-size:42px;caret-color:var(--go);user-select:text;-webkit-user-select:text}.kas:focus-visible{outline:0}
+
+.deck .cd:focus-visible,.deck .kad input:focus-visible{outline:0}.deck .cd:focus-visible .kfc,.deck .cd.foc .kfc{box-shadow:inset 0 0 0 4px var(--go),inset 0 0 0 6px rgb(var(--in))}
+@media(hover:hover){.deck .cd:hover .kup{transform:translateY(-7px)}.moves .cd .kup,.deck .moves .cd .kup{transform:none!important}}
+.kgo{position:absolute;left:0;top:0;width:1px;height:1px;visibility:hidden}
+/* the same card in the hand of the first page: what it says of itself stands on the paper above its picture. Of one that lies behind another the left part is
+   hidden, --cut wide: what it shows moves over, or waits until the card is taken up. */
+.hand .cd{width:var(--w);height:var(--h)}.hand .kup{-webkit-backface-visibility:hidden;backface-visibility:hidden}.hand .kfc{border-radius:var(--rd) var(--rd) 8px 8px;color:rgb(var(--in))}.hand .glass .kfc{background:rgb(var(--pa))}.hand .kfc>b{right:1px;z-index:1}
+.hand .kfc>u{position:absolute;left:0;top:0;right:0;height:98px;padding:13px 0 0 15px;background:linear-gradient(180deg,rgb(var(--pa)) 30%,rgb(var(--pa)/.86) 52%,rgb(var(--pa)/0));text-decoration:none;font-weight:900;font-size:27px;line-height:1;transition:padding .28s var(--e)}.hand .kfc>u em{font-style:normal;font-size:21px}.hand .kfc>u small{display:block;margin-top:6px;font-weight:700;font-size:14px}.hand .kfc>u:empty{display:none}
+.hand .ktg{transition:transform .28s var(--e),opacity .2s}.hand .behind:not(:hover):not(:focus-visible):not(.foc) .ktg{transform:translate(24%,16%) scale(.58)}.hand .behind:not(:hover):not(:focus-visible):not(.foc) .kfc>u{padding-left:calc(var(--cut) + 11px)}
+.hand .thin:not(:hover):not(:focus-visible):not(.foc) .ktg,.hand .thin:not(:hover):not(:focus-visible):not(.foc) .kfc>u{opacity:0}
+.hand .cd:focus-visible .kfc,.hand .cd.foc .kfc{box-shadow:0 0 0 4px var(--go)}
+/* and behind them the one that leads to their box */
+.hand .more{display:block;padding:0;border-radius:0;background:none;box-shadow:none}.hand .more .new{right:-3px;top:-5px;width:14px;height:14px}
+/* a phone */
+.tall .deck .tabs{top:66px;right:0;height:46px;padding-right:11px;overflow:auto hidden;scrollbar-width:none}.tall .deck .tabs,.tall .deck .tabs *{touch-action:pan-x}
+.tall .kas{left:20px;right:20px;top:64px;height:48px;font-size:29px}
+.tall .kfc>b{right:3px}.tall .kfc>em{right:5px;bottom:26px;width:53px;font-size:20px;line-height:32px}
+.tall .kbk{padding:16px 14px 18px;font-size:14px}.tall .kbk h3{font-size:20px}.tall .kbk kbd{font-size:13px}.tall .kad{left:20px;bottom:40px}.tall .kad input{font-size:16px}.tall .kad p{font-size:14px}
+.tall .klp .swt{font-size:18px}.tall .klp .swt i{margin-right:9px}.tall .klp>b{font-size:23px}.tall .klp p{font-size:17px;margin-right:10px}.tall .klp>span{font-size:15px}

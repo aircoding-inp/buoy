@@ -24,7 +24,7 @@ pub mod raw {
     wit_bindgen::generate!({ path: "../../interface/overlay.wit", world: "plugin", pub_export_macro: true, default_bindings_module: "buoy::raw" });
 }
 
-pub use raw::overlay::plugin::{atlas, capture, facts, overlay, page, store, timer, types};
+pub use raw::overlay::plugin::{atlas, capture, facts, overlay, keeping, page, store, timer, types};
 pub use raw::{Event, log, touch};
 pub use serde_json as json;
 pub use types::{Area, Corner, Cut, Point};
@@ -65,6 +65,15 @@ pub fn from_base64(t: &str) -> Option<Vec<u8>> {
         out.extend(&n.to_be_bytes()[1..c.len()]);
     }
     Some(out)
+}
+
+/// Whose record holds, and whether it is sure that he plays: `keeping::all` without the places, of which there may be thousands.
+pub fn playing() -> (String, bool) {
+    use std::collections::BTreeMap;
+    let all = keeping::all();
+    let v: BTreeMap<&str, &json::value::RawValue> = json::from_str(&all).unwrap_or_else(|e| { log(&format!("record: {e}")); BTreeMap::new() });
+    let of = |key: &str| v.get(key).map_or("", |v| v.get());
+    (of("account").trim_matches('"').into(), of("sure") == "true")
 }
 
 /// Makes this type the plugin.

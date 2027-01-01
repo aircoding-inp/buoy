@@ -486,6 +486,27 @@ fn where_files_are_looked_for() {
     assert!(s.b.web.0.lock().unwrap().is_empty());
 }
 
+/// He fetches a map in our window, with the game behind it or not even there: what has begun without places shows them on its page then.
+#[test]
+fn a_map_that_has_just_been_fetched_reaches_one_that_sleeps() {
+    let mut s = set("fetched");
+    s.b.screen.game(Game::Gone);
+    s.puppet("city", "gives = [\"places@1\"]");
+    s.puppet("p", "needs = [\"places@1\"]\nawake-on = [\"*:walking\"]");
+    s.b.host.step(400);
+    s.b.told("p");
+    let map = |v: &str| Some(json!({ "file": "x", "version": v }));
+    for v in ["1", "2"] {
+        s.b.fact("city", "places@1", map(v));
+        s.b.host.step(5);
+        assert_eq!(s.b.told("p"), ["fact places@1 new"]);
+    }
+    s.b.screen.game(Game::Front);
+    s.b.open("g:walking", true);
+    s.b.host.step(400);
+    assert!(!s.b.told("p").iter().any(|t| t.starts_with("fact")), "it has heard of it");
+}
+
 #[test]
 fn panels_do_not_wait_for_images() {
     let mut s = set("panels");
@@ -669,6 +690,23 @@ fn waiting_for_a_file_of_a_plugin_that_ends() {
     s.b.host.step(60_000);
     assert_eq!(files(&mut s), all.map(|n| format!("file {n} failed")));
 }
+/// The network is gone when a plugin asks, and comes back: it hears once that there is nothing, and then that the file is here.
+#[test]
+fn a_file_that_comes_after_all_is_told() {
+    let state = Folder::new("state-back");
+    let mut b = Bench::new(&state, grey().0, For::Developer, Some(BEGIN));
+    let f = act(&b, &state, "silver", "prepare", |t| t + SOURCE);
+    b.host.add(&f.0).unwrap();
+    b.host.step(10);
+    b.told("silver");
+    b.key("silver", "act");
+    b.host.step(60_000);
+    assert_eq!(b.told("silver"), ["key act", "file missing.bin failed"]);
+    b.web.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    b.host.step(60_000);
+    assert_eq!(b.told("silver"), ["file missing.bin here"]);
+}
+
 /// The publisher's list could not be had at first, and the reader has a source of its own that the player has not agreed to.
 #[test]
 fn a_list_that_failed_once() {
@@ -677,7 +715,7 @@ fn a_list_that_failed_once() {
     impl Net for Late { fn get(&self, url: &str, _: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { let mut s = self.0.lock().unwrap(); s.1 += 1; if !s.0 { return Err("no network".into()); } Ok(if url.ends_with("files.txt") { b"1.jpg\tp/1.jpg\n".to_vec() } else { vec![7] }) } }
     let (state, p, q) = (Folder::new("state-late"), Folder::new("p"), Folder::new("q"));
     let net = Late(Arc::new(Mutex::new((false, 0))));
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), ours: None, chosen: Default::default(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: ["p".to_string()].into(), ours: true, chosen: Default::default(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", &format!("gives = [\"items@1\"]\n{SOURCE}")), &p.0).unwrap();
     host.puppet(&toml("q", &format!("needs = [\"items@1\"]\n{SOURCE}")), &q.0).unwrap();
@@ -735,7 +773,7 @@ fn a_panel_shown_before_the_player_agrees() {
     s.b.host.hub().show("p", image_panel("photo", "1.jpg"));
     s.b.host.step(1000);
     assert!(s.b.web.0.lock().unwrap().is_empty());
-    s.b.host.hub().agree("p");
+    s.b.host.hub().let_fetch("p", true);
     s.b.host.step(120_000);
     assert!(s.b.host.hub().file("p", "1.jpg").is_ok(), "two minutes after the player agreed; asked of the network: {:?}", s.b.web.0.lock().unwrap());
 }
@@ -750,7 +788,7 @@ fn a_panel_whose_image_failed_once() {
     let (state, dir) = (Folder::new("state-flaky"), Folder::new("flaky"));
     dir.put("files.txt", b"1.jpg\tp/1.jpg\n");
     let net = Flaky(Arc::new(false.into()), Arc::default());
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), ours: None, chosen: BTreeMap::new(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), ours: true, chosen: BTreeMap::new(), game: None, phone: false };
     let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
     host.puppet(&toml("p", SOURCE), &dir.0).unwrap();
     host.step(10);
@@ -764,6 +802,152 @@ fn a_panel_whose_image_failed_once() {
     let done = net.1.lock().unwrap().len();
     host.step(100_000);
     assert_eq!(net.1.lock().unwrap().len(), done);
+}
+
+/// What nothing works without and did not come is missing until it comes, also after a restart, and soon it is said why.
+#[test]
+fn what_did_not_come_is_still_missing() {
+    let (state, dir) = (Folder::new("state-lacks"), Folder::new("lacks"));
+    let net = Flaky(Arc::new(false.into()), Arc::default());
+    let new = || {
+        let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::from(["p".into()]), ours: true, chosen: BTreeMap::new(), game: None, phone: false };
+        let mut host = Host::new(options, Box::new(grey().0), Box::new(net.clone()), Some(BEGIN)).unwrap();
+        let me = host.puppet(&toml("p", &format!("{SOURCE}whole = true\n")), &dir.0).unwrap();
+        (host, me)
+    };
+    let (mut host, me) = new();
+    make(&host, &me, "files.txt", Some(b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n"));
+    host.step(2_000);
+    assert_eq!((net.1.lock().unwrap().len(), host.hub().whole("p")), (2, (2, 2, None)), "both were tried just now");
+    host.step(2_000);
+    let (all, missing, why) = host.hub().whole("p");
+    assert!((all, missing) == (2, 2) && why.as_ref().is_some_and(|w| w.contains("no network")), "{all} {missing} {why:?}");
+    drop(host);
+    let (mut host, _) = new();
+    assert_eq!(host.hub().whole("p"), (2, 2, None));
+    net.0.store(true, Relaxed);
+    host.step(60_000);
+    assert_eq!(host.hub().whole("p"), (2, 0, None));
+}
+
+/// Of what is on its way counts what has come. Where nothing comes for twenty seconds it is said, and the next byte takes that back.
+#[test]
+fn servers_that_say_nothing() {
+    let mut s = set("silent");
+    let me = s.puppet("silver", &format!("{SOURCE}whole = true\n"));
+    make(&s.b.host, &me, "files.txt", Some(b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n"));
+    let mut h = s.b.host.hub();
+    let (one, two) = (h.fetch().unwrap(), h.fetch().unwrap());
+    let silence = Some("the servers say nothing".to_string());
+    h.now += 19_000;
+    assert_eq!((h.whole("silver"), h.coming_of("silver").len()), ((2, 2, None), 0));
+    h.now += 2_000;
+    assert_eq!(h.whole("silver").2, silence);
+    h.comes(&one.to, 700);
+    // Another server begins with it from the front.
+    h.comes(&one.to, 100);
+    assert_eq!((h.whole("silver").2, h.coming_of("silver")), (None, [(one.to.clone(), 700)].into()));
+    h.now += 21_000;
+    assert_eq!(h.whole("silver").2, silence);
+    buoy::files::put(&one.to, b"x").unwrap();
+    h.fetched(&one, Ok(()));
+    assert_eq!((h.whole("silver"), h.coming_of("silver").len()), ((2, 1, None), 0));
+    h.now += 1_000;
+    h.fetched(&two, Err("no network".into()));
+    assert_eq!(h.whole("silver"), (2, 1, None), "a moment ago something came");
+    h.now += 2_500;
+    assert_eq!(h.whole("silver"), (2, 1, Some("no network".into())));
+}
+
+/// A player wants all photos of a map before he goes where his network is bad: they come after what the game needs just now, he sees which
+/// did not come and tries them again at once, and what he takes away is fetched again for whoever shows it.
+#[test]
+fn all_of_a_source_as_the_player_asks() {
+    let mut s = set("stock");
+    let me = s.puppet("silver", &format!("{SOURCE}name = \"照片\"\n"));
+    s.puppet("q", SOURCE);
+    make(&s.b.host, &me, "files.txt", Some(b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n3.jpg\tp/3.jpg\n4.jpg\tp/4.jpg\n"));
+    s.b.host.step(10);
+    s.b.told("silver");
+    let mut h = s.b.host.hub();
+    h.options.agreed.insert("q".into());
+    let stock = |h: &mut buoy::hub::Hub, of: &str| { let d = h.data(of); assert_eq!(d.len(), 1); (d[0].all, d[0].here, d[0].failed, d[0].busy) };
+    let name = |f: &buoy::files::Far| f.to.file_name().unwrap().to_str().unwrap().to_string();
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 0, 0, false));
+    assert!(h.want_data("silver", "地图", false).is_err(), "no source is called so");
+    assert_eq!(h.want_data("silver", "照片", false), Ok(4));
+    // The game shows the third now: it does not wait for the two before it.
+    assert!(h.ask_file("silver", "3.jpg").is_err());
+    let all: Vec<_> = std::iter::from_fn(|| h.fetch()).collect();
+    assert_eq!(all.iter().map(name).collect::<Vec<_>>(), ["3.jpg", "1.jpg", "2.jpg", "4.jpg"]);
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 0, 0, true));
+    for f in &all[..3] { buoy::files::put(&f.to, b"xx").unwrap(); h.fetched(f, Ok(())); }
+    h.fetched(&all[3], Err("no network".into()));
+    assert_eq!((stock(&mut h, "silver"), h.data("silver")[0].bytes), ((Some(4), 3, 1, false), 6));
+    // Again: the one that did not come, now and not when its next try is due; nothing else.
+    assert_eq!(h.want_data("silver", "照片", true), Ok(1));
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 3, 0, true));
+    let again = h.fetch().unwrap();
+    assert!(name(&again) == "4.jpg" && h.fetch().is_none());
+    h.fetched(&again, Err("no network".into()));
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 3, 1, false));
+    // What he no longer wants is not asked for; nor what a plugin may no longer fetch.
+    assert_eq!(h.want_data("silver", "照片", false), Ok(1));
+    h.stop_data("silver", "照片");
+    assert!(h.fetch().is_none() && !stock(&mut h, "silver").3);
+    assert_eq!(h.want_data("silver", "照片", false), Ok(1));
+    h.let_fetch("silver", false);
+    assert!(h.fetch().is_none() && h.want_data("silver", "照片", false).is_err());
+    h.let_fetch("silver", true);
+
+    // He takes them away while the game shows one: that one is fetched again, and the plugin hears that it is here.
+    h.show("silver", image_panel("a", "1.jpg"));
+    assert_eq!(h.drop_data("silver", "照片"), Ok((3, 6)));
+    assert!(!all[0].to.exists() && !all[1].to.exists());
+    let back = h.fetch().unwrap();
+    assert!(name(&back) == "1.jpg" && h.fetch().is_none());
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 0, 0, false));
+    buoy::files::put(&back.to, b"xx").unwrap();
+    h.fetched(&back, Ok(()));
+    assert_eq!(stock(&mut h, "silver"), (Some(4), 1, 0, false));
+
+    // Where nobody has the list yet it comes first, and then what it names.
+    assert_eq!((stock(&mut h, "q"), h.want_data("q", "", false)), ((None, 0, 0, false), Ok(1)));
+    let list = h.fetch().unwrap();
+    assert!(name(&list) == "files.txt" && h.fetch().is_none() && stock(&mut h, "q") == (None, 0, 0, true));
+    buoy::files::put(&list.to, b"a.jpg\tp/a.jpg\nb.jpg\tp/b.jpg\n").unwrap();
+    h.fetched(&list, Ok(()));
+    assert_eq!(stock(&mut h, "q"), (Some(2), 0, 0, true));
+    assert_eq!(std::iter::from_fn(|| h.fetch()).map(|f| name(&f)).collect::<Vec<_>>(), ["a.jpg", "b.jpg"]);
+    drop(h);
+    s.b.host.step(10);
+    assert_eq!(s.b.told("silver"), ["file 3.jpg here", "file 1.jpg here"], "what it asked for, and what it shows after it was taken away");
+}
+
+/// A file that its plugin cannot read is fetched again, and the plugin hears when it is there; the second time the player is told. What lies
+/// in the plugin's folder is all there is of it, and stays.
+#[test]
+fn a_file_that_cannot_be_read_is_fetched_again() {
+    let mut s = set("spoilt");
+    s.dir.put("own.json", b"{");
+    let me = s.puppet("silver", &format!("{SOURCE}whole = true\n"));
+    make(&s.b.host, &me, "files.txt", Some(b"1.json\tp/1.json\n"));
+    s.b.host.step(10_000);
+    let there = |s: &Set| s.b.host.hub().whole("silver");
+    assert_eq!(there(&s), (1, 0, None));
+    s.b.host.hub().spoilt("silver", "own.json");
+    assert!(s.dir.0.join("own.json").is_file());
+    s.b.told("silver");
+    s.b.host.hub().spoilt("silver", "1.json");
+    assert_eq!(there(&s), (1, 1, None), "it is not said the first time");
+    s.b.host.step(10_000);
+    assert_eq!((s.b.told("silver"), there(&s)), (vec!["file 1.json here".to_string()], (1, 0, None)));
+    s.b.host.hub().spoilt("silver", "1.json");
+    assert_eq!(there(&s), (1, 1, Some("it cannot be read".into())));
+    s.b.host.step(60_000);
+    assert_eq!((s.b.told("silver").len(), there(&s).1), (0, 1), "the same file would come again");
+    s.b.host.step(600_000);
+    assert_eq!((s.b.told("silver"), there(&s)), (vec!["file 1.json here".to_string()], (1, 0, None)));
 }
 
 #[test]
@@ -1127,7 +1311,7 @@ fn prepare_soon_after_a_failure() {
     b.host.step(30_000);
     assert_eq!((b.told("silver"), tries(&b)), (vec!["file missing.bin failed".to_string()], before + 1));
     b.host.step(120_000);
-    assert_eq!((b.told("silver"), tries(&b)), (vec![], before + 1), "nobody waits for it any more");
+    assert_eq!((b.told("silver"), tries(&b)), (vec![], before + 5), "it goes on every half a minute, and nobody is told the same again");
 }
 
 /// "… in the lists of its data sources …; then in the same places of the publishers"
@@ -1322,6 +1506,19 @@ fn a_setting_with_choices() {
     assert_eq!(std::fs::read_to_string(s._state.0.join("p/settings.json")).unwrap().split_whitespace().collect::<String>(), r#"{"s":"b"}"#);
 }
 
+#[test]
+fn a_setting_that_could_not_be_written_is_written_later() {
+    let mut s = set("late");
+    s.puppet("p", "[[setting]]\nid = \"s\"\nname = \"s\"\ndefault = \"a\"\nchoices = [[\"a\", \"甲\"], [\"b\", \"乙\"]]");
+    // In the place of the new file.
+    let stands = s._state.0.join("p/settings.new");
+    std::fs::create_dir_all(&stands).unwrap();
+    assert!(s.b.host.hub().set_setting("p", "s", "b").is_err());
+    std::fs::remove_dir(&stands).unwrap();
+    s.b.host.step(6000);
+    assert!(std::fs::read_to_string(s._state.0.join("p/settings.json")).unwrap().contains("\"b\""));
+}
+
 /// A game's plugin says how all drawings look, also those of others.
 #[test]
 fn the_skin_of_the_game() {
@@ -1349,6 +1546,48 @@ fn damaged_settings() {
     assert!(s.b.host.hub().reports.iter().any(|r| r.text.contains("settings.json")));
 }
 
+/// The number that the game prints into its corner is read again and again, and a larger area lies over it: no picture has it.
+#[test]
+fn the_number_of_the_player_is_in_no_picture() {
+    use buoy::contract::{Area, Corner};
+    use buoy::picture::{Image, Rect, Shot};
+    let (state, home) = (Folder::new("state-private"), Folder::new("private"));
+    let number = |x: i32, y: i32, w: u32, h: u32| Rect { x: 40, y: 1044, w: 200, h: 32 }.meets(&Rect { x, y, w, h });
+    // Nothing else is as bright.
+    let screen = Screen::new((1920, 1080), Box::new(move |x, y| [if number(x as i32, y as i32, 1, 1) { 255 } else { 40 + (x * 7 + y * 5) as u8 % 100 }; 3]));
+    let mut b = Bench::new(&state, screen, For::Player, Some(BEGIN));
+    let j = buoy::journal::Journal::begin(&home.0, &home.0).unwrap();
+    b.host.log(j.clone());
+    let game = b.host.puppet(&toml("g", ""), &state.0).unwrap();
+    let other = b.host.puppet(&toml("p", ""), &state.0).unwrap();
+    let area = |x: f32, y: f32, w: f32, h: f32| Area { origin: Corner::BottomLeft, x: x / 1080.0, y: -y / 1080.0, w: w / 1080.0, h: h / 1080.0 };
+    b.host.hub().private(&game, vec![area(36.0, 40.0, 208.0, 40.0)]);
+    b.host.step(500);
+    for n in 0..4 {
+        let small = b.host.hub().place(&area(36.0, 40.0, 208.0, 40.0));
+        let large = b.host.hub().place(&area(0.0, 200.0, 300.0, 200.0));
+        let of = b.host.picture(large).unwrap();
+        let mut h = b.host.hub();
+        h.looked_at(&game, small);
+        h.looked_at(&other, large);
+        h.keep(&game, Shot { of: of.clone(), at: small }).unwrap();
+        h.keep(&other, Shot { of, at: large }).unwrap();
+        if n == 2 { h.noted(); }
+        drop(h);
+        b.host.step(3500);
+    }
+    j.flush();
+    let run = j.folder().unwrap();
+    let pictures: Vec<_> = std::fs::read_dir(&run).unwrap().flatten().filter(|f| f.path().is_dir()).flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten()).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+    assert!(pictures.len() > 1, "{pictures:?}");
+    for p in pictures {
+        let i = Image::decode(&std::fs::read(&p).unwrap()).unwrap();
+        assert!((i.w, i.h) == (300, 200) && i.rgba.chunks_exact(4).all(|p| p[0] < 200) && i.rgba.chunks_exact(4).filter(|p| p[0] > 30).count() > 45_000, "{p:?}: {} x {}", i.w, i.h);
+    }
+    drop(b);
+    j.end();
+}
+
 /// What goes to the log when the player says so, and that nothing large does.
 #[test]
 fn a_moment_for_the_log() {
@@ -1373,7 +1612,7 @@ fn a_moment_for_the_log() {
     b.host.hub().noted();
     b.host.step(200);
     let sign = b.host.hub().scene().panels.pop().unwrap();
-    assert_eq!((b.host.hub().scene().panels.len(), sign.0.as_str(), sign.1.texts().next()), (quiet + 1, "", Some("已记下这一刻")));
+    assert_eq!((b.host.hub().scene().panels.len(), sign.0.as_str(), sign.1.texts().next()), (quiet + 1, "", Some("问题已标记")));
     b.host.step(3000);
     assert_eq!(b.host.hub().scene().panels.len(), quiet, "and gone again");
     let [one] = &folders()[..] else { panic!("{:?}", folders()) };
@@ -1397,4 +1636,77 @@ fn a_moment_for_the_log() {
     assert!(t.contains("position city 900.0 2.0, sure 1, 899 from where he was") && t.contains("the game is covered") && t.contains("% of a core"), "{t}");
     drop(b);
     j.end();
+}
+
+/// A sign keeps a picture of what the plugin names as free of anything that tells who plays, and of nothing else: here all outside of that is
+/// red. And none where that is not sure.
+#[test]
+fn a_sign_keeps_a_picture_without_who_plays() {
+    let state = Folder::new("state-photo");
+    // 0.8 x 0.4 of the height around the middle of 1920 x 1080.
+    let paint = |x: u32, y: u32| if (528..1392).contains(&x) && (324..756).contains(&y) { [0, 160, 0] } else { [255, 0, 0] };
+    let mut b = Bench::new(&state, Screen::new((1920, 1080), Box::new(paint)), For::Developer, Some(BEGIN));
+    let dir = Folder::new("photo");
+    let game = |photo: &str| toml("g", &format!("gives = [\"position@1\", \"walking@1\"]\n[[screen]]\nid = \"walking\"\nfact = \"walking@1\"\n[game]\nid = \"g\"\nwindow = {{ title = [\"g\"] }}\n{photo}"));
+    b.host.puppet(&game("photo = [\"middle\", -0.4, -0.2, 0.8, 0.4]"), &dir.0).unwrap();
+    let mut x = 0.0;
+    let put = |b: &mut Bench, x: &mut f64| -> Option<Vec<u8>> {
+        // Far from the one before, and later than the key would change that.
+        *x += 100.0;
+        let x = *x;
+        b.fact("g", "position@1", Some(place(x)));
+        b.host.step(7000);
+        b.host.hub().put_down();
+        let id = b.host.hub().fresh().unwrap().to_string();
+        b.host.step(1500);
+        let f = state.0.join(format!("me/sets/own/{id}.jpg"));
+        let first = std::fs::read(&f).ok();
+        // Another sign there is the same one, and its picture that of the moment when he put it down.
+        b.host.hub().put_down();
+        assert_eq!(b.host.hub().fresh(), Some(id.as_str()));
+        b.host.step(1500);
+        assert_eq!(std::fs::read(&f).ok(), first);
+        first
+    };
+    b.fact("g", "walking@1", Some(json!({})));
+    assert!(put(&mut b, &mut x).is_none(), "something else may lie over the game, or it is a phone");
+    b.screen.0.lock().unwrap().alone = true;
+    b.fact("g", "walking@1", None);
+    assert!(put(&mut b, &mut x).is_none(), "a menu may show his name");
+    b.fact("g", "walking@1", Some(json!({})));
+    b.open("g:map", true);
+    assert!(put(&mut b, &mut x).is_none(), "the map");
+    b.open("g:map", false);
+    // A plugin sees a menu later than it is there: then it may have been on the picture already.
+    x += 100.0;
+    b.fact("g", "position@1", Some(place(x)));
+    b.host.step(7000);
+    b.host.hub().put_down();
+    let id = b.host.hub().fresh().unwrap().to_string();
+    b.host.step(700);
+    b.fact("g", "walking@1", None);
+    b.host.step(100);
+    b.fact("g", "walking@1", Some(json!({})));
+    b.host.step(3000);
+    assert!(b.screen.0.lock().unwrap().taken.iter().any(|t| t.1.iter().any(|r| (r.w, r.h) == (864, 432))) && !state.0.join(format!("me/sets/own/{id}.jpg")).exists(), "it was taken, and not kept");
+    let i = buoy::picture::Image::decode(&put(&mut b, &mut x).expect("a picture")).unwrap();
+    assert_eq!((i.w, i.h), (864, 432));
+    assert!(i.rgba.chunks_exact(4).all(|p| p[0] < 40 && p[1] > 120), "nothing from outside");
+    // One whose mark is gone goes with the next start; the others stay.
+    let have = || { let mut n: Vec<String> = std::fs::read_dir(state.0.join("me/sets/own")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect(); n.sort(); n };
+    put(&mut b, &mut x).unwrap();
+    let two = have();
+    assert_eq!(two.len(), 2);
+    let gone = two[0].trim_end_matches(".jpg");
+    b.host.hub().map(&json!({ "what": "set", "id": "", "of": [["places", gone, null]] })).unwrap();
+    b.host.step(3000);
+    drop(b);
+    let b = Bench::new(&state, Screen::new((1920, 1080), Box::new(paint)), For::Developer, Some(BEGIN));
+    assert_eq!(have(), two[1..]);
+    // A plugin that does not say where that is sure gets none.
+    let mut b = b;
+    b.screen.0.lock().unwrap().alone = true;
+    b.host.puppet(&game(""), &dir.0).unwrap();
+    b.fact("g", "walking@1", Some(json!({})));
+    assert!(put(&mut b, &mut x).is_none());
 }

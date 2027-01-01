@@ -18,7 +18,7 @@ wasmtime::component::bindgen!({
 
 pub use overlay::plugin::capture::Format;
 pub use overlay::plugin::types::{Area, Corner, Cut, Point};
-pub use overlay::plugin::{atlas, capture, facts, overlay as drawing, page, store, timer, types};
+pub use overlay::plugin::{atlas, capture, facts, overlay as drawing, keeping, page, store, timer, types};
 
 /// The version of the interface, as the file itself says.
 pub fn version() -> Version {

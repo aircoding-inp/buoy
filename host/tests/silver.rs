@@ -26,11 +26,11 @@ fn there() -> Option<(PathBuf, PathBuf)> {
     buoy::make::build(&plugin).unwrap();
     Some((game, plugin))
 }
-fn map() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/silver/data/map/map") }
+fn map() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/silver/data-1.0.3/map/map") }
 /// With the map already fetched.
 fn host(source: impl Source + 'static, plugin: &Path, state: &Folder) -> Host {
     for f in std::fs::read_dir(map()).unwrap().flatten() { state.put(&format!("silver/data/map/map/{}", f.file_name().to_string_lossy()), &std::fs::read(f.path()).unwrap()); }
-    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), ours: None, chosen: BTreeMap::new(), game: None, phone: false };
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), ours: true, chosen: BTreeMap::new(), game: None, phone: false };
     let mut h = Host::new(options, Box::new(source), Box::new(Web::default()), Some(BEGIN)).unwrap();
     h.add(plugin).unwrap();
     h
@@ -153,9 +153,12 @@ impl Source for Covered {
     }
 }
 /// So long with that source, and what the plugin did: milliseconds and line.
-fn traced(source: Covered, plugin: &Path, long: u64) -> Vec<(u64, String)> {
+fn traced(source: impl Source + 'static, plugin: &Path, long: u64) -> Vec<(u64, String)> {
     let state = Folder::new("silver");
-    let mut h = host(source, plugin, &state);
+    let h = host(source, plugin, &state);
+    trace(h, long)
+}
+fn trace(mut h: Host, long: u64) -> Vec<(u64, String)> {
     let trace: Arc<Mutex<Vec<String>>> = Default::default();
     let t = trace.clone();
     h.hub().trace = Some(Box::new(move |l| t.lock().unwrap().push(l)));
@@ -179,6 +182,78 @@ fn something_over_the_minimap() {
         // The first pictures may be from just before.
         if grey { assert!(!trace.iter().any(|l| (5300..5000 + long).contains(&l.0) && l.1.contains("atlas.locate city")), "{trace:?}"); }
         assert_eq!(trace.iter().any(|l| l.1.contains("position@1 taken back")), long > 600);
+    }); });
+}
+/// The recording, whose minimap shows the plan of a building between these moments: as large as those of the sewers, and drawn from where the
+/// player stands in the city. From `other` on it is another floor.
+struct Building { of: Recording, way: Vec<(u64, f64, f64)>, from: u64, to: u64, other: u64 }
+fn at(way: &[(u64, f64, f64)], t: u64) -> (f64, f64) {
+    let i = way.partition_point(|w| w.0 <= t).clamp(1, way.len() - 1);
+    let (a, b) = (way[i - 1], way[i]);
+    let part = (t.saturating_sub(a.0) as f64 / (b.0 - a.0).max(1) as f64).min(1.0);
+    (a.1 + (b.1 - a.1) * part, a.2 + (b.2 - a.2) * part)
+}
+impl Source for Building {
+    fn game(&mut self, now: u64) -> (Game, (u32, u32)) { self.of.game(now) }
+    fn take(&mut self, now: u64, parts: &[Rect]) -> Option<Vec<Picture>> {
+        let (mut all, t) = (self.of.take(now, parts)?, now - BEGIN);
+        if !(self.from..self.to).contains(&t) { return Some(all) }
+        let (x, y) = at(&self.way, t);
+        let floor = if t < self.other { 0.0 } else { 500.0 };
+        for p in &mut all {
+            for i in 0..p.at.w as usize * p.at.h as usize {
+                let (dx, dy) = ((p.at.x + (i % p.at.w as usize) as i32) as f64 - 253.7, (p.at.y + (i / p.at.w as usize) as i32) as f64 - 190.5);
+                let letter = (dx.abs().max(dy.abs()) - 107.0).hypot(dx.abs().min(dy.abs())) < 17.0;
+                if letter || !(22.0..100.0).contains(&dx.hypot(dy)) { continue }
+                let (a, b) = (x + dx * 0.10708 + floor, y + dy * 0.10708 + floor);
+                let one = |a: f64, b: f64| ((a.floor() * 12.9898 + b.floor() * 78.233).sin() * 43758.5453).rem_euclid(1.0);
+                let wall = a.rem_euclid(6.3) < 0.5 && one(a / 6.3, b / 1.9) < 0.8 || b.rem_euclid(4.7) < 0.5 && one(a / 2.3, b / 4.7) < 0.8;
+                let v = if wall { 190 } else if one(a / 1.7, b / 1.3) > 0.85 { 120 } else { 75 };
+                p.px[i * 4..i * 4 + 3].fill(v);
+            }
+        }
+        Some(all)
+    }
+}
+/// No sheet has the plan of a building, but the way on is told by how the plan moves, and it ends when that cannot be said any more.
+/// The plans of the sewers have not come yet: in the city he is found all the same, also after he was looked for everywhere, and nobody is told to be in a sewer.
+#[test]
+fn without_the_floors() {
+    let Some((game, plugin)) = there() else { return };
+    let state = Folder::new("silver-bare");
+    for f in ["data.js", "indoor-data.js", "surface-routes.js", "city.webp"] { state.put(&format!("silver/data/map/map/{f}"), &std::fs::read(map().join(f)).unwrap()); }
+    let of = Recording::open(&game.join("recording")).unwrap().from(116_000);
+    let options = Options { who: For::Developer, state: state.0.clone(), every_ms: 100, agreed: BTreeSet::new(), ours: true, chosen: BTreeMap::new(), game: None, phone: false };
+    let mut h = Host::new(options, Box::new(Covered { of, from: 5000, to: 10_000, grey: false, wingless: false }), Box::new(Web::default()), Some(BEGIN)).unwrap();
+    h.add(&plugin).unwrap();
+    let all = trace(h, 12_000);
+    assert!(all.iter().any(|l| l.0 > 10_000 && l.1.contains("found again")), "{all:?}");
+    assert!(!all.iter().any(|l| l.1.contains("atlas.locate sewers") || l.1.contains("stopped:")));
+}
+
+#[test]
+fn through_a_building() {
+    let Some((game, plugin)) = there() else { return };
+    let open = || Recording::open(&game.join("recording")).unwrap().from(116_000);
+    let places = |trace: &[(u64, String)]| -> Vec<(u64, Option<serde_json::Value>)> { trace.iter().filter_map(|l| Some((l.0, serde_json::from_str(l.1.split_once("facts.publish position@1 ")?.1).ok()))).collect() };
+    let way: Vec<_> = places(&traced(Covered { of: open(), from: 0, to: 0, grey: false, wingless: false }, &plugin, 14_000)).into_iter().filter_map(|(t, p)| { let p = p?; Some((t, p["x"].as_f64()?, p["y"].as_f64()?)) }).collect();
+    let (from, to) = (4000, 12_000);
+    std::thread::scope(|s| for other in [u64::MAX, 8000] { let (open, places, way, plugin) = (&open, &places, &way, &plugin); s.spawn(move || {
+        let trace = traced(Building { of: open(), way: way.clone(), from, to, other }, plugin, 14_000);
+        let (all, end) = (places(&trace), to.min(other));
+        for l in trace.iter().filter(|l| l.1.contains(" log ")) { println!("{:.1} s: {}", l.0 as f64 / 1000.0, l.1.trim()); }
+        let off = |t: u64, p: &serde_json::Value| { let (x, y) = at(way, t); (p["x"].as_f64().unwrap() - x).hypot(p["y"].as_f64().unwrap() - y) };
+        let inside: Vec<f64> = all.iter().filter(|p| (from + 300..end).contains(&p.0)).map(|p| off(p.0, p.1.as_ref().unwrap_or_else(|| panic!("lost at {} ms", p.0)))).collect();
+        println!("{} places in {:.0} s and {:.0} m, off by {:.1} m at most", inside.len(), (end - from) as f64 / 1000.0, way.windows(2).filter(|w| (from..end).contains(&w[0].0)).map(|w| (w[1].1 - w[0].1).hypot(w[1].2 - w[0].2)).sum::<f64>(), inside.iter().fold(0.0, |a, b| b.max(a)));
+        assert!(inside.len() > (end - from) as usize / 200 && inside.iter().all(|o| *o < 3.0), "{inside:.1?}");
+        if other < to {
+            assert!(all.iter().any(|p| (other..other + 1000).contains(&p.0) && p.1.is_none()));
+            assert!(!all.iter().any(|p| (other + 1000..to).contains(&p.0) && p.1.is_some()));
+        }
+        // Outside he is found as before.
+        let again = all.iter().find(|p| p.0 >= to && p.1.as_ref().is_some_and(|v| off(p.0, v) < 1.0)).unwrap();
+        println!("outside again after {} ms", again.0 - to);
+        assert!(again.0 < to + if other < to { 1500 } else { 500 });
     }); });
 }
 /// Where the wings of the north cannot be made out, only that letter is taken for it which is where the north always was.
@@ -239,7 +314,7 @@ fn the_open_map() {
     println!("{}", h.summary());
 }
 
-const LEFT: [&str; 5] = ["CL0403", "FC0408", "LP0406", "SS0401", "XPG0403"];
+const LEFT: [&str; 5] = ["CL0403", "FC0408", "LP0406", "PG0403", "SS0401"];
 const TAKEN: [&str; 2] = ["BC0408", "CL0402"];
 /// The collecting plugin beside it, in which these have been marked as collected before it began.
 fn collecting(h: &mut Host, got: &[&str]) -> Folder {
@@ -263,8 +338,8 @@ fn what_is_still_to_be_collected() {
         let long = r.length_ms();
         let mut h = host(Turning { of: r, by }, &plugin, &state);
         if let Some(s) = shown { h.hub().slots.get_mut("silver").unwrap().store.set("shown", Some(s.as_bytes())).unwrap(); }
-        // All of them were marked before, rightly or not. Those with a sign are put back as he comes by.
-        let _collect = collecting(&mut h, &[&LEFT[..], &TAKEN].concat());
+        // All of them were marked before, rightly or not, one by the number it had on the map until 1.0.2. Those with a sign are put back as he comes by.
+        let _collect = collecting(&mut h, &[&LEFT[..], &TAKEN].concat().into_iter().map(|id| if id == "PG0403" { "XPG0403" } else { id }).collect::<Vec<_>>());
         let mut left = std::collections::BTreeSet::new();
         let (mut at, mut taken) = (400, vec![]);
         while at < long {
@@ -276,23 +351,24 @@ fn what_is_still_to_be_collected() {
             taken = of("taken");
         }
         assert!(h.hub().reports.is_empty(), "{}", h.summary());
-        let got: Vec<String> = serde_json::from_slice(&h.hub().slots["collect"].store.get("got").unwrap()).unwrap();
+        let record = h.hub().records.all().clone();
+        let got: Vec<String> = record["places"].as_object().unwrap().iter().filter(|p| p.1.as_array().unwrap().last().is_some_and(|s| s[0] == "got")).map(|p| p.0.clone()).collect();
         taken.sort();
         (left.into_iter().collect::<Vec<_>>(), taken, got)
     };
     let known = |kinds: &[&str]| serde_json::Value::Object(kinds.iter().map(|k| (k.to_string(), serde_json::json!({ "ids": ["X", "Y"], "near": 40 }))).collect()).to_string();
-    // Of no kind were two seen, so nothing is said to be taken.
     let all = known(&["chest_white", "Chest_Medium", "explore_calibrate", "explore_grid", "explore_scene", "explore_LostPackage"]);
     let (first, second, turning) = std::thread::scope(|s| {
         let (a, b, c) = (s.spawn(|| run(None, 0.0)), s.spawn(|| run(Some(&all), 0.0)), s.spawn(|| run(Some(&all), TURNING)));
         (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
     });
-    assert_eq!((first.0, first.1.len()), (LEFT.map(String::from).to_vec(), 0));
-    // Both were marked by the player long before. FC0406 has no sign either, but its puzzle is not solved.
-    assert_eq!((&second.0[..], &second.1[..]), (&LEFT.map(String::from)[..], &TAKEN.map(String::from)[..]));
+    // Both were marked by the player long before. FC0406 has no sign either, but its puzzle is not solved. CL0402 is a tuning
+    // puzzle: that those have signs is known only to who has seen two of them.
+    assert_eq!((&first.0[..], &first.1[..]), (&LEFT.map(String::from)[..], &TAKEN.map(String::from)[..1]));
+    assert_eq!((&second.0, &second.1[..]), (&first.0, &TAKEN.map(String::from)[..]));
     assert_eq!((&turning.0, &turning.1), (&second.0, &second.1));
     // FC0408 only comes by at the rim, for less than two seconds: that is not enough to put it back.
-    for r in [first.2, second.2, turning.2] { assert_eq!(r, ["FC0408", TAKEN[0], TAKEN[1]]); }
+    for r in [first.2, second.2, turning.2] { assert_eq!(BTreeSet::from_iter(r), BTreeSet::from(["FC0408", TAKEN[0], TAKEN[1]].map(String::from))); }
 }
 
 /// What a player's log holds of a moment is enough to find the same place again on another PC.
@@ -321,4 +397,33 @@ fn a_moment_from_a_log() {
     let off = |k: &str| (last[k].as_f64().unwrap() - was[k].as_f64().unwrap()).abs();
     assert!(last["chart"] == was["chart"] && off("x") < 3.0 && off("y") < 3.0, "{last}");
     j.end();
+}
+
+/// A sign in the real game: the plugin's own words for where he walks and what may be seen of it, on the game's own picture.
+#[test]
+fn a_mark_keeps_what_was_before_him() {
+    let Some((game, plugin)) = there() else { return };
+    let state = Folder::new("silver-photo");
+    let mut h = host(Recording::open(&game.join("recording")).unwrap().from(116_000), &plugin, &state);
+    for _ in 0..100 { h.step(100); }
+    h.hub().put_down();
+    let id = h.hub().fresh().expect("he stands somewhere").to_string();
+    for _ in 0..16 { h.step(100); }
+    let b = std::fs::read(state.0.join(format!("me/sets/own/{id}.jpg"))).expect("a picture");
+    if let Ok(to) = std::env::var("PICTURE") { std::fs::write(to, &b).unwrap(); }
+    let i = buoy::picture::Image::decode(&b).unwrap();
+    // 1.1 x 0.62 of the height: the number, the chat and the team are farther out.
+    assert!(i.w == 960 && (539..=543).contains(&i.h) && buoy::photos::good(&b), "{}x{}, {} bytes", i.w, i.h, b.len());
+    // How another player comes upon it.
+    let Ok(to) = std::env::var("DRAWN") else { return };
+    let theirs = { let mut hub = h.hub(); let l = hub.maps.marks().remove(0).1; buoy::commons::Mark { id: "aa".into(), chart: l["chart"].as_str().unwrap().into(), x: l["x"].as_f64().unwrap(), y: l["y"].as_f64().unwrap(), kind: "sign.up".into(), words: "从这里爬上去".into(), photo: format!("{id}.jpg"), ..Default::default() } };
+    h.hub().map(&serde_json::json!({ "what": "set", "id": "", "of": [["places", id, null]] })).unwrap();
+    { let mut hub = h.hub(); hub.light([theirs].iter(), &Default::default()); }
+    for _ in 0..5 { h.step(100); }
+    let at = buoy::picture::Rect { x: 0, y: 0, w: 2560, h: 1440 };
+    let whole = Recording::open(&game.join("recording")).unwrap().from(127_000).take(0, &[at]).unwrap().remove(0);
+    let scene = h.hub().scene();
+    let p = buoy::draw::paint::Painter::new().unwrap().whole(&scene, &whole).unwrap();
+    let rgba: Vec<u8> = p.px.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], 255]).collect();
+    std::fs::write(to, buoy::jpeg::write(&buoy::picture::Image { w: 2560, h: 1440, rgba }, 85)).unwrap();
 }

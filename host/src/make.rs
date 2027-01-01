@@ -47,6 +47,8 @@ fn lay(folder: &Path, id: &str, which: impl Fn(&str) -> bool) -> Result<(), Stri
 }
 
 pub fn build(folder: &Path) -> Result<PathBuf, String> {
+    let is = std::fs::read_to_string(folder.join("plugin.toml")).ok().and_then(|t| crate::manifest::Manifest::read(&t, crate::words::For::Developer).ok());
+    if let Some(m) = is.filter(|m| !m.parts.is_empty()) { for p in &m.parts { build(&folder.join(p))?; } return Ok(folder.into()); }
     let cargo = std::env::var("CARGO").unwrap_or("cargo".into());
     let out = Command::new(&cargo).args(["build", "--release", "--target", "wasm32-unknown-unknown", "--message-format", "json-render-diagnostics", "--manifest-path"])
         .arg(folder.join("Cargo.toml")).output()
@@ -69,11 +71,11 @@ mod tests {
     /// Where an author and a player read of the tags, all of them are named.
     #[test]
     fn every_tag_is_told() {
-        let (page, tutorial, example) = (include_str!("../ui/app.js"), include_str!("../../plugins/template/教程.md"), include_str!("../../interface/plugin.toml"));
-        let names = page.lines().find_map(|l| l.strip_prefix("const TAGS = {")).unwrap();
+        let (page, tutorial, example) = (include_str!("../ui/base.js"), include_str!("../../plugins/template/教程.md"), include_str!("../../interface/plugin.toml"));
+        let names = page.lines().find_map(|l| l.strip_prefix("export const TAGS = {")).unwrap();
         let (listed, told) = (example.lines().find(|l| l.contains("by which the player finds it")).unwrap(), tutorial.lines().filter(|l| l.starts_with("| `")).count());
         for t in crate::words::TAGS {
-            let name = names.split(&format!("{t}: '")).nth(1).and_then(|r| r.split('\'').next()).unwrap_or_else(|| panic!("app.js: {t}"));
+            let name = names.split(&format!("{t}: '")).nth(1).and_then(|r| r.split('\'').next()).unwrap_or_else(|| panic!("base.js: {t}"));
             assert!(tutorial.contains(&format!("| `{t}` | {name} |")) && listed.contains(t), "{t} {name}");
         }
         assert!(names.matches(": '").count() == crate::words::TAGS.len() && told > crate::words::TAGS.len());

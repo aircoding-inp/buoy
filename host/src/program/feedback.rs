@@ -38,7 +38,7 @@ pub(super) struct Feedback {
 }
 
 /// From the thread that sends or packs.
-pub enum Sent { Gone(f64), Done(Result<String, Fault>), Packed(Result<PathBuf, String>) }
+pub enum Sent { Gone(f64), Done(Result<String, Fault>), Packed(Result<PathBuf, Fault>) }
 /// What the player hears, and what the log does.
 pub struct Fault { say: &'static str, why: String }
 
@@ -50,7 +50,7 @@ impl Report {
         let contact = if self.draft.contact.is_empty() { String::new() } else { format!("联系方式 {}\n", self.draft.contact) };
         z.add("反馈.txt", format!("{}\n{contact}\n{}\n", self.about, self.draft.text).as_bytes())?;
         for (n, p) in &self.pictures { z.add(n, &std::fs::read(p).map_err(|e| format!("{n}: {e}"))?)?; }
-        for (n, f) in self.runs.iter().flat_map(|r| r.files.iter().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = std::fs::read(f) { z.add(&n, &b)?; } }
+        for (n, f) in self.runs.iter().flat_map(|r| r.files.iter().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = crate::journal::read(f) { z.add(&n, &b)?; } }
         // The newest first, as many as go in with all the rest: he could not make it smaller himself.
         for (n, f) in self.runs.iter().flat_map(|r| r.scenes.iter().rev().map(move |f| (format!("{}/{}", r.name, f.0), &f.1))) { if let Ok(b) = std::fs::read(f) { if z.size() + b.len() > MOST - ROOM { break; } z.add(&n, &b)?; } }
         Ok(z.end())
@@ -67,7 +67,7 @@ impl Report {
 fn send(net: &dyn Net, to: &str, r: &Report, so_far: &mut dyn FnMut(f64)) -> Result<String, Fault> {
     let fault = |why: String| Fault { say: "没发出去", why };
     let (zip, ticket) = (r.zip().map_err(fault)?, r.ticket().map_err(fault)?);
-    let large = |why: String| Fault { say: "内容太大，去掉一张截图再试", why };
+    let large = |why: String| Fault { say: "内容太大，移除一张截图再试", why };
     if zip.len() > MOST { return Err(large(format!("{} bytes", zip.len()))); }
     // The last bit is the answer.
     let (status, answer) = net.send(to, &zip, &ticket, &mut |n| so_far(n as f64 / zip.len() as f64 * 0.98)).map_err(fault)?;
@@ -106,10 +106,17 @@ impl Program {
     }
     fn keep_draft(&mut self) -> Result<(), String> {
         if self.feedback.draft.salt.is_empty() { self.feedback.draft.salt = format!("{:016x}{:016x}", some_number(), some_number()); }
-        serde_json::to_vec(&self.feedback.draft).map_err(|e| e.to_string()).and_then(|b| files::put(&self.draft().join("draft.json"), &b)).map_err(|e| format!("没能保存：{e}"))
+        serde_json::to_vec(&self.feedback.draft).map_err(|e| e.to_string()).and_then(|b| files::put(&self.draft().join("draft.json"), &b)).map_err(|e| self.unsaved("the draft", e))
     }
     fn off_the_shelf(&self, below: &str) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).retain(|n, _| !n.starts_with(below)); }
 
+    /// Where the service for players lies stands in no log.
+    pub(super) fn hide_online(&self) {
+        for (to, is) in [(self.shop.commons().0, "<online>"), (self.shop.feedback(), "<feedback>")] {
+            let at = crate::traffic::server(to);
+            if at != crate::traffic::server(TO) { self.world.journal.hide(at, is); }
+        }
+    }
     pub(super) fn feedback_order(&mut self, v: &Value) -> Result<(), String> {
         let t = |k: &str| v[k].as_str().unwrap_or_default();
         // Its number was seen, or that it did not go.
@@ -124,7 +131,7 @@ impl Program {
                 let last = self.feedback.pictures.last().and_then(|n| n.strip_suffix(".jpg")?.parse::<u32>().ok()).unwrap_or(0);
                 let name = format!("{}.jpg", last + 1);
                 self.off_the_shelf(&format!("draft/{name}"));
-                files::put(&self.draft().join(&name), &b).map_err(|e| format!("没能保存：{e}"))?;
+                files::put(&self.draft().join(&name), &b).map_err(|e| self.unsaved("a picture of the draft", e))?;
                 self.feedback.pictures.push(name);
                 Ok(())
             }
@@ -132,7 +139,7 @@ impl Program {
                 let Some(i) = self.feedback.pictures.iter().position(|p| p == t("id")) else { return Ok(()) };
                 let name = self.feedback.pictures.remove(i);
                 self.off_the_shelf(&format!("draft/{name}"));
-                std::fs::remove_file(self.draft().join(name)).map_err(|e| e.to_string())
+                match std::fs::remove_file(self.draft().join(name)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.instead("没移除，再试一次", "a picture of the draft", e)), _ => Ok(()) }
             }
             "send" => {
                 if self.feedback.draft.text.trim().is_empty() { return Ok(()); }
@@ -151,13 +158,14 @@ impl Program {
             "pack" => {
                 let (r, line, to) = (self.report(), self.line.clone(), self.world.data.join("feedback"));
                 std::thread::spawn(move || {
+                    let fault = |why: String| Fault { say: "没导出，再试一次", why };
                     let done = safely(|| {
-                        // Those made before are of no use any more.
-                        for f in std::fs::read_dir(&to).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("浮标反馈-")) { let _ = std::fs::remove_file(f.path()); }
-                        let file = to.join(format!("浮标反馈-{}.zip", crate::journal::name_now()));
-                        files::put(&file, &r.zip()?).map(|()| file)
+                        // Those made before are of no use any more; until 0.3.5 they had another name.
+                        for f in std::fs::read_dir(&to).into_iter().flatten().flatten().filter(|f| { let n = f.file_name(); ["Buoy 反馈-", "浮标反馈-"].iter().any(|b| n.to_string_lossy().starts_with(b)) }) { let _ = std::fs::remove_file(f.path()); }
+                        let file = to.join(format!("Buoy 反馈-{}.zip", crate::journal::name_now()));
+                        files::put(&file, &r.zip().map_err(fault)?).map(|()| file).map_err(|why| Fault { say: files::FULL, why })
                     });
-                    line.tell(Msg::Sent(Sent::Packed(done.unwrap_or_else(|| Err("a mistake of the program".into())))));
+                    line.tell(Msg::Sent(Sent::Packed(done.unwrap_or_else(|| Err(fault("a mistake of the program".into()))))));
                 });
                 Ok(())
             }
@@ -166,9 +174,9 @@ impl Program {
     }
     fn report(&self) -> Report {
         let f = &self.feedback;
-        let game = self.bringer(&self.kept.game).map(|m| format!(" · {}", m.name)).unwrap_or_default();
+        let game = self.all_games().into_iter().find(|g| g.0 == self.kept.game).map(|g| format!(" · {}", g.1)).unwrap_or_default();
         Report {
-            draft: f.draft.clone(), about: format!("浮标 {} · {}{game}", env!("CARGO_PKG_VERSION"), if self.world.phone { "安卓" } else { "Windows" }),
+            draft: f.draft.clone(), about: format!("Buoy {} · {}{game}", env!("CARGO_PKG_VERSION"), if self.world.phone { "安卓" } else { "Windows" }),
             pictures: f.pictures.iter().enumerate().map(|(i, p)| (format!("截图-{}.jpg", i + 1), self.draft().join(p))).collect(),
             runs: self.world.journal.runs(RUNS),
         }
@@ -192,8 +200,8 @@ impl Program {
                     Err(f) => self.feedback.why = Some(f.say),
                 }
             }
-            Sent::Packed(Ok(f)) => { (self.world.reveal)(&f); self.say("已存成文件，发到 QQ 群就行".into()); }
-            Sent::Packed(Err(e)) => self.say(format!("没能存下：{e}")),
+            Sent::Packed(Ok(f)) => { (self.world.reveal)(&f); self.say("已导出，发到 QQ 群 1134761752".into()); }
+            Sent::Packed(Err(f)) => self.say(self.instead(f.say, "the report", f.why)),
         }
     }
 

@@ -1,7 +1,7 @@
 id = "silver"
 name = "白银之城"
-version = "0.1.14"
-interface = "0.3.11"
+version = "0.1.16"
+interface = "0.3.15"
 
 gives = ["position@1", "places@1", "taken@1", "known@1", "map@1", "photos@1"]
 
@@ -9,6 +9,8 @@ gives = ["position@1", "places@1", "taken@1", "known@1", "map@1", "photos@1"]
 id = "silver"
 skin = "skin.toml"
 window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"], apps = ["com.happyelements.silverpalace", "com.elementagames.silverpalace.google"] }
+# Between the task list, the team and the chat; the number is at the edge below.
+photo = ["middle", -0.55, -0.31, 1.1, 0.62]
 inset = 0.2
 
 # Opaque all of them, so that what lies behind does not show. Not the key at the top right: it changes while Alt is held.
@@ -24,6 +26,15 @@ id = "map"
 looks = [
     { at = ["right", -0.053472, -0.210417, 0.016667, 0.016667], file = "looks/plus.png", score = 0.8 },
     { at = ["bottom-right", -0.0625, -0.103472, 0.031944, 0.031944], file = "looks/filter.png", score = 0.8 },
+]
+
+# With a controller both signs stand in the same places, without their black button: the map shows through. Drawn over 6000 spots of two
+# real maps both came to 0.5 in 97 of 100, to 0.8 in 12; of 230 pictures without them the best had 0.27.
+[[screen]]
+id = "map"
+looks = [
+    { at = ["right", -0.053472, -0.210417, 0.016667, 0.016667], file = "looks/plus.png", score = 0.5 },
+    { at = ["bottom-right", -0.0625, -0.103472, 0.031944, 0.031944], file = "looks/filter.png", score = 0.5 },
 ]
 
 # With a controller the keys are gone, and the rest stays where it is: these two, that the phone is known by as well.
@@ -59,18 +70,17 @@ looks = [
 ]
 
 # The map and its photos are other players' work and not in this repository: each player fetches them from their authors.
-# One version, as it was checked: src/tables corrects just that one. For another take new ids, or what is there already stays.
+# One version, as it was checked: src/tables corrects just that one. The first address tells what is there: with another one all is fetched again.
 # jsDelivr stands behind two networks. Fastly, always behind `fastly` and at times behind `cdn`, sends whoever asks from China for a picture
-# on to GitHub, and nobody is followed to a server that is not named here; `gcore` is the other network. The first address stays the first:
-# another one there means other data, and all would be fetched again.
+# on to GitHub, and nobody is followed to a server that is not named here; `gcore` is the other network. So the first address stays the first.
 [[data]]
 id = "map"
 name = "地图"
 from = [
-    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.2",
+    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.3",
 ]
 list = "map.txt"
 whole = true
@@ -79,10 +89,10 @@ whole = true
 id = "icons"
 name = "图标"
 from = [
-    "https://cdn.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
-    "https://gcore.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
-    "https://fastly.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.2.1",
-    "https://raw.githubusercontent.com/XinLinYu/silver-palace-map-companion/v1.2.1",
+    "https://cdn.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.5.2",
+    "https://gcore.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.5.2",
+    "https://fastly.jsdelivr.net/gh/XinLinYu/silver-palace-map-companion@v1.5.2",
+    "https://raw.githubusercontent.com/XinLinYu/silver-palace-map-companion/v1.5.2",
 ]
 list = "icons.txt"
 
@@ -91,9 +101,12 @@ list = "icons.txt"
 id = "photos"
 name = "实景照片"
 from = [
-    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.2",
-    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.2",
+    "https://cdn.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://gcore.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://fastly.jsdelivr.net/gh/Mercynuonuo/gucia-library-map@v1.0.3",
+    "https://raw.githubusercontent.com/Mercynuonuo/gucia-library-map/v1.0.3",
 ]
 list = "photos.txt"
+
+[lines]
+taken = "宝箱、邮筒、包裹和 4 种解谜"

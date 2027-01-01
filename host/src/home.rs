@@ -3,6 +3,8 @@
 //! Up to 0.3.5 both lay beside the program, so that one unpacked elsewhere knew of nothing. What is found there is taken over, and
 //! stays there as it is: it is only read. What this folder lacks is copied. Of a plugin that has a record in both, the record goes on as it
 //! is, and what the other one has more waits in `joined.json` beside it until the plugin runs and takes it in: program/joins.rs.
+//! Since 0.4.0 the program keeps the record itself, and there is one beside it only if this folder could not be used for once: record.rs
+//! lays the two together.
 //!
 //! Every step is whole or not there at all, and the next start goes on from it. Nothing is brought twice: what the player has taken
 //! back since would come again.
@@ -10,9 +12,11 @@
 use crate::files;
 use crate::machine;
 use crate::manifest::Manifest;
+use crate::me::Me;
 use crate::origins::Origins;
+use crate::record;
 use crate::shop::patient;
-use crate::store::{Store, sum};
+use crate::store::{self, Store, sum};
 use crate::words::For;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -79,7 +83,13 @@ const JOINED: &str = "joined.json";
 /// In `data`: which folders and records were taken over.
 const TAKEN: &str = "taken.json";
 /// Made again by itself, or of a moment only.
-const NOT: [&str; 3] = ["browser", "new", TAKEN];
+const NOT: [&str; 5] = ["browser", "new", TAKEN, "program.old", "keys.old"];
+
+/// For the page of a game: they stay in the game's folder, whoever has its record.
+const PICTURES: [&str; 2] = ["last.png", "own"];
+/// Of what me.rs keeps: his maps, routes and ways, and in which of their parts each thing stands by its id.
+const ON_A_MAP: &[&str] = &["places", "kinds", "areas", "grounds", "notes"];
+const LISTS: [(&str, &[&str]); 5] = [("maps.json", &["maps"]), ("routes.json", &["routes"]), ("ways.json", &["ways"]), ("changes.json", ON_A_MAP), ("map.json", ON_A_MAP)];
 
 /// `was`: all that ever came, `add`: what of it the plugin has not taken in yet; both as the plugin writes it into such a file.
 #[derive(Default, Serialize, Deserialize)]
@@ -153,19 +163,36 @@ impl Take {
         let names: Vec<String> = [Some(own.to_string_lossy().to_lowercase().into_bytes()), settings].into_iter().flatten().map(|b| format!("{:016x}", sum(&b))).collect();
         let new = !names.iter().any(|n| was.folders.contains(n));
         let (theirs, ours) = (Origins::read(&self.old), Origins::read(&self.to));
+        let (own_settings, their_settings): (Value, Value) = (read(&self.to.join("program.json"))?, read(&self.old.join("program.json"))?);
         for (game, from) in inside(&self.old.join("games")) {
+            // A plugin has it by now: program/heirs.rs.
+            let to = own_settings["games"][&game]["heir"].as_str().filter(|h| !h.is_empty()).map_or_else(|| self.to.join("games").join(&game), |h| self.to.join("plugins").join(h));
             for (id, from) in inside(&from).into_iter().filter(|f| f.1.is_dir()) {
-                let name = format!("{game}/{id} {:016x}", sum(&bytes(&from.join("store.bin"))?.unwrap_or_default()));
+                let name = format!("{game}/{id} {:016x}", sum(&stored(&from)?));
                 if was.records.contains(&name) { continue; }
                 // Of the same name, but by somebody else: neither may have what the other kept.
                 if let (Some(a), Some(b)) = (theirs.get(&id), ours.get(&id)) && a.line() != b.line() { if new { said.push(format!("! {id} in {game} is another's: its record stays beside the program")); } continue; }
-                if let Some(t) = self.record(&from, &self.to.join("games").join(&game).join(&id), || before_export(&own.join("plugins").join(&id)))? {
+                if let Some(t) = self.record(&from, &to.join(&id), || before_export(&own.join("plugins").join(&id)))? {
                     said.push(format!("{id} in {game}: {t}"));
                     if t.starts_with('!') { continue; }
                 }
                 taken.records.insert(name);
             }
-            if new { self.lacking(&from, &self.to.join("games").join(&game), &["lock"])?; }
+            if new {
+                self.lacking(&from, &to, &[&["lock"], &PICTURES[..]].concat())?;
+                copy(PICTURES.iter().map(|p| (from.join(p), self.to.join("games").join(&game).join(p))).filter(|f| f.0.is_file() && !f.1.exists()).collect())?;
+            }
+        }
+        for (id, from) in inside(&self.old.join("plugins")).into_iter().filter(|f| f.1.is_dir()) {
+            let mut all = vec![];
+            for f in records(&from).into_iter().chain(lists(&from)) { all.extend(bytes(&f)?.unwrap_or_default()); }
+            for p in inside(&from).into_iter().filter(|p| p.1.is_dir()) { all.extend(stored(&p.1)?); }
+            let name = format!("plugins/{id} {:016x}", sum(&all));
+            if was.records.contains(&name) { continue; }
+            if let (Some(a), Some(b)) = (theirs.get(&id), ours.get(&id)) && a.line() != b.line() { if new { said.push(format!("! {id} is another's: what it has kept stays beside the program")); } continue; }
+            let t = self.kept(&from, &self.heir(&id, &their_settings, &own_settings), |part| before_export(&own.join("plugins").join(&id).join(part)))?;
+            if !t.iter().any(|t| t.starts_with('!')) { taken.records.insert(name); }
+            said.extend(t.into_iter().map(|t| format!("{id}: {t}")));
         }
         if new {
             let there: BTreeSet<String> = inside(&fixed.join("plugins")).into_iter().flat_map(|(n, f)| [Some(n), id_of(&f)]).flatten().collect();
@@ -180,18 +207,25 @@ impl Take {
             }
             self.merge("origins.json", |own, more| lacks(own, more))?;
             self.merge("program.json", |own, mut more| {
+                let plugins = more.get_mut("plugins").and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
+                if !plugins.is_empty() && let Some(own) = own.entry("plugins").or_insert_with(|| Map::new().into()).as_object_mut() { lacks(own, plugins); }
                 let Some(games) = more.get_mut("games").and_then(Value::as_object_mut).map(std::mem::take) else { return };
                 let Some(own) = own.entry("games").or_insert_with(|| Map::new().into()).as_object_mut() else { return };
                 for (g, mut of) in games.into_iter().filter(|g| g.1.is_object()) {
                     let agreed = of.get_mut("fetch").and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
                     match own.get_mut(&g).and_then(|o| o.as_object_mut()) {
                         Some(o) => if let Some(o) = o.entry("fetch").or_insert_with(|| Map::new().into()).as_object_mut() { lacks(o, agreed); },
-                        None => { of["fetch"] = agreed.into(); own.insert(g, of); }
+                        None => {
+                            of["fetch"] = agreed.into();
+                            // Else what lies in the game's folder here would go on in no plugin.
+                            if self.unhanded(&g) && let Some(o) = of.as_object_mut() { o.remove("heir"); }
+                            own.insert(g, of);
+                        }
                     }
                 }
             })?;
             self.lacking(&self.old, &self.to, &NOT)?;
-            for (name, from) in inside(&self.old).into_iter().filter(|(n, f)| f.is_dir() && n != "games" && !NOT.contains(&n.as_str())) {
+            for (name, from) in inside(&self.old).into_iter().filter(|(n, f)| f.is_dir() && n != "games" && n != "plugins" && !NOT.contains(&n.as_str())) {
                 if !self.to.join(&name).exists() { self.folder(&from, &self.to.join(&name), |_| Ok(()))?; }
             }
             said.push("taken over what lay beside the program".into());
@@ -224,7 +258,7 @@ impl Take {
             })?;
             return Ok(None);
         }
-        let stores: Vec<(PathBuf, PathBuf)> = ["store.bin", "store.old"].iter().map(|n| (from.join(n), self.stage.join(n))).filter(|f| f.0.is_file()).collect();
+        let stores = within(from, &self.stage);
         if stores.is_empty() { return self.lacking(from, to, &[]).map(|()| None); }
         gone(&self.stage)?;
         copy(stores)?;
@@ -242,8 +276,69 @@ impl Take {
             if n > 0 { j.keep(to)?; }
             None
         };
+        // Its large values first: the file of the small ones says that there is a store.
+        if !has { copy(within(from, to).into_iter().filter(|f| !f.1.exists()).collect())?; }
         self.lacking(from, to, if has { &["store.bin", "store.old", JOINED] } else { &[JOINED] })?;
         Ok(r)
+    }
+
+    /// Whether no plugin has taken over yet what was kept for this game before 0.4.0: program/heirs.rs.
+    fn unhanded(&self, game: &str) -> bool { inside(&self.to.join("games").join(game)).iter().any(|f| !PICTURES.contains(&f.0.as_str())) }
+    /// Where that lies here which goes on with what the plugin `id` has kept over there: it may be called otherwise, or still be the game's folder,
+    /// which becomes the plugin's as soon as the program runs.
+    fn heir(&self, id: &str, theirs: &Value, ours: &Value) -> PathBuf {
+        let all = self.to.join("plugins");
+        let Some(game) = theirs["games"].as_object().into_iter().flatten().find(|g| g.1["heir"] == id).map(|g| g.0) else { return all.join(id) };
+        // One that was made of two is called after both.
+        let of = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('-'));
+        match ours["games"][game]["heir"].as_str().unwrap_or_default() {
+            "" if self.unhanded(game) => self.to.join("games").join(game),
+            h if of(h, id) || of(id, h) => all.join(h),
+            _ => all.join(id),
+        }
+    }
+    /// All that a plugin has kept since 0.4.0. As `record` says it.
+    fn kept(&self, from: &Path, to: &Path, before_export: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+        if !to.exists() { return self.folder(from, to, |_| Ok(())).map(|()| vec![]); }
+        let (all, mut said) = (records(from), vec![]);
+        if !all.is_empty() {
+            gone(&self.stage)?;
+            copy(all.iter().filter_map(|f| Some((f.clone(), self.stage.join(f.strip_prefix(from).ok()?)))).collect())?;
+            may(1)?;
+            match record::bring(&Me::new(&self.stage), &Me::new(to)) { Ok(t) => said = t, Err(e) => return Ok(vec![format!("! its record stays beside the program for now: {e}")]) }
+        }
+        for (part, at) in inside(from).into_iter().filter(|(n, f)| f.is_dir() && !["me", "made"].contains(&n.as_str())) {
+            let its = to.join(&part);
+            // The program there had not yet taken over what the plugin itself has kept.
+            if all.is_empty() { said.extend(self.record(&at, &its, || before_export(&part))?); continue; }
+            // What the plugin remembers says "a1" to an account that may be another one here.
+            self.lacking(&at, &its, &["store.bin", "store.old", JOINED])?;
+            let (data, there) = (at.join("data"), its.join("data"));
+            if data.is_dir() && !there.exists() { self.folder(&data, &there, |_| Ok(()))?; }
+        }
+        self.mine(&from.join("me"), &to.join("me"))?;
+        self.lacking(from, to, &["lock"])?;
+        Ok(said)
+    }
+    /// His maps, routes and ways, his tracks and photos: what is here holds, and what only the other folder has is added.
+    fn mine(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let object = |f: &Path| -> Result<Option<Map<String, Value>>, String> { Ok(bytes(f)?.and_then(|b| serde_json::from_slice(&b).ok())) };
+        let mut folders = vec![(from.to_path_buf(), to.to_path_buf())];
+        while let Some((from, to)) = folders.pop() {
+            for (n, parts) in LISTS {
+                let (Some(mut more), Some(mut own)) = (object(&from.join(n))?, object(&to.join(n))?) else { continue };
+                if more.get("form") != own.get("form") { continue; }
+                let was = own.clone();
+                for p in parts { if let Some(Value::Object(v)) = more.remove(*p) && let Some(o) = own.entry(*p).or_insert_with(|| Map::new().into()).as_object_mut() { lacks(o, v); } }
+                if own != was { put(&to.join(n), &own)?; }
+            }
+            let all = inside(&from);
+            // Who plays is settled by now, and the copy before a file is no copy of another one.
+            let not: Vec<&str> = all.iter().map(|f| f.0.as_str()).filter(|n| ["accounts.", "handed."].iter().any(|s| n.starts_with(*s)) || n.strip_suffix(".old").is_some_and(|n| to.join(format!("{n}.json")).exists())).collect();
+            self.lacking(&from, &to, &not)?;
+            folders.extend(all.iter().filter(|(n, f)| f.is_dir() && n != "record").map(|(n, f)| (f.clone(), to.join(n))));
+        }
+        Ok(())
     }
 
     /// The files of a folder that the other one does not have, without those in folders below.
@@ -273,6 +368,26 @@ impl Take {
     }
 }
 
+/// The files in which the program keeps who plays with a plugin's game and what each has collected.
+fn records(plugin: &Path) -> Vec<PathBuf> {
+    let me = plugin.join("me");
+    let accounts = inside(&me).into_iter().filter(|f| f.0.starts_with("accounts."));
+    accounts.chain(inside(&me.join("record"))).filter(|f| f.0.ends_with(".json") || f.0.ends_with(".old")).map(|f| f.1).collect()
+}
+/// And those in which his maps, routes and ways are.
+fn lists(plugin: &Path) -> Vec<PathBuf> {
+    let me = plugin.join("me");
+    let sets = inside(&me.join("sets")).into_iter().map(|f| f.1);
+    std::iter::once(me).chain(sets).flat_map(|d| LISTS.map(|l| d.join(l.0))).filter(|f| f.is_file()).collect()
+}
+/// All files of the store of one plugin in `from`, and where each belongs in `to`: its large values lie in a folder beside it.
+fn within(from: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> { store::files(&from.join("store.bin")).into_iter().filter_map(|f| { let to = to.join(f.strip_prefix(from).ok()?); Some((f, to)) }).collect() }
+/// What that store holds now, to tell one state of it from another.
+fn stored(at: &Path) -> Result<Vec<u8>, String> {
+    let mut all = vec![];
+    for f in store::files(&at.join("store.bin")).into_iter().filter(|f| f.extension().is_some_and(|e| e == "bin")) { all.extend(bytes(&f)?.unwrap_or_default()); }
+    Ok(all)
+}
 /// A file that was being written.
 fn half(name: &str) -> bool { name.ends_with(".part") || name.ends_with(".new") }
 fn lacks(own: &mut Map<String, Value>, more: Map<String, Value>) { for (k, v) in more { own.entry(k).or_insert(v); } }

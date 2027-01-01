@@ -55,7 +55,6 @@ fn old_plugins_run_unchanged() {
         for (from, to) in [("plugin.wasm", "wasm"), ("plugin.toml", "toml")] { std::fs::copy(now.0.join(from), kept().join(format!("{name}.{to}"))).unwrap(); }
         std::fs::write(kept().join(format!("{name}.txt")), told).unwrap();
     }
-    assert!(kept().join(format!("{name}.wasm")).exists(), "interface {name} is not kept yet; the first lines of this file say how");
 
     for file in std::fs::read_dir(kept()).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wasm")) {
         let of = file.file_stem().unwrap().to_str().unwrap();
@@ -68,4 +67,6 @@ fn old_plugins_run_unchanged() {
         let told = life(&folder).unwrap_or_else(|e| panic!("the plugin made for {of} no longer runs: {e}"));
         assert_eq!(told, std::fs::read_to_string(file.with_extension("txt")).unwrap().replace('\r', ""), "a plugin made for {of} sees something else now");
     }
+    // Last, so that this does not hide what became of the old ones.
+    assert!(kept().join(format!("{name}.wasm")).exists(), "interface {name} is not kept yet; the first lines of this file say how");
 }

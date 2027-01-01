@@ -81,30 +81,3 @@ fn like(light: &[f32], cells: &[Cell], x: i32, y: i32) -> f32 {
     let spread: f32 = (aa - a * a / n) * (bb - b * b / n);
     if spread <= 0.0 { 0.0 } else { (ab - a * b / n) / spread.sqrt() }
 }
-
-/// Whether the player's arrow is in the middle of what is read, so that the minimap lies where it was looked for.
-pub fn centred(px: &[u8], arrow: impl Fn([i32; 3]) -> bool) -> bool {
-    let half = SIDE as f32 / 2.0;
-    let near: Vec<(f32, f32)> = px.chunks_exact(4).enumerate()
-        .map(|(i, p)| ((i % SIDE) as f32 + 0.5 - half, (i / SIDE) as f32 + 0.5 - half, [p[0] as i32, p[1] as i32, p[2] as i32]))
-        .filter(|(x, y, p)| x.hypot(*y) < 14.0 && arrow(*p)).map(|(x, y, _)| (x, y)).collect();
-    let n = near.len() as f32;
-    let (x, y) = near.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / n, s.1 + p.1 / n));
-    n >= 30.0 && x.hypot(y) < 6.0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_arrow_has_to_be_in_the_middle() {
-        let dot = |x: i32, y: i32| -> Vec<u8> {
-            let half = SIDE as i32 / 2;
-            (0..(SIDE * SIDE) as i32).flat_map(|i| if (i % SIDE as i32 - half - x).abs() < 4 && (i / SIDE as i32 - half - y).abs() < 4 { [230, 200, 120, 255] } else { [120, 120, 120, 255] }).collect()
-        };
-        let gold = |[r, _, b]: [i32; 3]| r - b > 45;
-        assert!(centred(&dot(0, 0), gold) && centred(&dot(3, -2), gold));
-        assert!(!centred(&dot(-12, -12), gold) && !centred(&dot(60, 0), gold));
-    }
-}

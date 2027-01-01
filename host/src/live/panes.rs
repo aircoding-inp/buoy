@@ -9,42 +9,20 @@ use crate::draw::paint::Painter;
 use crate::motion::{Glide, Key, Seen, Under, alike, before, other, pace, short, wide};
 use crate::overlay::{Mark, Marks, Own, Panel, Piece, Scene, View, same};
 use crate::picture::{self, Rect};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Direct2D::Common::*, Direct2D::D2D1_ANTIALIAS_MODE_ALIASED, DirectComposition::*, Dxgi::Common::*};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 use windows_numerics::Matrix3x2;
 
-/// What the player does with a panel while panels can be moved; places are those of the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Mouse { Down(i32, i32), Move(i32, i32), Up, /// In steps of the wheel.
-    Size(f32), Shade(f32), Back }
-
-thread_local! { static MOUSE: RefCell<Vec<(Number, Mouse)>> = const { RefCell::new(vec![]) }; }
-
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let tell = |what| MOUSE.with(|q| if let Ok(mut q) = q.try_borrow_mut() { q.push((h.0 as Number, what)); });
-    // SAFETY: plain calls, with what Windows has just given.
-    unsafe {
-        let point = || { let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 }; let _ = windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut p); p };
-        match m {
-            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-            WM_LBUTTONDOWN => { SetCapture(h); let p = point(); tell(Mouse::Down(p.x, p.y)); }
-            WM_MOUSEMOVE => { let p = point(); tell(Mouse::Move(p.x, p.y)); }
-            WM_LBUTTONUP => { let _ = ReleaseCapture(); tell(Mouse::Up); }
-            WM_MOUSEWHEEL => { let n = (w.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32; tell(if w.0 & 4 != 0 { Mouse::Shade(n) } else { Mouse::Size(n) }); }
-            WM_RBUTTONUP => tell(Mouse::Back),
-            WM_SETCURSOR => { SetCursor(LoadCursorW(None, IDC_SIZEALL).ok()); return LRESULT(1); }
-            _ => return DefWindowProcW(h, m, w, l),
-        }
-    }
-    LRESULT(0)
+    if m == WM_MOUSEACTIVATE { return LRESULT(MA_NOACTIVATE as isize); }
+    // SAFETY: a plain call, with what Windows has just given.
+    unsafe { DefWindowProcW(h, m, w, l) }
 }
 
 struct Pane {
@@ -64,18 +42,15 @@ struct Pane {
 }
 enum What { Panel(PanelPane), View(ViewPane) }
 
-struct PanelPane { seen: Arc<Panel>, own: Own, /// As in `Laid`.
-    pushed: (f32, f32), surface: Option<(IDCompositionSurface, (u32, u32))>, needles: Vec<Needle> }
+struct PanelPane { seen: Arc<Panel>, own: Own, surface: Option<(IDCompositionSurface, (u32, u32))>, needles: Vec<Needle> }
 struct Needle { visual: IDCompositionVisual2, rotate: IDCompositionRotateTransform, side: u32, turn: Glide<1> }
 
 /// `part`: what of the surface is painted; `shown`: the view's origin and turn on their way.
 struct ViewPane { seen: Seen, rotate: IDCompositionRotateTransform, surface: Option<(IDCompositionVirtualSurface, (u32, u32))>, part: Option<RECT>, shown: Glide<3>, rim: Rim }
 /// The marks held at the view's rim. They turn with the map, but do not slide with it.
 struct Rim { visual: IDCompositionVisual2, rotate: IDCompositionRotateTransform, surface: Option<(IDCompositionSurface, (u32, u32))>, seen: Vec<(String, Mark, f32, f32)> }
-/// The panel the player is moving: its window, where the mouse took it, and how it was then.
-struct Held { of: Number, from: (i32, i32), own: Own, drawn: Rect }
 
-pub struct Panes { painter: Painter, device: IDCompositionDesktopDevice, sight: Arc<Sight>, all: BTreeMap<Key, Pane>, moving: bool, held: Option<Held>, /// Something was painted in this update.
+pub struct Panes { painter: Painter, device: IDCompositionDesktopDevice, sight: Arc<Sight>, all: BTreeMap<Key, Pane>, /// Something was painted in this update.
     worked: bool }
 
 impl Drop for Pane {
@@ -95,7 +70,7 @@ impl Panes {
         let painter = Painter::new()?;
         // SAFETY: see above.
         let device = unsafe { DCompositionCreateDevice2(&painter.easel.device)? };
-        Ok(Panes { painter, device, sight, all: BTreeMap::new(), moving: false, held: None, worked: false })
+        Ok(Panes { painter, device, sight, all: BTreeMap::new(), worked: false })
     }
     pub fn is_empty(&self) -> bool { self.all.is_empty() }
 
@@ -104,7 +79,7 @@ impl Panes {
         unsafe {
             let inst = HINSTANCE(GetModuleHandleW(None)?.0);
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: w!("BuoyOverlay"), ..Default::default() });
-            let h = CreateWindowExW(style(false), w!("BuoyOverlay"), w!("Buoy"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)?;
+            let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT, w!("BuoyOverlay"), w!("Buoy"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)?;
             SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA).inspect_err(|_| { let _ = DestroyWindow(h); })?;
             Ok(h)
         }
@@ -138,13 +113,12 @@ impl Panes {
         }
         for (plugin, p) in &scene.panels {
             let key = Key { panel: true, plugin: plugin.clone(), id: p.id.clone() };
-            if self.panel(&key, scene, p, &Under { moving: self.moving && p.movable && p.outline().is_none(), ..under.clone() }, &new)? { keep.insert(key); }
+            if self.panel(&key, scene, p, &under, &new)? { keep.insert(key); }
         }
         for p in self.all.values_mut() { p.place(game)?; }
         // SAFETY: see above.
         unsafe { self.device.Commit()?; }
         self.all.retain(|k, _| keep.contains(k));
-        self.held.take_if(|h| !self.all.values().any(|p| number(p.hwnd) == h.of));
         // Only now, when there is something in them.
         if self.all.values().any(|p| !unsafe { IsWindowVisible(p.hwnd) }.as_bool()) { self.raise(); }
         Ok(self.worked)
@@ -184,7 +158,7 @@ impl Panes {
         let drawn = wide(&laid.all());
         if drawn.w == 0 || drawn.h == 0 { return Ok(false); }
         if !self.all.contains_key(key) {
-            let new = self.pane(|_, _, _| Ok(What::Panel(PanelPane { seen: p.clone(), own, pushed: laid.pushed, surface: None, needles: vec![] })))?;
+            let new = self.pane(|_, _, _| Ok(What::Panel(PanelPane { seen: p.clone(), own, surface: None, needles: vec![] })))?;
             self.all.insert(key.clone(), new);
         }
         let Panes { painter, device, all, .. } = self;
@@ -199,8 +173,7 @@ impl Panes {
             }
             if let Some((s, _)) = &w.surface {
                 paint(&painter.easel, s, None, (drawn.x, drawn.y), |dc| {
-                    painter.panel(dc, &key.plugin, &laid, own.shade, false)?;
-                    if under.moving { painter.hold(dc, &laid.all(), laid.k) } else { Ok(()) }
+                    painter.panel(dc, &key.plugin, &laid, own.shade, false)
                 })?;
             }
             let arrows: Vec<(Spot, f32)> = laid.items.iter().filter_map(|i| match i { Item::Arrow { at, turn } => Some((*at, *turn)), _ => None }).collect();
@@ -210,20 +183,18 @@ impl Panes {
                 if w.needles.len() == i { w.needles.push(Needle::new(device, &pane.visual, turn as f64)?); }
                 let n = &mut w.needles[i];
                 let side = at.w.ceil().max(1.0) as u32;
-                if n.side != side { n.paint(device, painter, side)?; }
+                if n.side != side { n.paint(device, painter, side, laid.free)?; }
                 n.visual.SetOffsetX2(at.x - drawn.x as f32)?;
                 n.visual.SetOffsetY2(at.y - drawn.y as f32)?;
                 n.turn(device, turn as f64, now)?;
             }
-            let was = pane.under.as_ref().is_some_and(|u| u.moving);
-            // As large as it may get, or it would tremble while it grows and shrinks; but the mouse is to meet only what is seen.
+            // As large as it may get, or it would tremble while it grows and shrinks.
             let room = wide(&laid.room);
-            pane.room = if under.moving { drawn } else { join(room.inside(under.size).unwrap_or(drawn), drawn) };
+            pane.room = join(room.inside(under.size).unwrap_or(drawn), drawn);
             pane.drawn = drawn;
             pane.visual.SetOffsetX2((drawn.x - pane.room.x) as f32)?;
             pane.visual.SetOffsetY2((drawn.y - pane.room.y) as f32)?;
-            if was != under.moving { SetWindowLongPtrW(pane.hwnd, GWL_EXSTYLE, style(under.moving).0 as isize); }
-            (w.seen, w.own, w.pushed, pane.under) = (p.clone(), own, laid.pushed, Some(under.clone()));
+            (w.seen, w.own, pane.under) = (p.clone(), own, Some(under.clone()));
         }
         self.worked = true;
         Ok(true)
@@ -323,49 +294,8 @@ impl Panes {
         self.worked = true;
         Ok(true)
     }
-
-    // ---- the player moves panels
-
-    /// While this is on, the mouse takes the movable panels instead of going through them.
-    pub fn set_moving(&mut self, on: bool) { self.moving = on; self.held = None; MOUSE.with(|q| q.borrow_mut().clear()); }
-    pub fn moving(&self) -> bool { self.moving }
-    /// What the mouse has done since the last time: which panels, and how the player wants them now. None: as at first.
-    pub fn moved(&mut self) -> Vec<(Key, Option<Own>)> {
-        let mut all: Vec<(Key, Option<Own>)> = vec![];
-        for (n, m) in MOUSE.with(|q| std::mem::take(&mut *q.borrow_mut())) {
-            let Some((key, pane)) = self.all.iter().find(|p| number(p.1.hwnd) == n) else { continue };
-            let (What::Panel(w), Some(under), true) = (&pane.what, &pane.under, self.moving) else { continue };
-            let own = all.iter().rev().find(|a| a.0 == *key).map_or(w.own, |a| a.1.unwrap_or_default());
-            let next = match (m, &self.held) {
-                (Mouse::Down(x, y), _) => {
-                    // From where it is seen, not from where it would be if there were room.
-                    let u = picture::unit(under.size);
-                    self.held = Some(Held { of: n, from: (x, y), own: Own { x: own.x + w.pushed.0 / u, y: own.y + w.pushed.1 / u, ..own }, drawn: pane.drawn });
-                    continue;
-                }
-                (Mouse::Up, _) => { self.held = None; continue; }
-                (Mouse::Move(x, y), Some(h)) if h.of == n => {
-                    let u = picture::unit(under.size);
-                    // It stops at the edge, not behind it.
-                    let stop = |by: i32, at: i32, long: u32, most: u32| by.clamp(-at.max(0), (most as i32 - at - long as i32).max(0)) as f32 / u;
-                    Some(Own { x: h.own.x + stop(x - h.from.0, h.drawn.x, h.drawn.w, under.size.0), y: h.own.y + stop(y - h.from.1, h.drawn.y, h.drawn.h, under.size.1), ..own })
-                }
-                (Mouse::Move(..), _) => continue,
-                (Mouse::Size(n), _) => Some(Own { size: own.size * 1.08f32.powf(n), ..own }.sane()),
-                (Mouse::Shade(n), _) => Some(Own { shade: own.shade + 0.1 * n, ..own }.sane()),
-                (Mouse::Back, _) => None,
-            };
-            all.retain(|a| a.0 != *key);
-            all.push((key.clone(), next));
-        }
-        all
-    }
 }
 
-fn style(takes_mouse: bool) -> WINDOW_EX_STYLE {
-    let s = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
-    if takes_mouse { s } else { s | WS_EX_TRANSPARENT }
-}
 fn join(a: Rect, b: Rect) -> Rect { let (x, y) = (a.x.min(b.x), a.y.min(b.y)); Rect { x, y, w: (a.right().max(b.right()) - x) as u32, h: (a.bottom().max(b.bottom()) - y) as u32 } }
 
 impl Pane {
@@ -395,11 +325,11 @@ impl Needle {
             Ok(Needle { visual, rotate, side: 0, turn: Glide::rest([turn], Instant::now()) })
         }
     }
-    fn paint(&mut self, d: &IDCompositionDesktopDevice, painter: &Painter, side: u32) -> Result<()> {
+    fn paint(&mut self, d: &IDCompositionDesktopDevice, painter: &Painter, side: u32, free: bool) -> Result<()> {
         // SAFETY: plain calls.
         unsafe {
             let s = d.CreateSurface(side, side, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-            paint(&painter.easel, &s, None, (0, 0), |dc| painter.arrow(dc, &Spot { x: 0.0, y: 0.0, w: side as f32, h: side as f32 }, 0.0))?;
+            paint(&painter.easel, &s, None, (0, 0), |dc| painter.arrow(dc, &Spot { x: 0.0, y: 0.0, w: side as f32, h: side as f32 }, 0.0, free))?;
             self.visual.SetContent(&s)?;
             self.rotate.SetCenterX2(side as f32 / 2.0)?;
             self.rotate.SetCenterY2(side as f32 / 2.0)?;

@@ -1,17 +1,20 @@
 //! The real screen: the game's picture is read from it, and the overlay is shown on it. Nothing here touches the game
 //! itself: Windows says where its window is, and the overlay is made of windows of our own.
 
+mod lens;
+pub mod pad;
 pub mod panes;
 pub mod screen;
 pub mod show;
 pub mod stage;
+mod watch;
 
 use crate::journal::Journal;
 use crate::picture::Rect;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 /// A window's number: `HWND` itself may not go from thread to thread.
 pub type Number = isize;
@@ -77,6 +80,11 @@ impl Sight {
             }
         }
         if free { take() } else { None }
+    }
+    /// None of them has to be left out any more.
+    fn show_again(&self) {
+        // SAFETY: as above.
+        for c in self.covers().iter_mut().filter(|c| c.of != 0 && c.clear.is_some()) { if unsafe { SetWindowDisplayAffinity(hwnd(c.of), WDA_NONE) }.is_ok() { c.clear = None; } }
     }
 }
 

@@ -4,8 +4,7 @@
 //! is one that somebody has put there, whatever it is called.
 
 use crate::files;
-use crate::manifest::Manifest;
-use crate::package::Deeds;
+use crate::package::{Deeds, Whole};
 use crate::shop::{self, Index};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,7 +22,7 @@ pub struct Origin {
     pub from: Via,
     /// "owner/name" on GitHub, if it came from there: that is where its next version is.
     pub repo: String,
-    /// Of plugin.toml and plugin.wasm as they came.
+    /// Of its plugin.toml and plugin.wasm, and those of its parts, as they came.
     pub print: String,
     /// When it came first, in Unix milliseconds: of two strangers that do not go together the later has to give way.
     pub since: u64,
@@ -36,14 +35,13 @@ impl Origin {
 }
 
 /// What tells one state of a plugin from every other.
-pub fn print(toml: &[u8], wasm: &[u8]) -> String {
+pub fn print<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> String {
     let mut h = Sha256::new();
-    for b in [toml, wasm] { h.update((b.len() as u64).to_le_bytes()); h.update(b); }
+    for b in files { h.update((b.len() as u64).to_le_bytes()); h.update(b); }
     crate::seal::hex(&h.finalize())
 }
 
-type Stamp = [Option<(u64, SystemTime)>; 2];
-const FILES: [&str; 2] = ["plugin.toml", "plugin.wasm"];
+type Stamp = Vec<Option<(u64, SystemTime)>>;
 
 /// By the plugin's id. One that was taken away stays: what it has kept is still there, and is not for another of that name.
 pub struct Origins { file: PathBuf, all: BTreeMap<String, Origin>, /// There was no such file: it is the first time that anybody asks.
@@ -67,40 +65,42 @@ impl Origins {
     }
     fn write(&self) -> Result<(), String> { files::put(&self.file, &serde_json::to_vec_pretty(&self.all).map_err(|e| e.to_string())?) }
 
-    /// Read anew only when one of the two files is another: the folders are looked at every few seconds.
-    pub fn print(&mut self, folder: &Path) -> Result<String, String> {
-        let stamp = FILES.map(|f| folder.join(f).metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?))));
+    /// Read anew only when one of these files is another: the folders are looked at every few seconds.
+    pub fn print(&mut self, folder: &Path, w: &Whole) -> Result<String, String> {
+        let names = w.files();
+        let stamp: Stamp = names.iter().map(|f| folder.join(f).metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?)))).collect();
         if let Some((s, p)) = self.prints.get(folder) && *s == stamp { return Ok(p.clone()); }
-        let [toml, wasm] = FILES.map(|f| std::fs::read(folder.join(f)).map_err(|e| format!("{f}: {e}")));
-        let p = print(&toml?, &wasm?);
+        let all = names.iter().map(|f| std::fs::read(folder.join(f)).map_err(|e| format!("{f}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+        let p = print(all.iter().map(Vec::as_slice));
         self.prints.insert(folder.into(), (stamp, p.clone()));
         Ok(p)
     }
 
     /// Before 0.3.1 nothing was written down, and everything came from our list or was put there by hand. Once, for the plugins that are there then.
-    pub fn begin(&mut self, there: &[(PathBuf, Manifest)], list: &Index, now: u64) -> Result<(), String> {
+    pub fn begin(&mut self, there: &[(PathBuf, Whole)], list: &Index, now: u64) -> Result<(), String> {
         if !std::mem::take(&mut self.first) { return Ok(()); }
-        for (folder, m) in there {
+        for (folder, w) in there {
+            let m = &w.is;
             let Some(p) = list.plugin(&m.id) else { continue };
             // The list is never older than what came from it, and says nothing any more of the files of an older one.
-            if shop::later(&p.package.version, &m.version) { let print = self.print(folder)?; self.all.entry(m.id.clone()).or_insert(Origin { from: Via::Ours, print, since: now, deeds: Deeds::of(m), ..Origin::default() }); }
+            if shop::later(&p.package.version, &m.version) { let print = self.print(folder, w)?; self.all.entry(m.id.clone()).or_insert(Origin { from: Via::Ours, print, since: now, deeds: Deeds::of(w), ..Origin::default() }); }
         }
         self.write()
     }
 
     /// One that lies there: ours if every file is as our list has it, whoever put it there; else as it was written down, or put there by somebody.
-    pub fn of(&mut self, folder: &Path, m: &Manifest, list: &Index, now: u64) -> Result<Origin, String> {
-        let print = self.print(folder)?;
+    pub fn of(&mut self, folder: &Path, w: &Whole, list: &Index, now: u64) -> Result<Origin, String> {
+        let (m, print) = (&w.is, self.print(folder, w)?);
         let old = self.get(&m.id);
         if let Some(o) = old && o.print == print && o.from == Via::Ours { return Ok(o.clone()); }
         let same = |f: &shop::File| std::fs::read(folder.join(&f.name)).is_ok_and(|b| crate::seal::hex(&Sha256::digest(b)) == f.sha256);
-        if list.plugin(&m.id).is_some_and(|p| p.package.version == m.version && FILES.iter().all(|n| p.package.files.iter().any(|f| f.name == *n)) && p.package.files.iter().all(same)) {
-            return Ok(Origin { from: Via::Ours, print, since: now, deeds: Deeds::of(m), ..Origin::default() });
+        if list.plugin(&m.id).is_some_and(|p| p.package.version == m.version && w.files().iter().all(|n| p.package.files.iter().any(|f| f.name == *n)) && p.package.files.iter().all(same)) {
+            return Ok(Origin { from: Via::Ours, print, since: now, deeds: Deeds::of(w), ..Origin::default() });
         }
         if let Some(o) = old && o.print == print { return Ok(o.clone()); }
         // Another state of a stranger's put in its place, by its author most likely: it goes on with what was kept.
         let (repo, since) = old.filter(|o| o.from != Via::Ours).map(|o| (o.repo.clone(), o.since)).unwrap_or((String::new(), now));
-        Ok(Origin { from: Via::Import, repo, print, since, deeds: Deeds::of(m) })
+        Ok(Origin { from: Via::Import, repo, print, since, deeds: Deeds::of(w) })
     }
 }
 
@@ -109,16 +109,17 @@ mod tests {
     use super::*;
     use crate::words::For;
     use serde_json::json;
+    const FILES: [&str; 2] = ["plugin.toml", "plugin.wasm"];
 
     struct Home(PathBuf);
     impl Drop for Home { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     fn home(name: &str) -> Home { let d = std::env::temp_dir().join(format!("buoy-origins-{name}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); Home(d) }
-    fn put(h: &Home, id: &str, version: &str, wasm: &[u8]) -> (PathBuf, Manifest) {
-        let (toml, folder) = (format!("id = \"{id}\"\nname = \"a\"\nversion = \"{version}\"\ninterface = \"0.3\"\n"), h.0.join("plugins").join(id));
+    fn put(h: &Home, id: &str, version: &str, wasm: &[u8]) -> (PathBuf, Whole) {
+        let (toml, folder) = (format!("id = \"{id}\"\nname = \"a\"\nversion = \"{version}\"\ninterface = \"0.3\"\n[game]\nid = \"g\"\nwindow = {{ title = [\"G\"] }}\n"), h.0.join("plugins").join(id));
         for (f, b) in [("plugin.toml", toml.as_bytes()), ("plugin.wasm", wasm)] { files::put(&folder.join(f), b).unwrap(); }
-        (folder, Manifest::read(&toml, For::Player).unwrap())
+        (folder.clone(), Whole::at(&folder, For::Player).unwrap())
     }
-    fn list(all: &[(&str, &str, &(PathBuf, Manifest))]) -> Index {
+    fn list(all: &[(&str, &str, &(PathBuf, Whole))]) -> Index {
         let sha = |p: &Path| crate::seal::hex(&Sha256::digest(std::fs::read(p).unwrap()));
         serde_json::from_value(json!({ "serial": 1, "plugins": all.iter().map(|(id, v, at)| json!({ "id": id, "version": v, "files": FILES.map(|f| json!({ "name": f, "at": f, "size": 1, "sha256": sha(&at.0.join(f)) })) })).collect::<Vec<_>>() })).unwrap()
     }
@@ -155,7 +156,7 @@ mod tests {
         let h = home("changed");
         let (folder, m) = put(&h, "a", "1.0", b"a");
         let mut o = Origins::read(&h.0);
-        let print = o.print(&folder).unwrap();
+        let print = o.print(&folder, &m).unwrap();
         o.put("a", Origin { from: Via::Community, repo: "Some/One".into(), print, since: 3, deeds: Deeds::of(&m) }).unwrap();
         let none = Index::default();
         assert_eq!(o.of(&folder, &m, &none, 9).unwrap().from, Via::Community);

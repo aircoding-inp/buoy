@@ -1,6 +1,6 @@
 //! Paints what plugins show: on a picture in memory, or on whatever a window shows.
 
-use super::canvas::{At, Bitmap, Canvas, Easel, Figure, Fonts, Result, Step};
+use super::canvas::{At, Bitmap, Canvas, Easel, Figure, Fonts, Result, Step, Words};
 use super::layout::{self, Item, Laid, Spot};
 use super::skin::{Color, Mark as MarkLook, Shape, Skin, Text};
 use crate::contract::{Area, Corner};
@@ -47,8 +47,8 @@ impl Painter {
         let mut all: BTreeMap<(&str, &str), u32> = BTreeMap::new();
         let mut need = |id, file, side: f32| { let n = all.entry((id, file)).or_default(); *n = (*n).max(side.ceil() as u32); };
         for (id, p) in &scene.panels {
-            let by = scene.own(id, p).size * unit;
-            for i in &p.pieces { if let Piece::Image(f, look) = i { need(id.as_str(), f.as_str(), by * if *look == "photo" { p.at.w } else { skin.icon.size / 1080.0 }); } }
+            let by = scene.own(id, p).size * unit * if p.free() { skin.free.size } else { 1.0 };
+            for i in &p.pieces { if let Piece::Image(f, look) = i && *look != "lamp" { need(id.as_str(), f.as_str(), by * if *look == "photo" { p.at.w } else { skin.icon.size / 1080.0 }); } }
         }
         for (_, _, v) in &scene.views { for (id, m) in scene.on(v) { for i in m.items.iter().filter(|i| !i.image.is_empty()) { need(id, i.image.as_str(), skin.mark(i.look).size * unit / 1080.0); } } }
         self.pictures.retain(|k, _| all.contains_key(&(k.0.as_str(), k.1.as_str())));
@@ -88,6 +88,7 @@ impl Painter {
             to.draw(&Figure::Round(at.less(w / 2.0), r - w / 2.0), &o.color, 1.0, w)?;
         }
         let Some(p) = &l.plate else { return self.items(to, plugin, l, shade, arrows) };
+        if l.free { return to.inside(p, || self.items(to, plugin, l, 1.0, arrows)); }
         if seen(&s.plate.fill) && shade > 0.0 { to.fill(&self.edge(p, k, 0.0), &s.plate.fill, shade)?; }
         if seen(&s.plate.frame) { let w = (s.plate.frame_width * k).max(1.0); to.draw(&self.edge(p, k, s.plate.frame_in * k + w / 2.0), &s.plate.frame, shade, w)?; }
         // What is too much for its area ends here.
@@ -99,6 +100,7 @@ impl Painter {
             match i {
                 Item::Text { at, text, look } => {
                     let c = if *look == "key" { &s.key.text.color } else { &s.words(look).color };
+                    if l.free { self.glow(to, text, at, k * s.words(look).size / s.title.size)?; }
                     // On a faded plate letters need an edge of their own.
                     if shade < 0.5 && *look != "key" {
                         let dark = Color([0.0, 0.0, 0.0, 0.35]);
@@ -109,16 +111,49 @@ impl Painter {
                 Item::Key { at } => to.fill(&Figure::Round(*at, s.key.corner * k), &s.key.fill, 1.0)?,
                 Item::Line { at } => to.fill_rect(at, &s.line.color)?,
                 Item::Icon { at, file } => self.icon(to, plugin, file, at)?,
+                Item::Lamp { at, sign } => self.lamp(to, sign, at)?,
                 Item::Photo { at, file } => self.photo(to, plugin, file, at, s.photo.corner * k, if l.plate.is_none() { shade.max(FAINT) } else { 1.0 })?,
-                Item::Arrow { at, turn } => { if seen(&s.arrow.disc) { to.fill(&Figure::Disc(*at), &s.arrow.disc, 1.0)?; } if arrows { self.arrow(to, at, *turn)?; } }
+                Item::Arrow { at, turn } => {
+                    let disc = if l.free { &s.free.disc } else { &s.arrow.disc };
+                    if seen(disc) { to.fill(&Figure::Disc(*at), disc, 1.0)?; }
+                    if l.free && seen(&s.free.ring) { let w = s.free.ring_width * k; to.draw(&Figure::Disc(at.less(w / 2.0)), &s.free.ring, 1.0, w)?; }
+                    if arrows { self.arrow(to, at, *turn, l.free)?; }
+                }
                 Item::Outline { .. } => {}
             }
         }
         Ok(())
     }
+    /// It lights up what is around it: the light grows from its edge to the disc, on which its sign stands.
+    fn lamp(&self, to: &Canvas, sign: &str, at: &Spot) -> Result<()> {
+        let (s, r) = (&self.skin.lamp, at.w / 2.0);
+        let disc = r * 0.66;
+        for i in 0..9 { to.fill(&Figure::Disc(at.less((r - disc) * i as f32 / 9.0)), &s.glow, 0.035 + 0.012 * i as f32)?; }
+        to.fill(&Figure::Disc(at.less(r - disc)), &s.fill, 1.0)?;
+        let k = disc * 1.3 / 24.0;
+        for l in crate::signs::sign(sign).iter().flat_map(|s| &s.strokes) {
+            let l: Vec<At> = l.iter().map(|p| v(at.x + r + (p.0 - 12.0) * k, at.y + r + (p.1 - 12.0) * k)).collect();
+            to.line(&l, &s.color, 1.0, s.width * k)?;
+        }
+        Ok(())
+    }
+    /// `k`: of the title; smaller letters have less around them.
+    /// What letters without a plate stand on: dark at them, less further out, so that they can be read on snow too.
+    fn glow(&self, to: &Canvas, text: &Words, at: &Spot, k: f32) -> Result<()> {
+        let Color([r, g, b, a]) = self.skin.free.edge;
+        if a <= 0.0 { return Ok(()) }
+        for (part, dark) in [(1.0, 0.06), (0.6, 0.12), (0.25, 0.3)] {
+            let far = self.skin.free.edge_width * k * part;
+            for i in 0..12 {
+                let (y, x) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+                to.text(text, v(at.x + x * far, at.y + y * far), &Color([r, g, b, a * dark]), false)?;
+            }
+        }
+        Ok(())
+    }
     /// The needle alone: it is what turns.
-    pub fn arrow(&self, to: &Canvas, at: &Spot, turn: f32) -> Result<()> {
-        let half = if seen(&self.skin.arrow.disc) { at.w / 2.8 } else { at.w / 2.0 };
+    pub fn arrow(&self, to: &Canvas, at: &Spot, turn: f32, free: bool) -> Result<()> {
+        let half = if seen(if free { &self.skin.free.disc } else { &self.skin.arrow.disc }) { at.w / 2.8 } else { at.w / 2.0 };
         let (sin, cos) = turn.to_radians().sin_cos();
         let p = |x: f32, y: f32| v(at.x + at.w / 2.0 + (x * cos - y * sin) * half, at.y + at.h / 2.0 + (x * sin + y * cos) * half);
         to.fill(&Figure::Shape(p(0.0, -0.92), vec![Step::Line(p(0.7, 0.82)), Step::Line(p(0.0, 0.42)), Step::Line(p(-0.7, 0.82))]), &self.skin.arrow.color, 1.0)
@@ -160,7 +195,7 @@ impl Painter {
                 else if i.look == "next" { c.held.push((plugin, i, look.rim(&at, half * 0.8), 0.8)); }
             }
         }
-        c.marks.sort_by_key(|m| match m.1.look { "stop" => 0, "way" => 1, _ => 2 });
+        c.marks.sort_by_key(|m| match m.1.look { "maybe" => 0, "stop" => 1, "way" => 2, _ => 3 });
         c
     }
     /// All of it lies in here; None: there is nothing. What reaches out of the view does so by at most `over`.
@@ -495,6 +530,26 @@ mod tests {
         s.panels.push(("p".into(), Arc::new(Panel { id: "p".into(), at: Area { origin: Corner::Middle, x: -0.1, y: -0.1, w: 0.2, h: 0.2 }, movable: false, pieces: vec![Piece::Row("apart"), Piece::Text("a".into(), "text"), Piece::Text("b".into(), "text"), Piece::End] })));
         assert!(like(at(&draw(&s), 960.0, 540.0), [50; 3]));
     }
+    /// White letters on snow: nothing lies under them, but around them it is dark.
+    #[test]
+    fn without_a_plate_letters_can_still_be_read() {
+        let draw = |look, under: u8| {
+            let mut s = empty();
+            s.panels.push(("p".into(), Arc::new(Panel { id: "p".into(), at: Area { origin: Corner::Middle, x: -0.1, y: -0.05, w: 0.2, h: 0.1 }, movable: false, pieces: vec![Piece::Row(look), Piece::Arrow(0.0, "arrow"), Piece::Text("宝箱".into(), "title"), Piece::End] })));
+            let mut p = Painter::new().unwrap();
+            let ground = Picture { px: [under, under, under, 0].repeat((SIZE.0 * SIZE.1) as usize), ..grey() };
+            p.take(&s, SIZE);
+            let l = p.lay("p", &s.panels[0].1, SIZE, &Own::default()).unwrap();
+            (p.whole(&s, &ground).unwrap(), l)
+        };
+        let (a, l) = draw("free", 255);
+        assert!(l.free && l.slips().is_empty());
+        let (Some(plate), Some(text)) = (l.plate, l.items.iter().find_map(|i| match i { Item::Text { at, .. } => Some(*at), _ => None })) else { panic!() };
+        assert_eq!(at(&a, plate.x + 2.0, plate.y + 2.0), [255; 3], "no plate");
+        let row = |p: &Picture| (text.x as i32..text.right() as i32).map(|x| at(p, x as f32, text.y + text.h / 2.0)[0]).collect::<Vec<_>>();
+        assert!(row(&a).iter().any(|c| *c < 90) && row(&a).iter().any(|c| *c > 220), "{:?}", row(&a));
+        assert!(draw("plain", 255).1.plate.unwrap().h < plate.h, "and larger than on a plate");
+    }
     /// A panel with one picture, as large as this, red.
     fn with(look: &'static str, w: f32, size: (u32, u32), number: u64) -> Scene {
         let mut s = empty();
@@ -504,6 +559,20 @@ mod tests {
         s
     }
     fn red(p: &Picture) -> usize { p.px.chunks_exact(4).filter(|c| c[2] > 150 && c[1] < 60).count() }
+    /// Every sign stands on the disc of its lamp, and the light around that ends where the lamp does.
+    #[test]
+    fn a_lamp_has_its_sign() {
+        for (i, s) in crate::signs::SIGNS.iter().enumerate() {
+            let mut scene = empty();
+            let at = Area { origin: Corner::Top, x: -0.28, y: 0.23, w: 0.56, h: 0.12 };
+            scene.panels.push((String::new(), Arc::new(Panel { id: "lamp".into(), at, movable: true, pieces: vec![Piece::Row("free"), Piece::Image(s.name.into(), "lamp"), Piece::Text(s.says.clone(), "text"), Piece::End] })));
+            let p = draw(&scene);
+            if let Some(to) = std::env::var_os("LAMPS") { std::fs::write(std::path::Path::new(&to).join(format!("lamp-{i}.png")), Image { w: SIZE.0, h: SIZE.1, rgba: p.px.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], 255]).collect() }.png().unwrap()).unwrap(); }
+            let is = |c: [u8; 3]| (248..380).flat_map(|y| (650..1270).map(move |x| (x, y))).filter(|(x, y)| like(at_(&p, *x, *y), c)).count();
+            assert!(is([255, 255, 255]) > 400 && is([0x14, 0x16, 0x2c]) > 60, "{}: {} {}", s.name, is([255, 255, 255]), is([0x14, 0x16, 0x2c]));
+        }
+    }
+    fn at_(p: &Picture, x: usize, y: usize) -> [u8; 3] { at(p, x as f32, y as f32) }
     #[test]
     fn pictures_are_read_when_they_become_others() {
         let mut p = Painter::new().unwrap();

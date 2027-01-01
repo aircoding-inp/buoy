@@ -1,8 +1,51 @@
-# What a player reads under 更新与公告 when he opens the program, the newest first. It travels in the sealed list, so a word to all needs no
+# What a player reads under 更新内容 when he opens the program, the newest first. It travels in the sealed list, so a word to all needs no
 # new program. `program`: what this version of the program brought; an older one does not show it yet. Without it: a word to all, or what is
 # new in plugins. `on`: "pc" or "phone", for what only the one has; without it both show it. The program for phones began with 0.3.1.
 # `title` and `date` together tell one from another: whoever does not want to see them again sees them when there is a new one, so mend a
-# line as you like, but not those two. `stock` refuses a new version that nothing here speaks of, on each of the two.
+# line as you like, but not those two. `text` is plain lines; `new`, `better` and `fixed` in its place are the groups 新功能, 改进 and 修复, each line
+# with what it is `of`. `stock` refuses a new version that nothing here speaks of, on each of the two.
+
+[[note]]
+program = "0.4.0"
+title = "Buoy 0.4.0"
+date = "2027-01-01"
+new = [
+    { of = "共创地图", text = "每个游戏一张大家一起完善的地图，标记和留言分享出来，别人马上能看到" },
+    { of = "共创地图", text = "按「找不到」求助，知道的玩家点一下就能回答" },
+    { of = "留言", text = "游戏里按 Alt+V，看周围点位的留言和图片；一条留言能附 3 张截图" },
+    { of = "标记", text = "按 Alt+P 在脚下放标记，宝箱这类收集物也能这样放" },
+    { of = "存储", text = "设置里的「存储」：地图、截图、插件各占多少，想删哪样删哪样" },
+    { of = "路线", text = "走一遍就录成路线，也能在地图上画、拖、自动排序" },
+    { of = "路线", text = "走别人走过的路，会提示「前面右转，然后穿过门」" },
+    { of = "地图", text = "地下和楼里一层一层看，门在哪、通到哪都标出来" },
+    { of = "地图", text = "点任意一处就能「去这里」" },
+    { of = "账号", text = "电脑和手机登录同一个账号，收集记录自动同步" },
+    { of = "收集册", text = "收集过什么、每个地区还差多少，都在一本册子里" },
+    { of = "主页", text = "点红心，以后打开就是这个游戏；旁边的游戏拖一拖就能排序" },
+    { of = "背景", text = "每个游戏都能换背景，也能用自己的图" },
+    { of = "插件", text = "插件和地图按游戏挑选，只下载你要的" },
+    { of = "按键", text = "单个键、组合键、鼠标侧键、手柄都能用" },
+    { of = "星穹铁道", text = "新增千星城、点星船和瞬息欢愉，以后的新地区会自己出现" },
+    { of = "星穹铁道", text = "手机上也能用" },
+    { of = "异环", text = "新增沃伦大陆六张地图，322 处" },
+    { of = "燕云十六声", text = "新增江南、青州、未央城、十二瑶台和风催凉州" },
+    { of = "原神", text = "传送点、洞口、书籍、食谱、首领、矿物和动物都能找" },
+    { of = "白银之城", text = "新增特殊收藏品、典籍馆藏、街谈巷议和任务" },
+]
+better = [
+    { of = "定位", text = "沙地、水面、雪地上更稳，丢了位置很快找回" },
+    { of = "反馈", text = "右上角一点就能写反馈" },
+    { of = "鸣潮", text = "按地区收集，比如只收集玄方城；找回 8 处探索点" },
+    { of = "无限暖暖", text = "地图分成心愿原野、伊赞之土和西西亚，入口都标出来" },
+    { of = "终末地", text = "旧水坝这样的多层地方，上下顺序一眼看清" },
+    { of = "蓝色星原", text = "强敌和星脉节点算进探索度，高处低处写明多少米" },
+    { of = "带路", text = "隔着一扇门的地图也能带你去，比如武陵城到遂明" },
+    { of = "收集", text = "拿到后自动标为已收集，也可以关掉" },
+    { of = "收集", text = "记录每天自动备份，留 7 天" },
+]
+fixed = [
+    { of = "下载", text = "断开后从断处接着下" },
+]
 
 [[note]]
 program = "0.3.6"

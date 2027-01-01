@@ -27,9 +27,9 @@ fill = "#16303ae8"
 color = "#7fe0d8"
 
 [window]
-title = ["Noto Sans SC", "Microsoft YaHei UI"]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
 color = "#fff8e4"
-accent = "#f6c766"
-shade = "#0c1a20"
+accent = "#ff9fd2"
+shade = "#1c1244"
 sky = "#3f7f86"
 ground = "#1f3f45"

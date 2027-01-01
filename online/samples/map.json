@@ -1,0 +1,57 @@
+{
+ "areas": {
+  "roof": {
+   "chart": "surface",
+   "grid": 1,
+   "name": "屋顶",
+   "shape": [
+    [
+     0,
+     0
+    ],
+    [
+     9,
+     0
+    ],
+    [
+     9,
+     9
+    ]
+   ]
+  }
+ },
+ "buoy": "map@1",
+ "id": "dca4eef02e624691",
+ "kinds": {
+  "mine": {
+   "group": "我的",
+   "name": "钓点"
+  }
+ },
+ "map": {
+  "by": "",
+  "home": "",
+  "name": "屋顶的箱子"
+ },
+ "only": false,
+ "places": {
+  "S7": {
+   "tip": "从东门进",
+   "x": 991.5
+  },
+  "S8": false,
+  "a39947fe18da2e4e": {
+   "chart": "tower-b1",
+   "code": [
+    "A1"
+   ],
+   "grid": 1,
+   "kind": "mine",
+   "name": "井边",
+   "tip": "跳下去",
+   "x": 12.5,
+   "y": 3,
+   "z": 4
+  }
+ }
+}

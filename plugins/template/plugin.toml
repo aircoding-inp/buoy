@@ -11,6 +11,11 @@ tags = ["count"]                     # 一到两个，见教程「标签和封�
 needs = []
 gives = []
 
+[game]
+id = "game"                          # 哪个游戏：小写字母、数字、- 和 _
+name = "游戏名"                       # 玩家看到的
+window = { title = ["窗口标题"] }     # 要和游戏窗口的标题一字不差，见 buoy-dev record
+
 [[key]]
 id = "zero"
 name = "从头数"

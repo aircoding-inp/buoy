@@ -21,6 +21,9 @@ pub fn photo(id: u32) -> Option<String> {
     Some(format!("https://{}/{y}/{m:02}/{d:02}/{who}/{name:032x}_{number}.{ending}?x-oss-process=image/resize,w_960/format,{format}", HOSTS.get(how % 8)?))
 }
 
+/// One whose address is only known from the page of its place, as small as those. Nobody has looked whether one that moves is too large for that.
+pub fn small(url: &str) -> Option<String> { (!url.is_empty() && !url.to_ascii_lowercase().ends_with(".gif")).then(|| format!("{url}?x-oss-process=image/resize,w_960/format,webp")) }
+
 #[cfg(test)]
 mod tests {
     #[test]

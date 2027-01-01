@@ -5,6 +5,7 @@
 //! What a chest is called beside the player says no more, and whoever is quick sees it for less than a tenth of a second.
 //!
 //! Lengths in pixels of a picture 1080 high, from FROM on. How well it reads, and on what that was measured: local/研究/鸣潮/开箱.
+use minimap::Plays;
 use minimap::Stroke::{self, Arc, Line};
 use minimap::buoy::{Area, Corner};
 use std::collections::HashSet;
@@ -206,10 +207,10 @@ fn mean(a: &[f32], r: usize) -> Vec<f32> {
 }
 
 /// Where the player was, and when. `z`: in metres, if the game's print could be read. `turn`: where he looked, clockwise from north.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct At { pub t: u64, pub chart: String, pub x: f64, pub y: f64, pub z: Option<f64>, pub turn: f32 }
-/// `kind`: as in KINDS.
-pub struct Chest<'a> { pub id: &'a str, pub kind: usize, pub chart: &'a str, pub x: f64, pub y: f64, pub z: Option<f64> }
+/// `kind`: as in KINDS; None for what this cannot tell.
+pub struct Chest<'a> { pub id: &'a str, pub kind: Option<usize>, pub chart: &'a str, pub x: f64, pub y: f64, pub z: Option<f64> }
 
 /// In milliseconds: how long the list may be unreadable and still be the same; within which the same once more is no other chest; how long
 /// before the list the player stood at the chest, at most; and when to look again to make sure.
@@ -225,18 +226,21 @@ const GAP: u64 = 2500;
 /// has it, with the shots of a 隧铠 from up to 19. And how much further away any other of its kind has to be, if he was seen all the time, and if not.
 const NEAR: f64 = 20.0;
 /// Further than by hand it counts only if he looks towards it, by so many degrees: the shots go where he looks. Six on recordings, 2 to 10.
-const HAND: f64 = 7.0;
+pub const HAND: f64 = 7.0;
 const TOWARDS: f64 = 30.0;
 const HIGH: f64 = 12.0;
 const ROOM: f64 = 14.0;
 const WALKED: f64 = 45.0;
 
-/// Why a chest that was opened is not told.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum No { Place, Chest, Two }
+/// Why a chest that was opened is not told. `New`: the map has none near where he stood then, of whatever kind; the kind is as in KINDS.
+#[derive(Clone, PartialEq, Debug)]
+pub enum No { Place, Chest, Two, New(usize, At) }
 
 #[derive(Default)]
-pub struct Opening { path: Vec<At>, list: Option<List>, told: Option<(usize, u64)>, had: HashSet<String> }
+pub struct Opening { path: Vec<At>, list: Option<List>, told: Option<(usize, u64)>, had: HashSet<String>, since: Option<Since> }
+/// Opened since nobody knows who plays: by the one before, who has opened `had` as well, and by another one, of whom nothing is known.
+#[derive(Default)]
+struct Since { same: HashSet<String>, other: HashSet<String> }
 /// The list that is there: since when, when it was last seen, and what it was read as, how often.
 struct List { first: u64, last: u64, kind: Option<usize>, times: u32, done: bool }
 
@@ -265,11 +269,31 @@ impl Opening {
         l.done = true;
         let first = l.first;
         if self.told.replace((k, now)).is_some_and(|t| t.0 == k && now.saturating_sub(t.1) < SAME) { return (None, Some(AGAIN)) }
-        let told = self.which(k, first, chests);
-        if let Ok(id) = told { self.had.insert(id.into()); }
-        (Some(told), Some(AGAIN))
+        let told = self.which(k, first, chests, &|id| self.had.contains(id) || self.since.as_ref().is_some_and(|s| s.same.contains(id)));
+        let Some(s) = &self.since else {
+            if let Ok(id) = &told { self.had.insert(id.to_string()); }
+            return (Some(told), Some(AGAIN))
+        };
+        let other = self.which(k, first, chests, &|id| s.other.contains(id));
+        let certain = told == other;
+        if let Some(s) = &mut self.since { for (all, id) in [(&mut s.same, &told), (&mut s.other, &other)] { if let Ok(id) = id { all.insert(id.to_string()); } } }
+        // Which one it was hangs on who plays, so it is told once that is known.
+        (certain.then_some(told), Some(AGAIN))
     }
-    fn which<'a>(&self, kind: usize, first: u64, chests: &[Chest<'a>]) -> Result<&'a str, No> {
+    /// Returns what is certain only now.
+    pub fn plays(&mut self, who: Plays) -> Vec<String> {
+        let Since { same, other } = self.since.take().unwrap_or_default();
+        let (his, not) = match who {
+            Plays::Unsure => { self.since = Some(Since::default()); return vec![] }
+            Plays::Same => (same, other),
+            Plays::Other => { self.had.clear(); (other, same) }
+        };
+        let new = his.difference(&not).cloned().collect();
+        self.had.extend(his);
+        new
+    }
+    /// `had`: whether he has opened that one before.
+    fn which<'a>(&self, kind: usize, first: u64, chests: &[Chest<'a>], had: &dyn Fn(&str) -> bool) -> Result<&'a str, No> {
         let since = |ms: u64| self.path.iter().filter(move |a| a.t + ms >= first && a.t <= first);
         if since(COMES).next().is_none() { return Err(No::Place) }
         // How close he was, where the heights do not say that he was above or below.
@@ -278,10 +302,15 @@ impl Opening {
         let far = |c: &Chest, ms: u64, high: f64| near(c, ms, high, &|_| true);
         // Metres go to the right and down, degrees clockwise from up.
         let opens = |a: &At, c: &Chest| off(a, c) <= HAND || (((c.x - a.x).atan2(a.y - c.y).to_degrees() - a.turn as f64 + 540.0).rem_euclid(360.0) - 180.0).abs() <= TOWARDS;
-        let of = || chests.iter().filter(|c| c.kind == kind && !self.had.contains(c.id));
-        let (off, best) = of().map(|c| (near(c, COMES, HIGH, &|a| opens(a, c)), c)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|b| b.0 <= NEAR).ok_or(No::Chest)?;
+        let of = || chests.iter().filter(|c| c.kind == Some(kind) && !had(c.id));
         let (mut last, mut gap) = (first.saturating_sub(BEFORE), 0);
         for t in since(BEFORE).map(|a| a.t).chain([first]) { gap = gap.max(t - last); last = t; }
+        let Some((off, best)) = of().map(|c| (near(c, COMES, HIGH, &|a| opens(a, c)), c)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|b| b.0 <= NEAR) else {
+            // The map leaves out some. Four that were not told on recordings had one that it has 2 to 30 metres away, which was read wrong or
+            // opened before; so only where it has none for further than that, above and below too, and he was seen all the time.
+            let alone = gap <= GAP && chests.iter().all(|c| far(c, BEFORE + COMES, f64::MAX) > WALKED);
+            return Err(match since(COMES).last() { Some(a) if alone => No::New(kind, a.clone()), _ => No::Chest })
+        };
         let room = if gap > GAP { WALKED } else { ROOM } + off;
         if of().any(|c| c.id != best.id && far(c, BEFORE, 2.0 * HIGH) <= room) { return Err(No::Two) }
         Ok(best.id)
@@ -321,7 +350,7 @@ mod tests {
         assert_eq!(s.read(&vec![0; W * H]), Read::Nothing);
     }
 
-    fn chest(id: &str, kind: usize, x: f64, y: f64, z: f64) -> Chest<'_> { Chest { id, kind, chart: "8", x, y, z: Some(z) } }
+    fn chest(id: &str, kind: usize, x: f64, y: f64, z: f64) -> Chest<'_> { Chest { id, kind: Some(kind), chart: "8", x, y, z: Some(z) } }
     fn at(t: u64, x: f64, y: f64, z: Option<f64>) -> Option<At> { Some(At { t, chart: "8".into(), x, y, z, turn: 90.0 }) }
     /// He stands there for ten seconds, and the list comes at the ninth.
     fn stand(o: &mut Opening, from: u64, kind: usize, (x, y, z): (f64, f64, Option<f64>), chests: &[Chest<'static>]) -> Vec<Result<&'static str, No>> {
@@ -335,6 +364,21 @@ mod tests {
         assert_eq!(stand(&mut Opening::default(), 10_000, 1, (0.0, 0.0, None), &all), [Ok("b")]);
         assert_eq!(stand(&mut Opening::default(), 10_000, 3, (0.0, 0.0, None), &all), [Err(No::Chest)]);
         assert_eq!(stand(&mut Opening::default(), 10_000, 0, (-20.0, 0.0, None), &all), [Err(No::Chest)], "too far");
+    }
+    /// A wrong place is worse than none: any chest near him, also one that he had opened, or a moment in which nobody saw him, and it is not told.
+    #[test]
+    fn what_the_map_leaves_out_is_new_only_far_from_all_others() {
+        let all = [chest("a", 1, 46.0, 0.0, 10.0), chest("b", 0, -46.0, 0.0, 200.0)];
+        let told = stand(&mut Opening::default(), 10_000, 1, (0.0, 0.0, Some(10.0)), &all);
+        assert!(matches!(&told[..], [Err(No::New(1, a))] if a.x == 0.0 && a.y == 0.0 && a.z == Some(10.0)), "{told:?}");
+        assert_eq!(stand(&mut Opening::default(), 10_000, 1, (2.0, 0.0, Some(10.0)), &all), [Err(No::Chest)], "44 metres");
+        assert_eq!(stand(&mut Opening::default(), 10_000, 1, (-2.0, 0.0, Some(10.0)), &all), [Err(No::Chest)], "another kind, high above");
+        assert_eq!(stand(&mut Opening::default(), 10_000, 1, (0.0, 0.0, None), &[Chest { kind: None, ..chest("c", 0, 30.0, 0.0, 10.0) }]), [Err(No::Chest)], "of no kind that is known here");
+        let mut o = Opening { had: ["a".to_string()].into(), ..Opening::default() };
+        assert_eq!(stand(&mut o, 10_000, 1, (44.0, 0.0, Some(10.0)), &all), [Err(No::Chest)], "opened before");
+        let mut o = Opening::default();
+        let told: Vec<_> = (0..10).filter_map(|i| o.look(20_000 + i * 200, Read::Chest(1), at(19_900, 0.0, 0.0, None), &all).0).collect();
+        assert_eq!(told, [Err(No::Chest)], "where he was before nobody knows");
     }
     #[test]
     fn from_afar_only_what_he_looks_at() {
@@ -356,6 +400,25 @@ mod tests {
         let above = [chest("a", 0, 3.0, 0.0, 10.0), chest("b", 0, 1.0, 0.0, 50.0)];
         assert_eq!(stand(&mut Opening::default(), 10_000, 0, (0.0, 0.0, Some(10.0)), &above), [Ok("a")]);
         assert_eq!(stand(&mut Opening::default(), 10_000, 0, (0.0, 0.0, None), &above), [Err(No::Two)]);
+    }
+    /// The one before has opened a, so the other one's a was taken for b, which he has not opened.
+    #[test]
+    fn what_one_player_has_opened_is_closed_for_another() {
+        let two = [chest("a", 0, 3.0, 0.0, 10.0), chest("b", 0, -5.0, 0.0, 10.0)];
+        let begin = || { let mut o = Opening { had: ["a".to_string()].into(), ..Opening::default() }; o.plays(Plays::Unsure); o };
+        let mut o = begin();
+        assert!(stand(&mut o, 10_000, 0, (0.0, 0.0, Some(10.0)), &two).is_empty());
+        assert_eq!(o.plays(Plays::Other), [""; 0]);
+        assert_eq!(stand(&mut o, 40_000, 0, (0.0, 0.0, Some(10.0)), &two), [Err(No::Two)]);
+        // Who has only one account hears of b, only later.
+        let mut o = begin();
+        assert!(stand(&mut o, 10_000, 0, (0.0, 0.0, Some(10.0)), &two).is_empty());
+        assert_eq!(o.plays(Plays::Same), ["b"]);
+        assert_eq!(stand(&mut o, 40_000, 0, (0.0, 0.0, Some(10.0)), &two), [Err(No::Chest)]);
+        // What is the same for both is told at once, and is no news then.
+        let mut o = begin();
+        assert_eq!(stand(&mut o, 10_000, 0, (0.0, 0.0, Some(10.0)), &two[1..]), [Ok("b")]);
+        assert_eq!(o.plays(Plays::Same), [""; 0]);
     }
     #[test]
     fn who_was_not_seen_there_just_now_opened_nothing_that_is_known() {

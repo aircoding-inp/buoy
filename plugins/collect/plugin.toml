@@ -1,11 +1,11 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.14"
-interface = "0.3.12"
+version = "0.2.18"
+interface = "0.3.15"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1", "known@1", "count@1", "map@1", "photos@1"]
-gives = []
+uses = ["taken@1", "known@1", "count@1", "map@1", "route@1", "ways@1"]
+gives = ["collected@1", "led@1"]
 awake-on = ["*:walking", "*:map"]
 
 [[key]]
@@ -24,19 +24,19 @@ name = "撤回"
 default = "Alt+B"
 
 [[key]]
-id = "photo"
-name = "看照片"
-default = "Alt+V"
-with = "photos@1"
+id = "next"
+name = "下一步"
+default = "Alt+K"
+with = "ways@1"
 
 [[key]]
 id = "lock"
-name = "锁定目标"
+name = "锁定路线"
 default = "Alt+T"
 
 [[key]]
 id = "guide"
-name = "显示指引"
+name = "开始 / 暂停指引"
 default = "Alt+G"
 
 [[key]]
@@ -47,21 +47,16 @@ with = "known@1"
 
 [[panel]]
 id = "guide"
-name = "信息条"
+name = "指引"
 
 [[panel]]
 id = "photo"
-name = "照片"
-with = "photos@1"
+name = "提示"
 
 [[setting]]
-id = "lock"
-name = "自动锁定目标"
+id = "taken"
+name = "自动标为已收集"
+line = "能认出{says}，没标上的按 {key:collect}"
+line-phone = "能认出{says}，没标上的点「标为已收集」"
 default = true
 
-[[setting]]
-id = "photo"
-name = "出现"
-with = "photos@1"
-default = "brief"
-choices = [["brief", "走近时几秒"], ["near", "走近时一直"], ["key", "按键才出"]]

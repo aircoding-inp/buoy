@@ -1,5 +1,6 @@
 use super::*;
 use crate::origins::{Origin, Via};
+use crate::record::Records;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ impl Pc {
     fn put(&self, file: &str, b: impl AsRef<[u8]>) { files::put(&self.0.join(file), b.as_ref()).unwrap(); }
     /// What the collecting plugin keeps when these are collected.
     fn collected(&self, home: &str, game: &str, ids: &[&str]) {
-        let (mut s, _) = Store::open(self.0.join(home).join("data/games").join(game).join("collect/store.bin")).unwrap();
+        let mut s = Store::open(self.0.join(home).join("data/games").join(game).join("collect/store.bin")).unwrap().0.wide();
         s.set("got", Some(json!(ids).to_string().as_bytes())).unwrap();
         s.set(EXPORT, Some(json!(ids.iter().map(|i| (i.to_string(), Value::from(true))).chain([("__scheme".to_string(), Value::from("v1"))]).collect::<Map<_, _>>()).to_string().as_bytes())).unwrap();
         if let Some(p) = s.take() { p.write().unwrap(); }
@@ -41,6 +42,20 @@ impl Pc {
         let j = Joined::read(&at).unwrap();
         assert!(j.waits() && j.taken(Store::open(at.join("store.bin")).unwrap().0.get(EXPORT)) && j.file().as_object().unwrap().iter().filter(|f| f.1 == true).count() == j.add.len() - 1);
         j.done(&at).unwrap();
+    }
+    /// The program of today runs there: the plugin made of the two has what lay in the game's folder.
+    fn handed(&self, home: &str) {
+        let data = self.0.join(home).join("data");
+        std::fs::create_dir_all(data.join("plugins")).unwrap();
+        std::fs::rename(data.join("games/silver"), data.join("plugins/silver-collect")).unwrap();
+        self.put(&format!("{home}/data/program.json"), json!({ "game": "silver", "games": { "silver": { "heir": "silver-collect", "fetch": {} } }, "looked": home }).to_string());
+    }
+    /// What the program itself has in its record there, after these were collected too.
+    fn marked(&self, at: &str, more: &[&str]) -> Vec<String> {
+        let mut r = Records::open(Me::new(&self.0.join(at))).unwrap().0;
+        if !more.is_empty() { r.mark(more.iter().map(|i| (i.to_string(), ("got".to_string(), 5, "player".to_string()))).collect()).unwrap(); }
+        for p in r.take() { p.write().unwrap(); }
+        r.all()["places"].as_object().unwrap().keys().cloned().collect()
     }
     /// Every file below, and what is in it.
     fn all(&self, folder: &str) -> BTreeMap<String, Vec<u8>> {
@@ -115,6 +130,29 @@ fn a_second_old_folder_is_joined_to_the_first() {
     assert!(pc.start("b").told.is_empty() && pc.start("a").told.is_empty());
     assert_eq!(pc.record("silver").1, of(&["S3"]));
     assert_eq!((pc.all("a"), pc.all("b")), was);
+}
+
+/// Who has collected some hundred: his record is too long for the file of the small values and lies in one of its own beside it. Taken
+/// over without that one, he would begin at nothing.
+#[test]
+fn a_long_record_is_taken_over_and_joined_like_a_short_one() {
+    let pc = Pc::new("long");
+    let ids = |of: std::ops::Range<usize>| of.map(|i| format!("S{i:04}")).collect::<Vec<_>>();
+    let (one, two) = (ids(0..600), ids(300..900));
+    for (home, all) in [("a", &one), ("b", &two)] { pc.old(home, "silver", &all.iter().map(String::as_str).collect::<Vec<_>>()); }
+    let at = |home: &str| pc.0.join(home).join("data/games/silver/collect/store.bin");
+    assert!(store::files(&at("a")).len() > 1 && std::fs::metadata(at("a")).unwrap().len() < 100, "the record lies apart");
+    pc.start("a");
+    assert_eq!(pc.record("silver"), (one.clone(), vec![]));
+    let told = pc.start("b").told;
+    assert!(told.contains(&"collect in silver: 300 of another record wait to be taken in".to_string()), "{told:?}");
+    assert_eq!(pc.record("silver"), (one, ids(600..900)));
+    // Nothing new there: it is not looked at again, and after one more it is.
+    assert!(pc.start("b").told.is_empty());
+    pc.collected("b", "silver", &ids(300..901).iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(std::fs::metadata(at("b")).unwrap().len(), std::fs::metadata(at("a")).unwrap().len(), "only the file beside it has changed");
+    pc.start("b");
+    assert_eq!(pc.record("silver").1, ids(600..901));
 }
 
 #[test]
@@ -202,6 +240,58 @@ fn what_happens_beside_it_meanwhile_is_not_lost() {
     pc.start("a");
     assert_eq!(pc.record("silver"), (of(&["S2", "S3"]), vec![]));
     assert_eq!(std::fs::read(pc.fixed().join("plugins/collect/plugin.wasm")).unwrap(), b"renewed");
+}
+
+/// The same, but he had played with this program in the fixed place before: what he collected in the one run beside it comes to the rest, wherever
+/// that breaks off, and nothing that is there goes.
+#[test]
+fn one_run_beside_it_comes_to_what_is_there() {
+    let pc = Pc::new("one-run");
+    pc.old("a", "silver", &["S1"]);
+    drop(pc.start("a"));
+    let route = |name: &str| json!({ "name": name });
+    for (home, id, own) in [("fixed", "F", "r1"), ("a", "A", "r2")] {
+        pc.handed(home);
+        let at = format!("{home}/data/plugins/silver-collect");
+        pc.marked(&at, &["S1", id]);
+        pc.put(&format!("{at}/me/routes.json"), json!({ "form": 1, "routes": { "both": route(home), own: route(home) } }).to_string());
+    }
+    pc.put("a/data/plugins/silver-collect/me/sets/m1/map.json", "{}");
+    let was = pc.all("a");
+    let mut steps = 0;
+    loop {
+        LEFT.set(steps);
+        let told = pc.start("a").told;
+        LEFT.set(usize::MAX);
+        if !told.iter().any(|t| t.contains("broken off")) { break; }
+        steps += 1;
+    }
+    assert!(steps > 3, "{steps}");
+    let at = "fixed/data/plugins/silver-collect";
+    assert_eq!(pc.marked(at, &[]), of(&["A", "F", "S1"]));
+    assert_eq!(pc.json(&format!("{at}/me/routes.json"))["routes"], json!({ "both": route("fixed"), "r1": route("fixed"), "r2": route("a") }));
+    assert!(pc.0.join(at).join("me/sets/m1/map.json").is_file());
+    let there = pc.all("fixed");
+    assert!(pc.start("a").told.is_empty());
+    assert_eq!((pc.all("fixed"), pc.all("a")), (there, was));
+    // One more such run, in which he only makes a route.
+    pc.put("a/data/plugins/silver-collect/me/routes.json", json!({ "form": 1, "routes": { "r3": route("a") } }).to_string());
+    pc.start("a");
+    assert_eq!(pc.json(&format!("{at}/me/routes.json"))["routes"]["r3"], route("a"));
+}
+
+/// The first run of this program is the one beside itself: in the fixed place the record still lies as an older program has left it, and the plugin that
+/// takes it over at this start gets both. A folder of the plugin that stood there already would be in its way.
+#[test]
+fn one_run_beside_it_comes_to_what_an_older_program_left() {
+    let pc = Pc::new("one-run-older");
+    pc.old("a", "silver", &["S1"]);
+    drop(pc.start("a"));
+    pc.handed("a");
+    pc.marked("a/data/plugins/silver-collect", &["S1", "A"]);
+    pc.start("a");
+    assert!(!pc.fixed().join("data/plugins").exists());
+    assert_eq!((pc.marked("fixed/data/games/silver", &[]), pc.record("silver")), (of(&["A", "S1"]), (of(&["S1"]), vec![])));
 }
 
 #[test]

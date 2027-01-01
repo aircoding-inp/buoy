@@ -1,6 +1,6 @@
 //! At the top left of the opened map the game says how many of a region's treasures are collected: "17 / 24" beside a golden chest.
 use crate::{StarRail, signs};
-use minimap::buoy::{Area, Corner, Cut, capture, log};
+use minimap::buoy::{Area, Corner, Cut, capture, log, touch};
 use minimap::{Count, See, Shown, Told};
 
 /// Which kinds the number is of: what stands in the open, on the map or in its rooms, but nothing that is hidden or behind a puzzle.
@@ -22,9 +22,11 @@ pub fn opened(game: &StarRail, shown: Option<&Shown>, _: &See) -> Told {
     let mut told = Told::default();
     let Some((shown, area)) = shown.and_then(|s| Some((s, game.charts.get(s.chart)?))) else { return told };
     let at = Area { origin: Corner::TopLeft, x: AT.0 / 1080.0, y: AT.1 / 1080.0, w: WIDE as f32 / 1080.0, h: HIGH as f32 / 1080.0 };
-    let Some(frame) = capture::look(at) else { return told };
+    let Some(frame) = capture::look(if touch() { crate::on_phone(at) } else { at }) else { return told };
     let (w, h) = frame.size();
-    if let Some((got, all)) = read(&frame.read(Cut { x: 0, y: 0, w, h }, (WIDE as u32, HIGH as u32), capture::Format::Rgba8)) && let Some(area) = of(game, area, all) {
+    if let Some((got, all)) = read(&frame.read(Cut { x: 0, y: 0, w, h }, (WIDE as u32, HIGH as u32), capture::Format::Rgba8)) {
+        if !fits(game, area, all) { log(&format!("the map says {all}, which {area} does not have")); return Told { another: true, ..told } }
+        let Some(area) = of(game, area, all) else { return told };
         log(&format!("the map says {got} of {all} in {area}"));
         // Of two that look the same the number has told which it is, and only then a sign is that of a place.
         if game.charts.get(shown.chart) == Some(&area) { told.left = signs::left(game, shown); }
@@ -33,14 +35,17 @@ pub fn opened(game: &StarRail, shown: Option<&Shown>, _: &See) -> Told {
     told
 }
 
-/// Of this region and the one drawn the same: the one with so many, or else the one whose name stood above the minimap. None if neither helps,
-/// or if the number is that of no such region: then it is another map than the one it was taken for.
-pub fn of(game: &StarRail, area: &str, all: u32) -> Option<String> {
-    let like = |a: &str| game.regions.get(a).and_then(|r| r.like.clone()).or_else(|| game.regions.iter().find(|(_, r)| r.like.as_deref() == Some(a)).map(|(a, _)| a.clone()));
+/// The region that is drawn the same.
+fn like(game: &StarRail, area: &str) -> Option<String> { game.regions.get(area).and_then(|r| r.like.clone()).or_else(|| game.regions.iter().find(|(_, r)| r.like.as_deref() == Some(area)).map(|(a, _)| a.clone())) }
+/// Whether this region or the one like it has so many. If not it is another map than the one it was taken for.
+pub fn fits(game: &StarRail, area: &str, all: u32) -> bool {
     // In two regions the map knows one more or one less than the game.
     let near = |a: &str| game.regions.get(a).is_some_and(|r| r.all.abs_diff(all) <= 1);
-    let Some(other) = like(area) else { return near(area).then(|| area.into()) };
-    if !near(area) && !near(&other) { return None }
+    near(area) || like(game, area).is_some_and(|o| near(&o))
+}
+/// Of this region and the one drawn the same: the one with so many, or else the one whose name stood above the minimap. None if neither helps.
+pub fn of(game: &StarRail, area: &str, all: u32) -> Option<String> {
+    let Some(other) = like(game, area) else { return Some(area.into()) };
     let has = |a: &str| game.regions.get(a).is_some_and(|r| r.all == all);
     let named = |a: &str| game.named.is_some_and(|n| a.contains(n));
     match (has(area), has(&other)) {

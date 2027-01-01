@@ -1,7 +1,7 @@
 id = "promilia"
 name = "蓝色星原"
-version = "0.1.1"
-interface = "0.3.11"
+version = "0.1.3"
+interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1"]
 
@@ -21,7 +21,8 @@ fact = "map@1"
 
 # Places, their heights and solutions, and the maps: 素素地图 (https://lsxy.susudesu.com), CC BY-NC 4.0; the pictures of the game belong to its makers.
 # Nothing of it is in this repository: each player fetches it from there. Its author changes it in place with each version of the game, and it
-# names its maps itself, so that a new one is there without a new plugin. With an address of its own (`?plain`) it comes unpacked.
+# names its maps itself, so that a new one is there without a new plugin. Its store gives the file as whoever came first took it: with an
+# address of our own (`?buoy=1`) that is mostly we, and if not the program asks by another one.
 [[data]]
 id = "places"
 name = "点位"
@@ -48,3 +49,6 @@ id = "icons"
 name = "图标"
 from = "https://lsxy.susudesu.com/assets/icon"
 list = "icons.txt"
+
+[lines]
+taken = "探索挑战"

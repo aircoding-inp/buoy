@@ -135,12 +135,13 @@ fn files_that_come_later() {
     b.screen.game(Game::Covered);
     b.host.step(500);
     b.told("unruly");
-    b.host.hub().agree("unruly");
+    b.host.hub().let_fetch("unruly", true);
     b.host.step(10_000);
     let told = b.told("unruly");
     assert_eq!(told, ["file nowhere.bin failed", "file missing.bin failed", "file photos/001.jpg here"], "in the order it becomes known");
-    // Those on the list are asked for at once, so either may be the first.
+    // Those on the list are asked for at once, so either may be the first; the one that failed is asked for again, and he hears of it once.
     let mut asked = b.web.0.lock().unwrap().clone();
     asked[1..].sort();
+    asked.dedup();
     assert_eq!(asked, ["https://example.org/d/files.txt", "https://example.org/d/p/1.jpg", "https://example.org/d/p/missing.bin"]);
 }

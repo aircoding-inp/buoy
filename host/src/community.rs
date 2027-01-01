@@ -34,8 +34,7 @@ pub struct Entry {
     pub at: String, pub size: u64, pub sha256: String,
     /// Its picture, beside the package, for whoever has not fetched that.
     pub cover: Option<Cover>,
-    /// The facts without which it does not begin.
-    pub needs: Vec<String>, pub deeds: Deeds,
+    pub deeds: Deeds,
     /// Tried on a phone, or without anything that a phone has otherwise.
     pub phone: bool,
 }
@@ -102,13 +101,14 @@ pub fn fill(folder: &Path, taken: &package::Taken, secret: &Path) -> Result<u64,
         let at = beside(package::FILE);
         let zip = read(&folder.join(&at))?;
         if package::print(&zip) != v.sha256 { return Err(say(format!("{at} is another file than the one that was looked through"))); }
-        let (m, _) = package::examine(&zip, taken).map_err(&say)?;
+        let (w, _) = package::examine(&zip, taken).map_err(&say)?;
+        let m = &w.is;
         if m.id != id || m.version != v.version { return Err(say(format!("the package is {} {}", m.id, m.version))); }
         let all = package::open(&zip).map_err(|b| say(b.why))?;
         let cover = package::cover(|n| all.contains_key(n)).map(|n| (beside(n), &all[n]));
         if let Some((at, b)) = &cover { files::put(&folder.join(at), b)?; }
         let cover = cover.map(|(at, b)| Cover { at, sha256: package::print(b) });
-        plugins.push(json!({ "id": id, "name": m.name, "author": m.author, "about": m.about, "tags": m.tags, "cover": cover, "version": m.version, "interface": m.interface, "repo": t.repo, "at": at, "size": zip.len(), "sha256": v.sha256, "needs": m.needs, "deeds": Deeds::of(&m), "phone": t.phone }));
+        plugins.push(json!({ "id": id, "name": m.name, "author": m.author, "about": m.about, "tags": m.tags, "cover": cover, "version": m.version, "interface": m.interface, "repo": t.repo, "at": at, "size": zip.len(), "sha256": v.sha256, "deeds": Deeds::of(&w), "phone": t.phone }));
     }
     let stopped: Vec<Stop> = serde_json::from_slice(&read(&folder.join("stopped.json"))?).map_err(|e| format!("stopped.json: {e}"))?;
     if stopped.iter().any(|s| s.id.is_empty() || s.why.trim().is_empty()) { return Err("stopped.json: an id and the reason, which the player reads".into()); }

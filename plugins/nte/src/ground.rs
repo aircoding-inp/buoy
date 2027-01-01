@@ -13,9 +13,13 @@ const OLD: (i32, i32) = (466, 3477);
 /// What the older map does not have, in tiles of the second finest pictures of the newer one: row, first and last column.
 const NEW: &[(i32, i32, i32)] = &[
     // 泊暮区
-    (0, 6, 6), (1, 4, 7), (2, 4, 7), (3, 3, 7), (4, 3, 7), (5, 2, 9), (6, 2, 9), (7, 2, 9), (8, 2, 9), (9, 3, 6), (10, 3, 6), (11, 2, 6), (12, 3, 6), (13, 3, 5), (14, 4, 5), (15, 3, 6),
-    // The island in the east.
-    (14, 12, 16), (15, 12, 16), (16, 14, 17), (17, 16, 17),
+    (0, 6, 6), (1, 4, 7), (2, 4, 7), (3, 3, 7), (4, 3, 7), (5, 2, 9), (6, 2, 9), (7, 2, 9),
+    // And as far into the city as its hills go: the road from there is on this one alone, and no lake is cut in two shades.
+    (8, 2, 13), (9, 3, 13), (10, 3, 13), (11, 2, 13), (12, 3, 6), (13, 3, 5), (14, 4, 5), (15, 3, 6),
+    // 噗卡乐园, the island in the east.
+    (14, 12, 16), (15, 12, 16), (16, 14, 17), (17, 14, 17),
+    // Two pieces of the road over the sea.
+    (22, 10, 10), (25, 9, 9),
 ];
 
 /// How the addresses begin, for the lists.
@@ -43,7 +47,7 @@ pub fn grid(steps: u32, name: &str, wide: i32) -> Grid {
     let to = (to.0.min(ends), to.1.min(ends));
     for t in &mut tiles { t.at = (t.at.0 - from.0, t.at.1 - from.1); }
     let per = PER * by;
-    Grid { size: ((to.0 - from.0) as u32, (to.1 - from.1) as u32), x: CORNER.0 + OLD.0 as f64 * PER + from.0 as f64 * per, y: CORNER.1 + OLD.1 as f64 * PER + from.1 as f64 * per, per, tiles, ground: None, levels: None }
+    Grid { size: ((to.0 - from.0) as u32, (to.1 - from.1) as u32), x: CORNER.0 + OLD.0 as f64 * PER + from.0 as f64 * per, y: CORNER.1 + OLD.1 as f64 * PER + from.1 as f64 * per, per, tiles, ground: None, levels: None, curve: &[] }
 }
 
 #[cfg(test)]

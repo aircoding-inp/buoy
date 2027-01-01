@@ -93,6 +93,7 @@ impl Source for Recording {
         let p = self.now.as_ref()?;
         Some(parts.iter().map(|r| p.cut(*r)).collect())
     }
+    fn alone(&self, _: &Rect) -> bool { true }
 }
 
 /// Reads a QOI picture as blue, green, red and an unused byte.

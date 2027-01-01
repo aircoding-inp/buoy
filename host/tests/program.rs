@@ -7,11 +7,12 @@ use buoy::hub::Game;
 use buoy::origins::{Origin, Origins, Via};
 use buoy::package;
 use buoy::picture::Image;
+use buoy::words::For;
 use buoy::program::{Line, Msg, Program, Shelf, World as Around};
 use buoy::{seal, shop};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,12 +21,14 @@ type Again = Arc<Mutex<u32>>;
 /// The shop on a made-up server, and what else is there.
 #[derive(Clone)]
 struct Store { files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>, key: seal::Secret, /// What is in the address of files that do not come yet.
+    /// A server on this PC that stands in for Mirror 酱 and for the one that has its files.
+    mirror: Arc<Mutex<String>>,
     held: Arc<Mutex<&'static str>>, /// What was sent, where to and with which ticket, and what is answered next; without an answer the line is dead.
     /// Where some addresses send whoever asks.
     leads: Arc<Mutex<BTreeMap<String, (u16, String)>>>, community: seal::Secret,
     sent: Arc<Mutex<Vec<(String, String, Vec<u8>)>>>, answers: Arc<Mutex<Vec<(u16, &'static str)>>> }
 impl Store {
-    fn new() -> Store { Store { files: Default::default(), key: seal::new().unwrap(), held: Default::default(), leads: Default::default(), community: seal::new().unwrap(), sent: Default::default(), answers: Default::default() } }
+    fn new() -> Store { Store { files: Default::default(), key: seal::new().unwrap(), mirror: Default::default(), held: Default::default(), leads: Default::default(), community: seal::new().unwrap(), sent: Default::default(), answers: Default::default() } }
     fn address(&self) -> shop::Address { shop::Address { urls: vec!["https://shop.test/index".into()], branch: "main", key: self.key[..64].try_into().unwrap() } }
     fn put(&self, name: &str, b: &[u8]) -> Value {
         self.files.lock().unwrap().insert(format!("https://shop.test/{name}"), b.to_vec());
@@ -45,12 +48,27 @@ impl Store {
         json!({ "id": id, "name": id, "version": version, "interface": "0.3", "from": ["https://shop.test"], "files": [self.put(&format!("{id}/{version}@plugin.toml"), toml.as_bytes()), self.put(&format!("{id}/{version}@plugin.wasm"), wasm)] })
     }
 }
+/// The plugin.toml of one that is put together of these.
+fn head(id: &str, version: &str, parts: &[&str]) -> String { format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"{}\"\nparts = {parts:?}\n", buoy::contract::version_text()) }
+impl Store {
+    /// One of several parts, each with its plugin.toml and its program.
+    fn pack(&self, id: &str, version: &str, parts: &[(&str, String, Vec<u8>)]) -> Value {
+        let mut files = vec![self.put(&format!("{id}/{version}@plugin.toml"), head(id, version, &parts.iter().map(|p| p.0).collect::<Vec<_>>()).as_bytes())];
+        for (p, toml, wasm) in parts { files.extend([self.put(&format!("{id}/{version}@{p}/plugin.toml"), toml.as_bytes()), self.put(&format!("{id}/{version}@{p}/plugin.wasm"), wasm)]); }
+        json!({ "id": id, "name": id, "version": version, "interface": "0.3", "from": ["https://shop.test"], "files": files })
+    }
+}
 impl buoy::files::Net for Store {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         if !url.starts_with("https://shop.test") && !url.starts_with("https://release-assets.") { return Web::default().get(url, so_far); }
         while { let held = *self.held.lock().unwrap(); !held.is_empty() && url.contains(held) } { std::thread::sleep(Duration::from_millis(20)); }
-        self.files.lock().unwrap().get(url).cloned().ok_or("404".into())
+        self.files.lock().unwrap().get(url).cloned().ok_or("the server answers 404".into())
     }
+    fn any(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<buoy::files::Answer, String> {
+        let at = format!("{}/{}", self.mirror.lock().unwrap(), url.strip_prefix("https://").ok_or("not https")?);
+        buoy::net::Https::here()?.any(&at, so_far)
+    }
+    fn tell(&self, _: &str, _: &str) -> Result<buoy::files::Answer, String> { Err("no network".into()) }
     fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> { self.leads.lock().unwrap().get(url).map(|(s, t)| (*s, Some(t.clone()).filter(|t| !t.is_empty()))).ok_or("no connection to the server".into()) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
         so_far(zip.len() as u64 / 2);
@@ -61,42 +79,59 @@ impl buoy::files::Net for Store {
 }
 fn sha(b: &[u8]) -> String { use sha2::Digest; seal::hex(&sha2::Sha256::digest(b)) }
 
-struct Page { line: Line, news: Receiver<String>, last: Value, screen: Screen, shelf: Shelf, guides: Arc<AtomicBool>, there: Arc<Mutex<Vec<String>>>, thread: Option<std::thread::JoinHandle<()>> }
+struct Page { line: Line, /// All that it was ever told.
+    heard: String, news: Receiver<String>, last: Value, screen: Screen, shelf: Shelf, guides: Arc<AtomicBool>, there: Arc<Mutex<Vec<String>>>, faced: Arc<Mutex<Option<String>>>, thread: Option<std::thread::JoinHandle<()>> }
 
 fn open(home: &Folder) -> Page { open_with(home, &Store::new(), &Again::default()) }
 fn open_with(home: &Folder, store: &Store, again: &Again) -> Page { open_all(home, store, again, false, Journal::default(), channel().0) }
 /// `shown`: the files that the player was shown in their folder.
-fn open_all(home: &Folder, store: &Store, again: &Again, phone: bool, journal: Journal, shown: std::sync::mpsc::Sender<std::path::PathBuf>) -> Page {
+fn open_all(home: &Folder, store: &Store, again: &Again, phone: bool, journal: Journal, shown: std::sync::mpsc::Sender<std::path::PathBuf>) -> Page { open_later(home, store, again, phone, journal, shown, Arc::default()) }
+/// `ahead`: by how many milliseconds the player's clock is later than this one.
+fn open_later(home: &Folder, store: &Store, again: &Again, phone: bool, journal: Journal, shown: std::sync::mpsc::Sender<std::path::PathBuf>, ahead: Arc<AtomicU64>) -> Page {
     let screen = Screen::new((1920, 1080), Box::new(|x, y| [90, (x / 8) as u8, (y / 8) as u8]));
     let (shelf, guides, there) = (Shelf::default(), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
+    let faced = Arc::new(Mutex::new(None::<String>));
+    let faced_too = faced.clone();
     let ((out, news), (send, line)) = (channel(), channel());
     let (plugins, data, s) = (home.0.join("plugins"), home.0.join("data"), screen.clone());
     let (store, again, program) = (store.clone(), again.clone(), Some(home.0.clone()));
     let (shelf_too, guides_too, there_too) = (shelf.clone(), guides.clone(), there.clone());
     let thread = std::thread::spawn(move || {
         let (p, l) = Program::new(Around {
-            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
+            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, show: Box::new(|| ()), reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
             source: Box::new(move |_, _| Box::new(s.clone())),
             there: Box::new(move |all| all.iter().map(|w| there_too.lock().unwrap().iter().any(|t| w.title.contains(t))).collect()),
+            front: Box::new(move |all| all.iter().position(|w| faced_too.lock().unwrap().as_ref().is_some_and(|t| w.title.contains(t)))), pad: Box::new(|| Some("playstation")),
             shop: store.address(), community: Some(shop::Address { urls: vec!["https://shop.test/others/index.json".into()], branch: "main", key: store.community[..64].try_into().unwrap() }), program, phone, again: Box::new(move || { *again.lock().unwrap() += 1; Ok(()) }),
             net: Box::new(move || Ok(Box::new(store.clone()))),
             out: Box::new(move |t| { let _ = out.send(t); }),
         });
         send.send(l).unwrap();
-        p.run();
+        p.with_clock(move || clock() + ahead.load(Relaxed)).run();
     });
     let line = line.recv().unwrap();
     line.tell(Msg::Window(true));
-    Page { line, news, last: Value::Null, screen, shelf, guides, there, thread: Some(thread) }
+    Page { line, heard: String::new(), news, last: Value::Null, screen, shelf, guides, there, faced, thread: Some(thread) }
 }
+/// What the clock of this PC shows, in milliseconds.
+fn clock() -> u64 { buoy::program::now_ms().saturating_add_signed(buoy::machine::ahead_of_utc_ms()) }
 impl Page {
-    fn tell(&self, v: Value) { self.line.tell(Msg::Do(v)); }
+    /// As the page does, which knows in which plugin a part is.
+    fn tell(&self, mut v: Value) {
+        let part = v["plugin"].as_str().map(String::from);
+        if ["key", "key-swap", "buttons", "hold", "keys-first"].contains(&v["do"].as_str().unwrap()) {
+            let p = part.unwrap();
+            for id in ["id", "with"] { if let Some(k) = v[id].as_str().map(|k| named(&p, k)) { v[id] = json!(k.1); } }
+            v["plugin"] = json!(named(&p, "").0);
+        } else if v["in"].is_null() && (part.is_some() || ["map", "export"].contains(&v["do"].as_str().unwrap())) { v["in"] = json!(full(&part.unwrap_or("every".into())).split('/').next().unwrap()); }
+        self.line.tell(Msg::Do(v));
+    }
     /// What the page knows as soon as this is so.
     fn until(&mut self, what: &str, so: impl Fn(&Value) -> bool) -> Value {
         let begin = Instant::now();
         while self.last.is_null() || !so(&self.last) {
             let left = Duration::from_secs(20).checked_sub(begin.elapsed());
-            match left.and_then(|l| self.news.recv_timeout(l).ok()) { Some(t) => self.last = serde_json::from_str(&t).unwrap(), None => panic!("not {what}: {:#}", self.last) }
+            match left.and_then(|l| self.news.recv_timeout(l).ok()) { Some(t) => { self.last = serde_json::from_str(&t).unwrap(); self.heard.push_str(&t); } None => panic!("not {what}: {:#}", self.last) }
         }
         self.last.clone()
     }
@@ -106,37 +141,39 @@ impl Page {
     }
     fn end(mut self) { self.line.tell(Msg::Quit); self.thread.take().unwrap().join().unwrap(); }
 }
-fn plug<'a>(v: &'a Value, id: &str) -> &'a Value { v["open"]["plugins"].as_array().and_then(|a| a.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null) }
-fn press<'a>(v: &'a Value, plugin: &str, id: &str) -> &'a Value { plug(v, plugin)["keys"].as_array().and_then(|a| a.iter().find(|k| k["id"] == id)).map_or(&Value::Null, |k| &k["press"]) }
-
-/// A game that brings where the player is, a function that needs it, one that needs nothing, one of another game, one that needs
-/// what nobody gives, and one that cannot be read.
-/// As if the program itself had installed them, as they are now.
-fn ours(home: &Folder) {
-    let mut origins = Origins::read(&home.0.join("data"));
-    for id in ["place", "every", "elsewhere", "hungry", "unruly"] {
-        let print = origins.print(&home.0.join("plugins").join(id)).unwrap();
-        origins.put(id, Origin { from: Via::Ours, print, ..Origin::default() }).unwrap();
-    }
+/// The plugin that has most of what is looked at here.
+const BOTH: &str = "place-every";
+fn full(part: &str) -> String { if ["place", "every"].contains(&part) { format!("{BOTH}/{part}") } else { part.into() } }
+/// Whose an action is on the page, and its id there.
+fn named(part: &str, id: &str) -> (String, String) { let n = format!("{}/{id}", full(part)); let (p, id) = n.split_once('/').unwrap(); (p.into(), id.into()) }
+fn key<'a>(v: &'a Value, plugin: &str, id: &str) -> &'a Value { let n = named(plugin, id); v["keys"]["all"].as_array().and_then(|a| a.iter().find(|k| k["id"] == n.1 && k["plugin"] == n.0)).unwrap_or(&Value::Null) }
+fn seat<'a>(v: &'a Value, id: &str) -> &'a Value { v["open"]["plugins"].as_array().and_then(|a| a.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null) }
+fn plug<'a>(v: &'a Value, part: &str) -> &'a Value { seat(v, full(part).split('/').next().unwrap())["parts"].as_array().and_then(|a| a.iter().find(|p| p["id"] == part)).unwrap_or(&Value::Null) }
+fn press<'a>(v: &'a Value, plugin: &str, id: &str) -> &'a Value { &key(v, plugin, id)["press"] }
+fn origin(home: &Folder, id: &str, from: Via) {
+    let (mut origins, folder) = (Origins::read(&home.0.join("data")), home.0.join("plugins").join(id));
+    let print = origins.print(&folder, &package::Whole::at(&folder, For::Player).unwrap()).unwrap();
+    origins.put(id, Origin { from, print, ..Origin::default() }).unwrap();
 }
+
+/// As if the program itself had installed them, as they are now.
+fn ours(home: &Folder) { for id in [BOTH, "unruly"] { origin(home, id, Via::Ours); } }
+/// For one game: a plugin of two parts, of which one brings where the player is and the other needs it, and one of a single part that needs
+/// nothing; and one that cannot be read.
 fn home() -> Folder {
     let home = Folder::new("home");
     let put = |from: &str, id: &str, change: &dyn Fn(String) -> String| {
         let f = plugin(from);
-        for file in ["plugin.wasm"] { home.put(&format!("plugins/{id}/{file}"), &std::fs::read(f.0.join(file)).unwrap()); }
+        for file in ["plugin.wasm"] { home.put(&format!("plugins/{}/{file}", full(id)), &std::fs::read(f.0.join(file)).unwrap()); }
         let toml = std::fs::read_to_string(f.0.join("plugin.toml")).unwrap().replace("\r\n", "\n");
-        home.put(&format!("plugins/{id}/plugin.toml"), change(toml).as_bytes());
+        home.put(&format!("plugins/{}/plugin.toml", full(id)), change(toml).as_bytes());
     };
     let looks = |t: String| t.split("[[screen]]").next().unwrap().to_string();
     put("reader", "place", &|t| looks(t).replace("id = \"reader\"", "id = \"place\"").replace("awake-on = [\"silver:walking\"]\n", ""));
-    let every = |id: &str, awake: &str, needs: &str| { let (id, awake, needs) = (id.to_string(), awake.to_string(), needs.to_string()); move |t: String| {
-        let data = "[[data]]\nid = \"d\"\nname = \"照片\"\nfrom = \"https://example.org/d\"\nlist = \"files.txt\"\n";
-        looks(t).replace("id = \"every\"", &format!("id = \"{id}\"")).replace("name = \"全部\"", &format!("name = \"{id}\"")).replace("awake-on = [\"*:walking\", \"city:sign\"]", &awake).replace("position@1", &needs) + data
-    } };
-    put("every", "every", &every("every", "", "position@1"));
-    put("every", "elsewhere", &every("elsewhere", "awake-on = [\"city:sign\"]", "position@1"));
-    put("every", "hungry", &every("hungry", "", "places@1"));
-    put("unruly", "unruly", &|t| t);
+    let data = "[[data]]\nid = \"d\"\nname = \"照片\"\nfrom = \"https://example.org/d\"\nlist = \"files.txt\"\n";
+    put("every", "every", &|t| looks(t).replace("awake-on = [\"*:walking\", \"city:sign\"]", "") + data);
+    put("unruly", "unruly", &|t| t + "\n[game]\nid = \"silver\"\nwindow = { class = \"UnrealWindow\", title = [\"Made-up game\"] }\n");
+    home.put(&format!("plugins/{BOTH}/plugin.toml"), head(BOTH, "1.0", &["place", "every"]).as_bytes());
     // As if the plaza had fetched them.
     ours(&home);
     home.put("plugins/broken/plugin.toml", b"id = \"broken\"");
@@ -148,13 +185,14 @@ fn home() -> Folder {
 fn a_game_is_chosen_set_up_and_guided() {
     let home = home();
     // From an earlier time in the game.
-    home.put("data/games/silver/panels.json", json!([
+    home.put("data/plugins/place-every/panels.json", json!([
         { "plugin": "every", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["row", "", "plain"], ["text", "去那里", "title"], ["key", "go", ""], ["end", "", ""], ["image", "red.png", "photo"]] } },
         { "plugin": "every", "panel": { "id": "bad", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["end", "", ""]] } },
         { "plugin": "gone", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["text", "x", "text"]] } },
     ]).to_string().as_bytes());
-    home.put("plugins/every/red.png", &Image { w: 40, h: 20, rgba: [255, 0, 0, 255].repeat(800) }.png().unwrap());
+    home.put("plugins/place-every/every/red.png", &Image { w: 40, h: 20, rgba: [255, 0, 0, 255].repeat(800) }.png().unwrap());
     let mut p = open(&home);
+    p.screen.game(Game::Gone);
     p.tell(json!({ "do": "hello" }));
     let v = p.until("there", |v| v["games"].is_array());
     assert_eq!((v["games"].as_array().unwrap().len(), &v["games"][0]["id"], &v["games"][0]["there"], &v["open"], &v["last"]), (1, &json!("silver"), &json!(false), &Value::Null, &json!("")));
@@ -162,69 +200,105 @@ fn a_game_is_chosen_set_up_and_guided() {
     p.until("seen that the game runs", |v| v["games"][0]["there"] == true);
 
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    let v = p.until("open", |v| plug(v, "every")["stage"] == "runs" && plug(v, "unruly")["stage"] == "runs" && !plug(v, "every")["choice"].is_null());
+    let v = p.until("open", |v| plug(v, "every")["stage"] == "runs" && plug(v, "unruly")["stage"] == "runs" && !plug(v, "every")["choice"].is_null() && v["open"]["state"] != "off");
     let ids: Vec<&str> = v["open"]["plugins"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["place", "every", "unruly"], "the game first, and only what finds in it what it needs");
-    assert_eq!((&v["open"]["state"], &v["shop"]["bad"][0]["name"], &plug(&v, "every")["home"], &plug(&v, "place")["function"]), (&json!("off"), &json!("broken"), &json!({ "number": 1, "note": "n" }), &json!(false)));
-    assert_eq!(v["open"]["fetch"][0], json!({ "plugin": "every", "name": "照片", "from": "example.org", "live": null, "on": null, "whole": "", "all": 0, "missing": 0, "why": null }));
+    assert_eq!(ids, [BOTH, "unruly"], "both that are for this game");
+    assert_eq!((&v["open"]["state"], &v["shop"]["bad"][0]["name"], &plug(&v, "every")["home"]), (&json!("gone"), &json!("broken"), &json!({ "number": 1, "note": "n" })));
+    assert_eq!(seat(&v, BOTH)["fetch"][0], json!({ "plugin": "every", "name": "照片", "from": "example.org", "live": null, "on": null, "whole": "", "all": 0, "missing": 0, "got": null, "why": null, "parts": [{ "name": "照片", "whole": false, "all": null, "here": 0, "bytes": 0, "failed": 0, "busy": false }] }), "nothing is fetched before he says so, not even the list that says how many photos there are");
 
-    // Keys: what is taken from another one gets the old one in exchange.
-    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), &v["open"]["keys"][0]["press"]), (&json!("F8"), &json!("F9"), &json!("Alt+Shift+M")));
+    // Keys: what somebody else has only with his word.
+    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), press(&v, "", "walk")), (&json!("F8"), &json!("F9"), &json!("Alt+R")));
+    assert_eq!(v["keys"]["plugins"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap(), p["held"].as_str().unwrap(), p["own"] == true)).collect::<Vec<_>>()[0], ("Buoy", "Alt", false));
     p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "F9" }));
-    let v = p.until("changed", |v| press(v, "every", "go") == "F9");
-    assert_eq!(press(&v, "unruly", "act"), "F8");
-    p.tell(json!({ "do": "key", "plugin": "", "id": "moves", "press": "Shift+Alt+K" }));
-    p.until("changed", |v| v["open"]["keys"][0]["press"] == "Shift+Alt+K");
-    p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "K" }));
     let v = p.until("told", |v| v["says"][0] == 1);
-    assert_eq!(press(&v, "every", "go"), "F9");
+    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act")), (&json!("F8"), &json!("F9")));
+    p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "F9", "sure": true }));
+    p.until("they have changed", |v| press(v, "every", "go") == "F9" && press(v, "unruly", "act") == "F8");
+    p.tell(json!({ "do": "key", "plugin": "unruly", "id": "act", "press": "Ctrl+Mouse4" }));
+    let v = p.until("a press of its own", |v| press(v, "unruly", "act") == "Ctrl+Mouse4");
+    assert!(v["keys"]["all"].as_array().unwrap().iter().any(|k| k["text"] == "Ctrl+侧键 1"));
+    p.tell(json!({ "do": "key-swap", "plugin": "", "id": "walk", "with": "note" }));
+    p.until("laid on the other", |v| press(v, "", "walk") == "Alt+J");
+    p.tell(json!({ "do": "hold", "plugin": "" }));
+    let v = p.until("all of these", |v| press(v, "", "walk") == "Alt+Shift+J");
+    assert_eq!((press(&v, "every", "go"), press(&v, "unruly", "act"), press(&v, "", "mark")), (&json!("F9"), &json!("Ctrl+Mouse4"), &json!("Alt+Shift+P")));
 
     // A file that a plugin offers, where he wants it; and one that is not there.
     let to = home.0.join("进度.json");
     p.tell(json!({ "do": "export", "plugin": "every", "file": "red.png", "to": to }));
     p.until("saved", |v| v["says"][1] == "已导出");
-    assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(home.0.join("plugins/every/red.png")).unwrap());
+    assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(home.0.join("plugins/place-every/every/red.png")).unwrap());
     p.tell(json!({ "do": "export", "plugin": "every", "file": "nothing.json", "to": to }));
     p.until("told", |v| v["says"][1] == "没有可以导出的");
+    // A map of his own, for a friend.
+    p.tell(json!({ "do": "map", "what": "new", "id": "", "name": "我的" }));
+    fn list(at: &std::path::Path) -> Option<Value> { std::fs::read_dir(at).ok()?.flatten().map(|f| f.path()).find_map(|f| if f.is_dir() { list(&f) } else if f.ends_with("me/maps.json") { serde_json::from_slice(&std::fs::read(f).ok()?).ok() } else { None }) }
+    let id = || list(&home.0)?["maps"].as_object()?.keys().find(|k| *k != "ours").cloned();
+    // The page has nothing new to say of it here, where no plugin has places.
+    let wait = |so: &dyn Fn() -> bool| { let t = Instant::now(); while !so() { assert!(t.elapsed() < Duration::from_secs(20)); std::thread::sleep(Duration::from_millis(20)); } };
+    // Read once: the file is written anew now and then, and is away for a moment.
+    let new = std::cell::OnceCell::new();
+    wait(&|| id().is_some_and(|i| new.set(i).is_ok()));
+    p.tell(json!({ "do": "export", "to": home.0.join("我的.json"), "map": new.get(), "name": "我的" }));
+    let file = home.0.join("我的.json");
+    wait(&|| file.exists());
+    let out: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((&out["buoy"], &out["map"]["name"]), (&json!("map@1"), &json!("我的")));
 
     // The panels as they will look, larger when the player wants it so.
     p.tell(json!({ "do": "panels", "on": true }));
-    let v = p.until("shown", |v| v["open"]["panels"].as_array().is_some_and(|a| !a.is_empty()));
-    let small = p.image(&v["open"]["panels"][0]["image"]);
-    assert_eq!((v["open"]["panels"].as_array().unwrap().len(), v["open"]["panels"][0]["own"].clone()), (1, json!(false)));
+    let v = p.until("shown", |v| seat(v, BOTH)["panels"].as_array().is_some_and(|a| !a.is_empty()));
+    let small = p.image(&seat(&v, BOTH)["panels"][0]["image"]);
+    assert_eq!((seat(&v, BOTH)["panels"].as_array().unwrap().len(), seat(&v, BOTH)["panels"][0]["own"].clone()), (1, json!(false)));
     assert!(small.w > 40 && small.h > 15 && small.rgba.chunks(4).any(|p| p[3] == 0) && small.rgba.chunks(4).any(|p| p[3] > 200), "{}x{}", small.w, small.h);
     assert!(small.rgba.chunks(4).filter(|p| p[0] > 200 && p[1] < 40).count() > 100, "with its picture, though nothing is shown in the game");
-    let (at, name) = (v["open"]["panels"][0]["at"].clone(), v["open"]["panels"][0]["name"].clone());
-    assert_eq!((name, at["wide"].clone(), at["high"].clone()), (json!("panel"), json!(2560), json!(1440)), "called as its plugin.toml says");
-    assert!((at["x"].as_i64().unwrap() - 144).abs() < 200 && (at["y"].as_i64().unwrap() - 144).abs() < 100, "{at}");
+    let (at, name) = (seat(&v, BOTH)["panels"][0]["at"].clone(), seat(&v, BOTH)["panels"][0]["name"].clone());
+    assert_eq!((name, at["wide"].clone(), at["high"].clone()), (json!("panel"), json!(1920), json!(1080)), "called as its plugin.toml says");
+    assert!((at["x"].as_i64().unwrap() - 108).abs() < 200 && (at["y"].as_i64().unwrap() - 108).abs() < 100, "{at}");
     p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "size": 1.5, "shade": 0.5 }));
-    let v = p.until("larger", |v| v["open"]["panels"][0]["own"] == true);
-    let large = p.image(&v["open"]["panels"][0]["image"]);
+    let v = p.until("larger", |v| seat(v, BOTH)["panels"][0]["own"] == true);
+    let large = p.image(&seat(&v, BOTH)["panels"][0]["image"]);
     assert!((large.w as f32 / small.w as f32 - 1.5).abs() < 0.12, "{} after {}", large.w, small.w);
+    let was = seat(&v, BOTH)["panels"][0]["at"]["x"].as_i64().unwrap();
+    p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "x": 0.1, "size": 1.5 }));
+    let v = p.until("moved", |v| seat(v, BOTH)["panels"][0]["x"].as_f64().is_some_and(|x| x > 0.05));
+    let (now, unit) = (seat(&v, BOTH)["panels"][0]["at"]["x"].as_i64().unwrap(), seat(&v, BOTH)["panels"][0]["unit"].as_f64().unwrap());
+    assert!((now - was - (unit * 0.1) as i64).abs() <= 2, "{was} {now}: the page can tell where it will be");
+    // Locked it stays as it is, and is locked for whoever changes something else of it; a lock alone is no look of its own.
+    p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "x": 0.1, "size": 1.5, "locked": true }));
+    let v = p.until("locked", |v| seat(v, BOTH)["panels"][0]["locked"] == true);
+    assert_eq!(seat(&v, BOTH)["panels"][0]["own"], true);
+    p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "size": 1.0, "shade": 1.0, "x": 0.0, "y": 0.0 }));
+    p.until("locked, as the plugin has it", |v| seat(v, BOTH)["panels"][0]["own"] == false && seat(v, BOTH)["panels"][0]["locked"] == true);
     p.tell(json!({ "do": "put", "plugin": "every", "id": "p" }));
-    p.until("as before", |v| v["open"]["panels"][0]["own"] == false);
+    p.until("as before", |v| seat(v, BOTH)["panels"][0]["own"] == false && seat(v, BOTH)["panels"][0]["locked"] == false);
+    // Made small and seen again, the page still shows them.
+    p.line.tell(Msg::Window(false));
+    std::thread::sleep(Duration::from_millis(300));
+    while p.news.try_recv().is_ok() {}
+    p.last = Value::Null;
+    p.line.tell(Msg::Window(true));
+    p.until("seen again", |v| seat(v, BOTH)["panels"].as_array().is_some_and(|a| !a.is_empty()));
     p.tell(json!({ "do": "panels", "on": false }));
-    p.until("gone", |v| v["open"]["panels"] == json!([]));
+    p.until("gone", |v| seat(v, BOTH)["panels"] == json!([]));
     assert!(p.shelf.lock().unwrap().values().all(|w| matches!(w, Where::Disk(_))), "painted ones are not kept");
 
     p.tell(json!({ "do": "set", "plugin": "every", "id": "word", "value": "b" }));
     p.until("set", |v| plug(v, "every")["settings"][0]["value"] == "b");
-    p.tell(json!({ "do": "fetch", "plugin": "every", "on": true }));
-    p.until("agreed", |v| v["open"]["fetch"][0]["on"] == true);
-    p.tell(json!({ "do": "remove", "game": "silver", "id": "unruly" }));
-    let v = p.until("away", |v| plug(v, "unruly")["added"] == false);
-    assert!(home.0.join("plugins/unruly/plugin.wasm").is_file(), "the only copy there is");
+    p.tell(json!({ "do": "remove", "id": "unruly" }));
+    let v = p.until("away", |v| seat(v, "unruly").is_null() && offer(v, "silver", "unruly").is_null());
+    assert!(!home.0.join("plugins/unruly").exists() && home.0.join("data/deleted/unruly/plugin.wasm").is_file(), "it may be the only copy there is");
     assert_eq!(plug(&v, "every")["stage"], "runs");
-    assert!(p.screen.0.lock().unwrap().taken.is_empty(), "the game is not looked at before the player begins");
-    assert!(!p.guides.load(Relaxed));
+    assert!(p.screen.0.lock().unwrap().taken.is_empty(), "there is nothing to look at yet");
+    assert!(p.guides.load(Relaxed), "it waits for the game, also without its window");
 
-    p.tell(json!({ "do": "start", "on": true }));
+    // Nobody has to begin it: the game comes, and it is guided.
+    p.screen.game(Game::Front);
     p.until("guided", |v| v["open"]["state"] == "front");
     assert!(p.guides.load(Relaxed));
     let begin = Instant::now();
     while p.screen.0.lock().unwrap().taken.is_empty() { assert!(begin.elapsed() < Duration::from_secs(10), "no picture"); std::thread::sleep(Duration::from_millis(50)); }
-    // Going back to the other games does not end it, and neither does closing the window.
-    p.tell(json!({ "do": "leave" }));
+    // Closing the window does not end it.
     p.line.tell(Msg::Window(false));
     std::thread::sleep(Duration::from_millis(300));
     while p.news.try_recv().is_ok() {}
@@ -232,69 +306,118 @@ fn a_game_is_chosen_set_up_and_guided() {
     assert!(p.news.recv_timeout(Duration::from_millis(1500)).is_err(), "nobody is there to hear it");
     p.line.tell(Msg::Window(true));
     p.until("back", |v| v["open"]["state"] == "gone");
-    p.tell(json!({ "do": "start", "on": false }));
-    p.until("ended", |v| v["open"]["state"] == "off");
+    // With the last one switched off there is nothing to do; it stays on the PC.
+    p.tell(json!({ "do": "use", "id": BOTH, "on": false }));
+    let v = p.until("ended", |v| v["open"]["state"] == "off");
+    assert_eq!((offer(&v, "silver", BOTH)["on"].clone(), p.guides.load(Relaxed), home.0.join("plugins/place-every/every/plugin.wasm").is_file()), (json!(false), false, true));
     let n = p.screen.0.lock().unwrap().taken.len();
     p.screen.game(Game::Front);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(p.screen.0.lock().unwrap().taken.len(), n, "ended is ended");
-    p.tell(json!({ "do": "leave" }));
-    p.until("left", |v| v["open"].is_null());
+    p.tell(json!({ "do": "use", "id": BOTH, "on": true }));
+    p.until("at work again", |v| v["open"]["state"] == "front" && plug(v, "every")["stage"] == "runs");
     p.end();
 
     // The next time everything is as it was left.
     let mut p = open(&home);
     let v = p.until("there", |v| v["games"].is_array());
-    assert_eq!((&v["last"], &v["games"][0]["home"], v["games"][0]["last"].as_u64().unwrap() > 0), (&json!("silver"), &json!(["every", 1.0, "n"]), true));
+    assert_eq!((&v["last"], &offer(&v, "silver", BOTH)["home"], v["games"][0]["last"].as_u64().unwrap() > 0), (&json!("silver"), &json!(["全部", 1.0, "n"]), true));
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("open", |v| plug(v, "every")["stage"] == "runs");
-    assert_eq!((press(&v, "every", "go"), &v["open"]["keys"][0]["press"], &plug(&v, "unruly")["added"], &plug(&v, "every")["settings"][0]["value"], &v["open"]["fetch"][0]["on"]), (&json!("F9"), &json!("Shift+Alt+K"), &json!(false), &json!("b"), &json!(true)));
-    p.tell(json!({ "do": "get", "game": "silver", "id": "unruly" }));
-    p.until("there again", |v| plug(v, "unruly")["stage"] == "runs");
+    assert_eq!((press(&v, "every", "go"), press(&v, "", "walk"), &offer(&v, "silver", "unruly"), &plug(&v, "every")["settings"][0]["value"], &seat(&v, BOTH)["fetch"][0]["on"]), (&json!("F9"), &json!("Alt+Shift+J"), &&Value::Null, &json!("b"), &Value::Null));
     p.end();
 }
 
-/// A game whose plugin has to fetch a map first: nothing starts without it, then all at once.
+/// The game that is played is the one that is open, whichever the window shows, and also without a window.
+#[test]
+fn the_game_in_front_is_the_one_that_is_open() {
+    let home = home();
+    let f = plugin("reader");
+    let toml = std::fs::read_to_string(f.0.join("plugin.toml")).unwrap().replace("\r\n", "\n");
+    let toml = toml.split("[[screen]]").next().unwrap().replace("id = \"reader\"", "id = \"far\"").replace("awake-on = [\"silver:walking\"]\n", "").replace("id = \"silver\"", "id = \"far\"").replace("Made-up game", "Far game");
+    home.put("plugins/far/plugin.toml", toml.as_bytes());
+    home.put("plugins/far/plugin.wasm", &std::fs::read(f.0.join("plugin.wasm")).unwrap());
+    let mut p = open(&home);
+    let front = |p: &Page, t: &str| *p.faced.lock().unwrap() = Some(t.into());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| v["open"]["game"] == "silver");
+    front(&p, "Far game");
+    p.until("the other", |v| v["open"]["game"] == "far" && v["last"] == "far" && v["open"]["state"] != "off");
+    p.line.tell(Msg::Window(false));
+    front(&p, "Made-up game");
+    std::thread::sleep(Duration::from_millis(2500));
+    while p.news.try_recv().is_ok() {}
+    p.last = Value::Null;
+    p.line.tell(Msg::Window(true));
+    assert_eq!(p.until("told", |v| !v["open"].is_null())["open"]["game"], "silver");
+    // One without a plugin that is on is nobody's business.
+    p.tell(json!({ "do": "use", "id": "far", "on": false }));
+    front(&p, "Far game");
+    std::thread::sleep(Duration::from_millis(2500));
+    p.tell(json!({ "do": "say", "text": "x" }));
+    assert_eq!(p.until("said", |v| v["says"][1] == "x")["open"]["game"], "silver");
+    p.end();
+}
+
+/// A game whose plugin has to fetch a map first: nothing starts without it, then all at once. From us it comes with the game; somebody else's asks.
 #[test]
 fn a_map_comes_first() {
     let home = home();
-    let file = "plugins/place/plugin.toml";
+    let file = "plugins/place-every/place/plugin.toml";
     let toml = std::fs::read_to_string(home.0.join(file)).unwrap();
     let source = |from: &str| format!("{toml}\n[[data]]\nid = \"m\"\nname = \"地图\"\nfrom = [{from}]\nlist = \"map.txt\"\nwhole = true\n");
-    home.put("plugins/place/map.txt", b"map/one\t1\nmap/two\t2\n");
-    let fetch = |on: Value, missing: u32, all: u32| json!({ "plugin": "place", "name": "地图", "from": "example.org", "live": null, "on": on, "whole": "地图", "all": all, "missing": missing, "why": null });
+    home.put("plugins/place-every/place/map.txt", b"map/one\t1\nmap/two\t2\n");
+    let fetch = |on: Value, missing: u32, all: u32| json!({ "plugin": "place", "name": "地图", "from": "example.org", "live": null, "on": on, "whole": "地图", "all": all, "missing": missing, "got": null, "why": null, "parts": [{ "name": "地图", "whole": true, "all": 2, "here": 2, "bytes": 2, "failed": 0, "busy": false }] });
     let waits = |v: &Value| ["place", "every"].iter().all(|id| plug(v, id)["stage"] == "starts");
 
-    // Nobody has it.
-    home.put(file, source("\"https://example.org/missing\"").as_bytes());
+    // Somebody else's: nothing is asked for before the player says so.
+    home.put("plugins/place-every/every/files.txt", b"");
+    home.put(file, source("\"https://example.org/m\"").as_bytes());
     ours(&home);
+    origin(&home, BOTH, Via::Import);
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    let v = p.until("asked", |v| v["open"]["fetch"][0]["missing"] == 2 && !v["open"]["plugins"].as_array().unwrap().is_empty());
-    assert_eq!((&v["open"]["fetch"][0], waits(&v)), (&fetch(Value::Null, 2, 2), true));
-    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
-    let v = p.until("failed", |v| v["open"]["fetch"][0]["why"].is_string());
-    assert!(waits(&v) && v["open"]["fetch"][0]["why"].as_str().unwrap().contains("404"));
+    let v = p.until("asked", |v| seat(v, BOTH)["fetch"][0]["missing"] == 2 && !v["open"]["plugins"].as_array().unwrap().is_empty());
+    assert_eq!((&seat(&v, BOTH)["fetch"][0]["on"], waits(&v), home.0.join("data/plugins/place-every/place/data/m/map").exists()), (&Value::Null, true, false));
     p.end();
 
-    // The second address has it; the player has agreed before.
+    std::fs::remove_file(home.0.join("plugins/place-every/every/files.txt")).unwrap();
+    // Ours, and he has chosen it, but nobody has it: when the player wants it at once again, not only after half a minute.
+    home.put(file, source("\"https://shop.test/late\"").as_bytes());
+    ours(&home);
+    let store = Store::new();
+    let mut p = open_with(&home, &store, &Again::default());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("asked too", |v| seat(v, BOTH)["fetch"][0]["missing"] == 2);
+    // Which map he wants he says before any has come, and it is kept.
+    assert_eq!((&seat(&v, BOTH)["maps"]["now"], &seat(&v, BOTH)["fetch"][0]["on"]), (&json!(""), &Value::Null));
+    p.tell(json!({ "do": "map", "what": "take", "id": "ours" }));
+    p.until("chosen", |v| seat(v, BOTH)["maps"]["now"] == "ours" && seat(v, BOTH)["fetch"][0]["on"].is_null());
+    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
+    let v = p.until("failed", |v| seat(v, BOTH)["fetch"][0]["why"].is_string());
+    assert!(waits(&v) && seat(&v, BOTH)["fetch"][0]["on"] == true && seat(&v, BOTH)["fetch"][0]["why"].as_str().unwrap().contains("404"));
+    for f in ["late/1", "late/2"] { store.put(f, b"map"); }
+    p.tell(json!({ "do": "again", "plugin": "place" }));
+    p.until("tried again", |v| plug(v, "place")["stage"] == "runs" && seat(v, BOTH)["fetch"][0]["why"].is_null());
+    p.end();
+    std::fs::remove_dir_all(home.0.join("data/plugins/place-every/place/data")).unwrap();
+
+    // The second address has it.
     home.put(file, source("\"https://example.org/missing\", \"https://example.org/m\"").as_bytes());
     ours(&home);
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("begun", |v| plug(v, "every")["stage"] == "runs" && plug(v, "place")["stage"] == "runs");
-    assert_eq!(v["open"]["fetch"][0], fetch(json!(true), 0, 0));
-    assert!(["one", "two"].iter().all(|f| home.0.join("data/games/silver/place/data/m/map").join(f).is_file()));
+    assert_eq!((&seat(&v, BOTH)["fetch"][0], &seat(&v, BOTH)["maps"]["now"]), (&fetch(json!(true), 0, 0), &json!("ours")));
+    assert!(["one", "two"].iter().all(|f| home.0.join("data/plugins/place-every/place/data/m/map").join(f).is_file()));
     p.end();
 
     // Something to spare that nobody has keeps no plugin waiting.
-    home.put("plugins/place/more.txt", b"high\n");
+    home.put("plugins/place-every/place/more.txt", b"high\n");
     home.put(file, format!("{}\n[[data]]\nid = \"h\"\nname = \"高度\"\nfrom = \"https://example.org/missing\"\nlist = \"more.txt\"\nwhole = true\nspare = true\n", source("\"https://example.org/m\"")).as_bytes());
     ours(&home);
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    p.until("opened", |v| v["open"]["plugins"].as_array().is_some_and(|p| !p.is_empty()));
-    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
     p.until("begun without it", |v| plug(v, "place")["stage"] == "runs" && plug(v, "every")["stage"] == "runs");
     p.end();
 }
@@ -329,10 +452,10 @@ fn pictures_of_the_games() {
     let list = |serial: u64, silver: &[&str]| {
         let art = |all: &[&str]| all.iter().map(|a| json!({ "url": format!("https://shop.test/{a}"), "eye": "10% 20%" })).collect::<Vec<_>>();
         store.list(json!({ "serial": serial, "games": [
-            { "id": "silver", "name": "银", "plugins": [{ "id": "every" }], "art": art(silver) },
-            { "id": "gold", "name": "金", "plugins": [{ "id": "every" }], "art": art(&["nowhere.png"]) }] }));
+            { "id": "silver", "name": "银", "packs": [{ "id": "every" }], "art": art(silver) },
+            { "id": "gold", "name": "金", "packs": [{ "id": "every" }], "art": art(&["nowhere.png"]) }] }));
     };
-    let shop = |v: &Value, i: usize, k: &str| v["shop"]["games"][i][k].clone();
+    let shop = |v: &Value, i: usize, k: &str| v["games"][i][k].clone();
     let files = || std::fs::read_dir(home.0.join("data/pictures")).into_iter().flatten().flatten().count();
     store.put("page.png", b"<html>");
     store.put("one.png", &png(40, 20, &[120; 800]));
@@ -340,8 +463,8 @@ fn pictures_of_the_games() {
     let mut p = open_with(&home, &store, &Again::default());
     let v = p.until("the last picture", |v| v["games"][0]["picture"].is_string());
     assert_eq!((p.image(&v["games"][0]["seen"]).w, &v["games"][0]["ground"]), (30, &json!("art")));
-    let v = p.until("the picture", |v| shop(v, 0, "picture").is_string());
-    assert_eq!((p.image(&v["games"][0]["picture"]).w, p.image(&v["games"][0]["seen"]).w, shop(&v, 0, "eye"), &v["games"][0]["picture"]), (40, 30, json!("10% 20%"), &shop(&v, 0, "picture")));
+    let v = p.until("the picture", |v| shop(v, 0, "eye").is_string());
+    assert_eq!((p.image(&v["games"][0]["picture"]).w, p.image(&v["games"][0]["seen"]).w, shop(&v, 0, "eye")), (40, 30, json!("10% 20%")));
     assert_eq!((shop(&v, 1, "picture"), files()), (Value::Null, 1), "nobody has one of the other game");
     p.tell(json!({ "do": "ground", "game": "silver", "how": "seen" }));
     let v = p.until("the game itself", |v| v["games"][0]["ground"] == "seen");
@@ -365,7 +488,7 @@ fn pictures_of_the_games() {
     // It is there the next time, also without a network.
     store.files.lock().unwrap().clear();
     let mut p = open_with(&home, &store, &Again::default());
-    let v = p.until("there", |v| v["games"][0]["picture"].is_string());
+    let v = p.until("there", |v| v["games"][0]["eye"].is_string());
     assert_eq!(p.image(&v["games"][0]["picture"]).w, 50);
     p.end();
 }
@@ -375,23 +498,20 @@ fn pictures_of_the_games() {
 fn what_a_game_has_no_use_for_is_not_listed() {
     let home = home();
     let change = |id: &str, all: &[(&str, &str)]| {
-        let file = home.0.join(format!("plugins/{id}/plugin.toml"));
+        let file = home.0.join(format!("plugins/{}/plugin.toml", full(id)));
         let toml = all.iter().fold(std::fs::read_to_string(&file).unwrap(), |t, (from, to)| { assert!(t.contains(from), "{from}"); t.replace(from, to) });
         std::fs::write(&file, toml).unwrap();
     };
-    // One gives a fact as it starts, and nobody gives the other.
-    change("unruly", &[("gives = [\"items@1\"]", "gives = [\"places@1\"]"), ("default = \"nothing\"", "default = \"publish at start\"")]);
-    change("every", &[("gives = ", "uses = [\"places@1\", \"map@1\"]\ngives = "), ("default = \"F8\"", "default = \"F8\"\nwith = \"places@1\""), ("default = \"a\"", "default = \"a\"\nwith = \"map@1\"")]);
+    // Another plugin of the game gives one of them as it starts: it says nothing to this one.
+    change("unruly", &[("gives = [\"items@1\"]", "gives = [\"map@1\"]")]);
+    change("every", &[("uses = [\"route@1\"]", "uses = [\"route@1\", \"places@1\", \"map@1\"]"), ("default = \"F8\"", "default = \"F8\"\nwith = \"places@1\""), ("default = \"a\"", "default = \"a\"\nwith = \"map@1\"")]);
     ours(&home);
     let mut p = open(&home);
     p.there.lock().unwrap().push("Made-up game".into());
     p.tell(json!({ "do": "hello" }));
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    let v = p.until("open", |v| press(v, "every", "go") == "F8");
-    assert_eq!(plug(&v, "every")["settings"], json!([]));
-    // Without the one that gives it there is no key either.
-    p.tell(json!({ "do": "remove", "game": "silver", "id": "unruly" }));
-    p.until("gone", |v| plug(v, "every")["keys"] == json!([]));
+    p.until("open", |v| plug(v, "every")["stage"] == "runs" && plug(v, "unruly")["stage"] == "runs" && plug(v, "every")["settings"] == json!([]));
+    p.until("his key, whatever the game has", |v| press(v, "every", "go") == "F8");
     p.end();
 }
 
@@ -400,136 +520,243 @@ fn spoilt_settings() {
     let home = home();
     home.put("data/program.json", b"{");
     let mut p = open(&home);
-    p.until("told", |v| v["says"][0] == 1 && v["games"][0]["id"] == "silver");
+    p.until("told", |v| v["healed"] == "设置坏了，没能恢复" && v["games"][0]["id"] == "silver");
     p.end();
-    assert_eq!(std::fs::read(home.0.join("data/program.bad")).unwrap(), b"{");
+    assert_eq!(std::fs::read(home.0.join("data/program.damaged")).unwrap(), b"{");
+}
+
+/// The power fails and spoils his settings, his keys and his number for what he shares: they come back, and he hears of it once.
+#[test]
+fn what_is_broken_is_healed_and_said_once() {
+    let home = home();
+    let me = json!({ "me": "ab".repeat(32) }).to_string();
+    home.put("data/program.json", br#"{"games":{"silver":{"ground":"none"}}}"#);
+    home.put("data/keys.json", br#"{"of":{"place-every/every/go":"F7"}}"#);
+    home.put("data/commons/me.json", me.as_bytes());
+    let mut p = open(&home);
+    p.until("as it was", |v| v["games"][0]["ground"] == "none" && v["healed"] == "");
+    p.end();
+    for f in ["program", "keys", "commons/me"] { for e in ["json", "old"] { home.put(&format!("data/{f}.{e}"), b"{"); } }
+    let mut p = open(&home);
+    let v = p.until("told", |v| v["healed"] != "");
+    assert!(v["healed"].as_str().unwrap().starts_with("设置、按键、分享坏了，已恢复到 "), "{}", v["healed"]);
+    assert_eq!((&v["games"][0]["ground"], press(&v, "every", "go")), (&json!("none"), &json!("F7")));
+    p.tell(json!({ "do": "healed", "text": v["healed"] }));
+    p.until("heard", |v| v["healed"] == "");
+    p.end();
+    let kept: Value = serde_json::from_slice(&std::fs::read(home.0.join("data/commons/me.json")).unwrap()).unwrap();
+    assert_eq!(kept["me"], "ab".repeat(32));
+    let mut p = open(&home);
+    assert_eq!(p.until("again", |v| v["games"][0]["ground"] == "none")["healed"], "");
+    p.end();
+}
+
+#[test]
+fn what_could_not_be_written_is_tried_again() {
+    let home = home();
+    let mut p = open(&home);
+    p.until("open", |v| press(v, "every", "go") == "F8");
+    // In the place of the new file.
+    let (stands, file) = (home.0.join("data/keys.new"), home.0.join("data/keys.json"));
+    std::fs::create_dir_all(&stands).unwrap();
+    p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "F6" }));
+    p.until("it holds", |v| press(v, "every", "go") == "F6" && v["says"] == json!([1, buoy::files::FULL]));
+    let there = || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("F6"));
+    assert!(!there());
+    std::fs::remove_dir(&stands).unwrap();
+    let begin = Instant::now();
+    while !there() { assert!(begin.elapsed() < Duration::from_secs(15)); std::thread::sleep(Duration::from_millis(100)); }
+    p.end();
+    let mut p = open(&home);
+    p.until("kept", |v| press(v, "every", "go") == "F6");
+    p.end();
+}
+
+/// Buoy stays on for days, always with the same game: each day has its copies, of how everything was before he played on.
+#[test]
+fn every_day_has_its_backup() {
+    let home = home();
+    home.put("data/program.json", b"{}");
+    home.put("data/plugins/place-every/every/settings.json", br#"{"word":"a"}"#);
+    let ahead = Arc::new(AtomicU64::new(0));
+    let mut p = open_later(&home, &Store::new(), &Again::default(), false, Journal::default(), channel().0, ahead.clone());
+    let days = [0, 1].map(|n| buoy::me::day(clock() + n * 86_400_000));
+    let copy = |whose: &str, day: &str| std::fs::read(home.0.join("data/backup").join(day).join(format!("{whose} {}.zip", env!("CARGO_PKG_VERSION")))).ok().map(|b| buoy::me::unzip(&b).unwrap());
+    let own = |b: &[u8]| serde_json::from_slice::<Value>(b).unwrap()["maps"].as_object().unwrap().keys().filter(|k| *k != "ours").count();
+    // For a moment it is away while it is written anew.
+    let maps = || std::fs::read(home.0.join("data/plugins/place-every/me/maps.json")).map_or(0, |b| own(&b));
+    let wait = |what: &str, so: &dyn Fn() -> bool| { let t = Instant::now(); while !so() { assert!(t.elapsed() < Duration::from_secs(20), "not {what}"); std::thread::sleep(Duration::from_millis(20)); } };
+    p.screen.game(Game::Gone);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| plug(v, "every")["stage"] == "runs");
+    assert!([BOTH, "Buoy"].iter().all(|w| copy(w, &days[0]).is_some()), "the day it began on");
+    p.screen.game(Game::Front);
+    p.until("played", |v| v["open"]["state"] == "front");
+    p.tell(json!({ "do": "map", "what": "new", "id": "", "name": "第一天" }));
+    wait("kept", &|| maps() == 1);
+    // Past midnight he still plays, and nothing holds that up.
+    ahead.store(86_400_000, Relaxed);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!([BOTH, "Buoy"].iter().all(|w| copy(w, &days[1]).is_none()));
+    p.screen.game(Game::Gone);
+    p.until("left", |v| v["open"]["state"] == "gone");
+    wait("copied", &|| [BOTH, "Buoy"].iter().all(|w| copy(w, &days[1]).is_some()));
+    p.screen.game(Game::Front);
+    p.until("played again", |v| v["open"]["state"] == "front");
+    p.tell(json!({ "do": "map", "what": "new", "id": "", "name": "第二天" }));
+    wait("kept too", &|| maps() == 2);
+    p.end();
+    let had = copy(BOTH, &days[1]).unwrap();
+    assert_eq!(own(&had.iter().find(|f| f.0 == "maps.json").unwrap().1), 1, "all of the first day, and nothing of the second");
 }
 
 fn offer<'a>(v: &'a Value, game: &str, id: &str) -> &'a Value {
-    v["shop"]["games"].as_array().and_then(|a| a.iter().find(|g| g["id"] == game)).and_then(|g| g["plugins"].as_array()?.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null)
+    v["games"].as_array().and_then(|a| a.iter().find(|g| g["id"] == game)).and_then(|g| g["plugins"].as_array()?.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null)
 }
 
-/// What is asked for while something else still comes is there in the end, in the games it was asked for and in no other.
+/// The example for silver, or for a second game that is called gold.
+struct Parts { home: Folder }
+impl Parts {
+    fn new() -> Parts { Parts { home: home() } }
+    fn of(&self, id: &str, f: &str) -> Vec<u8> { std::fs::read(self.home.0.join("plugins").join(full(id)).join(f)).unwrap() }
+    fn all(&self, gold: bool) -> Vec<(&'static str, String, Vec<u8>)> {
+        ["place", "every"].map(|p| { let t = String::from_utf8(self.of(p, "plugin.toml")).unwrap(); (p, if gold { t.replace("id = \"silver\"", "id = \"gold\"").replace("Made-up game", "Other game") } else { t }, self.of(p, "plugin.wasm")) }).to_vec()
+    }
+}
+
+/// What is asked for while something else still comes is there in the end, and nothing that was not asked for.
 #[test]
 fn many_downloads_at_once() {
-    let built = home();
-    let of = |id: &str, f: &str| std::fs::read(built.0.join("plugins").join(id).join(f)).unwrap();
-    let text = |id: &str| String::from_utf8(of(id, "plugin.toml")).unwrap();
-    let version = |id: &str| text(id).lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"').map(String::from)).unwrap();
-    let other = text("place").replace("id = \"place\"", "id = \"other\"").replace("id = \"silver\"", "id = \"gold\"").replace("Made-up game", "Other game");
-    let lone = text("every").replace("id = \"every\"", "id = \"lone\"");
-    let store = Store::new();
-    let both = json!([{ "id": "every" }, { "id": "lone" }]);
+    let (parts, store) = (Parts::new(), Store::new());
+    let games = |g: &str, name: &str, packs: [&str; 2]| json!({ "id": g, "name": name, "packs": packs.map(|p| json!({ "id": p })) });
     store.list(json!({ "serial": 1,
-        "plugins": [store.plugin("place", &version("place"), &text("place"), &of("place", "plugin.wasm")), store.plugin("other", &version("place"), &other, &of("place", "plugin.wasm")),
-            store.plugin("every", &version("every"), &text("every"), &of("every", "plugin.wasm")), store.plugin("lone", &version("every"), &lone, &of("every", "plugin.wasm"))],
-        "games": [{ "id": "silver", "name": "银", "by": "place", "plugins": both }, { "id": "gold", "name": "金", "by": "other", "plugins": both }] }));
-    let get = |p: &Page, game: &str, id: &str| p.tell(json!({ "do": "get", "game": game, "id": id }));
-    let has = |v: &Value| ["silver", "gold"].map(|g| ["every", "lone"].map(|i| offer(v, g, i)["there"] == true));
-    let quiet = |v: &Value| ["silver", "gold"].iter().all(|g| ["every", "lone"].iter().all(|i| offer(v, g, i)["done"].is_null()));
-    let start = |name: &str| { let home = Folder::new(name); let mut p = open_with(&home, &store, &Again::default()); p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| g.len() == 2)); (home, p) };
-
-    // The first game is there, what was asked for in it is not yet, and the same is asked for in the second.
-    let (_a, mut p) = start("both");
-    *store.held.lock().unwrap() = "/every/";
-    get(&p, "silver", "every");
-    p.until("the first game", |v| v["games"].as_array().unwrap().len() == 1);
-    get(&p, "gold", "every");
-    p.until("asked for", |v| offer(v, "gold", "every")["done"].is_number());
-    *store.held.lock().unwrap() = "";
-    assert_eq!(has(&p.until("all there", |v| quiet(v) && offer(v, "gold", "every")["there"] == true)), [[true, false], [true, false]]);
-    p.end();
-
-    // Two functions of one game; the first, had by another game, is there before the game is.
-    let (_b, mut p) = start("two");
-    *store.held.lock().unwrap() = "/place/";
-    get(&p, "gold", "every");
-    get(&p, "silver", "every");
-    p.until("the other game", |v| offer(v, "gold", "every")["there"] == true);
-    get(&p, "silver", "lone");
-    p.until("asked for", |v| offer(v, "silver", "lone")["done"].is_number());
-    *store.held.lock().unwrap() = "";
-    assert_eq!(has(&p.until("all there", |v| quiet(v) && offer(v, "silver", "lone")["there"] == true)), [[true, true], [true, false]]);
-    p.end();
-
-    // Each something else, asked for before anything is there.
-    let (_c, mut p) = start("apart");
-    *store.held.lock().unwrap() = "@plugin";
-    get(&p, "silver", "every");
-    get(&p, "gold", "lone");
-    p.until("coming", |v| offer(v, "gold", "lone")["done"].is_number());
-    *store.held.lock().unwrap() = "";
-    assert_eq!(has(&p.until("all there", |v| quiet(v) && v["games"].as_array().unwrap().len() == 2)), [[true, false], [false, true]]);
-    p.end();
+        "plugins": [store.pack("one", "1.0", &parts.all(false)), store.pack("two", "1.0", &parts.all(false)), store.pack("three", "1.0", &parts.all(true)), store.pack("four", "1.0", &parts.all(true))],
+        "games": [games("silver", "银", ["one", "two"]), games("gold", "金", ["three", "four"])] }));
+    let of = |v: &Value, k: &str| [("silver", "one"), ("silver", "two"), ("gold", "three"), ("gold", "four")].map(|(g, i)| offer(v, g, i)[k].clone());
+    let quiet = |v: &Value| of(v, "done").iter().all(Value::is_null);
+    let has = |v: &Value| of(v, "there").map(|t| t == true);
+    for (held, asks, there) in [("/one/", ["two", "one"], [true, true, false, false]), ("/three/", ["one", "three"], [true, false, true, false]), ("@", ["four", "two"], [false, true, false, true])] {
+        let home = Folder::new("many");
+        let mut p = open_with(&home, &store, &Again::default());
+        p.until("listed", |v| v["games"].as_array().is_some_and(|g| g.len() == 2));
+        *store.held.lock().unwrap() = held;
+        for id in asks { p.tell(json!({ "do": "get", "id": id })); }
+        if held == "@" { p.until("coming", |v| of(v, "done").iter().filter(|d| d.is_number()).count() == 2); } else { p.until("the other one is there", |v| has(v).iter().filter(|t| **t).count() == 1); }
+        *store.held.lock().unwrap() = "";
+        assert_eq!(has(&p.until("all there", |v| quiet(v) && has(v).iter().filter(|t| **t).count() == 2)), there);
+        p.end();
+    }
 }
 
 /// A new version of which one file cannot be had: the old one stays, and the next time, even after the program was closed, only that file comes.
 #[test]
 fn a_download_that_breaks_off_goes_on() {
-    let built = home();
-    let of = |id: &str, f: &str| std::fs::read(built.0.join("plugins").join(id).join(f)).unwrap();
-    let toml = |id: &str, version: &str| { let t = String::from_utf8(of(id, "plugin.toml")).unwrap(); let old = t.lines().find(|l| l.starts_with("version")).unwrap().to_string(); t.replace(&old, &format!("version = \"{version}\"")) };
-    let store = Store::new();
-    let list = |serial: u64, every: &str| { let new = store.plugin("every", every, &toml("every", every), &of("every", "plugin.wasm")); store.list(json!({ "serial": serial, "plugins": [store.plugin("place", "1.0", &toml("place", "1.0"), &of("place", "plugin.wasm")), new], "games": [{ "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }] }] })) };
-    let there = |v: &Value| offer(v, "silver", "every")["there"] == true && offer(v, "silver", "every")["done"].is_null();
-    let version = |home: &Folder| std::fs::read_to_string(home.0.join("plugins/every/plugin.toml")).unwrap().lines().find(|l| l.starts_with("version")).unwrap().to_string();
+    let (parts, store) = (Parts::new(), Store::new());
+    let list = |serial: u64, version: &str| store.list(json!({ "serial": serial, "plugins": [store.pack(BOTH, version, &parts.all(false))], "games": [{ "id": "silver", "name": "银", "packs": [{ "id": BOTH }] }] }));
+    let there = |v: &Value| offer(v, "silver", BOTH)["there"] == true && offer(v, "silver", BOTH)["done"].is_null();
+    let version = |home: &Folder| std::fs::read_to_string(home.0.join("plugins").join(BOTH).join("plugin.toml")).unwrap().lines().find(|l| l.starts_with("version")).unwrap().to_string();
     let (home, again) = (Folder::new("breaks-off"), Again::default());
     list(1, "1.0");
     let mut p = open_with(&home, &store, &again);
-    p.until("listed", |v| !offer(v, "silver", "every").is_null());
-    p.tell(json!({ "do": "get", "game": "silver", "id": "every" }));
+    p.until("listed", |v| !offer(v, "silver", BOTH).is_null());
+    p.tell(json!({ "do": "get", "id": BOTH }));
     p.until("there", there);
 
     list(2, "1.1");
-    let toml = store.files.lock().unwrap().remove("https://shop.test/every/1.1@plugin.toml").unwrap();
+    let toml = store.files.lock().unwrap().remove("https://shop.test/place-every/1.1@plugin.toml").unwrap();
     // Nobody has a use for this any more.
     home.put("data/new/gone/x", b"x");
     p.tell(json!({ "do": "look" }));
     p.until("news", |v| v["shop"]["news"] == 1);
     p.tell(json!({ "do": "renew" }));
-    let v = p.until("told", |v| offer(v, "silver", "every")["why"].is_string());
-    assert!(offer(&v, "silver", "every")["why"].as_str().unwrap().contains("1 of 2 files") && offer(&v, "silver", "every")["there"] == true, "{v:#}");
-    assert!(version(&home).contains("1.0") && home.0.join("data/new/every/plugin.wasm").is_file());
+    let v = p.until("told", |v| offer(v, "silver", BOTH)["why"].is_string());
+    assert!(offer(&v, "silver", BOTH)["why"].as_str().unwrap().contains("1 of 5 files") && offer(&v, "silver", BOTH)["there"] == true, "{v:#}");
+    assert!(version(&home).contains("1.0") && home.0.join("data/new/place-every/every/plugin.wasm").is_file());
     p.end();
 
     let mut p = open_with(&home, &store, &again);
     p.until("news again", |v| v["shop"]["news"] == 1);
-    assert!(home.0.join("data/new/every/plugin.wasm").is_file() && !home.0.join("data/new/gone").exists());
+    assert!(home.0.join("data/new/place-every/every/plugin.wasm").is_file() && !home.0.join("data/new/gone").exists());
     // Now the server has only what was missing.
-    { let mut files = store.files.lock().unwrap(); files.remove("https://shop.test/every/1.1@plugin.wasm"); files.insert("https://shop.test/every/1.1@plugin.toml".into(), toml); }
+    { let mut files = store.files.lock().unwrap(); files.retain(|n, _| !n.contains("/1.1@")); files.insert("https://shop.test/place-every/1.1@plugin.toml".into(), toml); }
     p.tell(json!({ "do": "renew" }));
     p.until("renewed", |v| v["shop"]["news"] == 0 && there(v));
-    assert!(version(&home).contains("1.1") && !home.0.join("data/new/every").exists());
+    assert!(version(&home).contains("1.1") && !home.0.join("data/new/place-every").exists());
+    p.end();
+
+    // A new program brings its plugins along at its first start; later the player says when.
+    let kept = home.0.join("data/program.json");
+    let mut k: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    k["with"] = json!("0.0.1");
+    std::fs::write(&kept, k.to_string()).unwrap();
+    list(3, "1.2");
+    let mut p = open_with(&home, &store, &again);
+    p.until("come along", |v| offer(v, "silver", BOTH)["version"] == "1.2" && there(v));
+    p.end();
+    let (p, begin) = (open_with(&home, &store, &again), Instant::now());
+    while std::fs::read_to_string(&kept).unwrap().contains("\"0.0.1\"") { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    p.end();
+    list(4, "1.3");
+    let mut p = open_with(&home, &store, &again);
+    p.tell(json!({ "do": "look" }));
+    p.until("news", |v| v["shop"]["news"] == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    p.end();
+    assert!(version(&home).contains("1.2"));
+}
+
+/// What he had in all games stays in each, and a controller has nothing until he sets it.
+#[test]
+fn a_controller_has_keys_of_its_own() {
+    let home = home();
+    home.put("data/keys.json", br#"{"held":"Ctrl+Alt","of":{"place-every/every/go":"K"}}"#);
+    let mut p = open(&home);
+    let buttons = |v: &Value, plugin: &str, id: &str| key(v, plugin, id)["buttons"].clone();
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("the controller is there", |v| v["keys"]["pad"] == "playstation" && v["keys"]["game"] == "silver");
+    assert_eq!((buttons(&v, "every", "go"), press(&v, "every", "go"), press(&v, "", "walk")), (json!(0), &json!("Ctrl+Alt+K"), &json!("Ctrl+Alt+R")));
+    p.tell(json!({ "do": "buttons", "plugin": "every", "id": "go", "press": 17 }));
+    p.until("LB and A", |v| buttons(v, "every", "go") == 17);
+    // A alone is a part of it, and belongs to somebody else.
+    p.tell(json!({ "do": "buttons", "plugin": "", "id": "walk", "press": 1 }));
+    let v = p.until("told", |v| v["says"][0] == 1);
+    assert_eq!((buttons(&v, "every", "go"), buttons(&v, "", "walk")), (json!(17), json!(0)));
+    p.tell(json!({ "do": "buttons", "plugin": "", "id": "walk", "press": 1, "sure": true }));
+    p.until("with his word", |v| buttons(v, "every", "go") == 0 && buttons(v, "", "walk") == 1);
+    p.end();
+    let mut p = open(&home);
+    let v = p.until("they are kept", |v| buttons(v, "", "walk") == 1);
+    assert_eq!((press(&v, "every", "go"), buttons(&v, "every", "go")), (&json!("Ctrl+Alt+K"), json!(0)));
+    // Each side goes back to its beginning alone, and one plugin alone.
+    p.tell(json!({ "do": "keys-first", "plugin": "every" }));
+    let v = p.until("the keys are as at first", |v| press(v, "every", "go") == "F8");
+    assert_eq!((press(&v, "", "walk"), buttons(&v, "", "walk")), (&json!("Ctrl+Alt+R"), json!(1)));
+    p.tell(json!({ "do": "keys-first", "plugin": "", "pad": true }));
+    p.until("so is the controller", |v| buttons(v, "", "walk") == 0);
     p.end();
 }
 
 /// On a phone: only the game that its plugin knows there, no keys, and the program for phones.
 #[test]
 fn the_plaza_of_a_phone() {
-    let built = home();
-    let of = |id: &str, f: &str| std::fs::read(built.0.join("plugins").join(id).join(f)).unwrap();
-    let text = |id: &str| String::from_utf8(of(id, "plugin.toml")).unwrap();
-    let store = Store::new();
-    let other = text("place").replace("id = \"place\"", "id = \"other\"").replace("id = \"silver\"", "id = \"gold\"").replace("Made-up game", "Other game");
-    let mut place = store.plugin("place", "1.0", &text("place"), &of("place", "plugin.wasm"));
-    place["phone"] = json!(true);
-    place["version"] = json!(text("place").lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap());
-    let every = store.plugin("every", text("every").lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap(), &text("every"), &of("every", "plugin.wasm"));
+    let (parts, store) = (Parts::new(), Store::new());
+    let mut both = store.pack(BOTH, "1.0", &parts.all(false));
+    both["phone"] = json!(true);
     let program = |name: &str, version: &str| json!({ "version": version, "from": ["https://shop.test"], "files": [store.put(&format!("buoy/{version}@{name}"), name.as_bytes())] });
     let art = json!([{ "url": "https://shop.test/art.png" }]);
     store.put("art.png", &png(40, 20, &[120; 800]));
-    store.list(json!({ "serial": 1, "program": program("buoy.exe", "99.0"), "phone": program("buoy.apk", "98.0"), "plugins": [place, store.plugin("other", "1.0", &other, &of("place", "plugin.wasm")), every],
-        "games": [{ "id": "gold", "name": "金", "by": "other", "plugins": [{ "id": "every" }], "art": art }, { "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }], "art": art }] }));
+    store.list(json!({ "serial": 1, "program": program("buoy.exe", "99.0"), "phone": program("buoy.apk", "98.0"), "plugins": [both, store.pack("other", "1.0", &parts.all(true))],
+        "games": [{ "id": "gold", "name": "金", "packs": [{ "id": "other" }], "art": art }, { "id": "silver", "name": "银", "packs": [{ "id": BOTH }], "art": art }] }));
     let (home, again) = (Folder::new("phone"), Again::default());
     let mut p = open_all(&home, &store, &again, true, Journal::default(), channel().0);
-    let v = p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| !g.is_empty()));
-    assert_eq!((v["shop"]["games"].as_array().unwrap().len(), &v["shop"]["games"][0]["id"], &v["shop"]["program"]["new"], &v["shop"]["known"]), (1, &json!("silver"), &json!("98.0"), &json!(true)));
-    p.until("its picture", |v| v["shop"]["games"][0]["picture"].is_string());
-    p.tell(json!({ "do": "get", "game": "silver", "id": "every" }));
-    p.until("there", |v| offer(v, "silver", "every")["there"] == true);
+    let v = p.until("listed", |v| v["games"].as_array().is_some_and(|g| !g.is_empty()));
+    assert_eq!((v["games"].as_array().unwrap().len(), &v["games"][0]["id"], &v["shop"]["program"]["new"], &v["shop"]["known"]), (1, &json!("silver"), &json!("98.0"), &json!(true)));
+    p.until("its picture", |v| v["games"][0]["picture"].is_string());
+    p.tell(json!({ "do": "get", "id": BOTH }));
+    p.until("there", |v| offer(v, "silver", BOTH)["there"] == true);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("runs", |v| plug(v, "every")["stage"] == "runs");
-    assert_eq!((&v["open"]["keys"], &plug(&v, "every")["keys"]), (&json!([]), &json!([])));
+    assert_eq!(v["keys"], Value::Null);
     p.tell(json!({ "do": "renew", "what": "program" }));
     let begin = Instant::now();
     while *again.lock().unwrap() == 0 { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
@@ -542,55 +769,53 @@ fn the_plaza_of_a_phone() {
 /// From an empty folder to a game that is guided, and back: what the plaza does.
 #[test]
 fn the_plaza() {
-    let built = home();
-    let of = |id: &str, f: &str| std::fs::read(built.0.join("plugins").join(id).join(f)).unwrap();
-    let toml = |id: &str, version: &str| { let t = String::from_utf8(of(id, "plugin.toml")).unwrap(); let old = t.lines().find(|l| l.starts_with("version")).unwrap().to_string(); t.replace(&old, &format!("version = \"{version}\"")) };
-    let other = |t: String| t.replace("id = \"place\"", "id = \"other\"").replace("id = \"silver\"", "id = \"gold\"").replace("Made-up game", "Other game");
-    let store = Store::new();
+    let (parts, store) = (Parts::new(), Store::new());
     let games = json!([
-        { "id": "silver", "name": "银", "by": "place", "plugins": [{ "id": "every" }] },
-        { "id": "gold", "name": "金", "by": "other", "plugins": [{ "id": "every", "trial": true }] },
-        { "id": "none", "name": "无", "plugins": [] },
+        { "id": "silver", "name": "银", "packs": [{ "id": BOTH, "tags": ["collect"] }] },
+        { "id": "gold", "name": "金", "packs": [{ "id": "other" }] },
+        { "id": "none", "name": "无", "packs": [] },
     ]);
-    let plugins = |every: &str| json!([store.plugin("place", "1.0", &toml("place", "1.0"), &of("place", "plugin.wasm")), store.plugin("other", "1.0", &other(toml("place", "1.0")), &of("place", "plugin.wasm")), store.plugin("every", every, &toml("every", every), &of("every", "plugin.wasm"))]);
+    let plugins = |both: &str| json!([store.pack(BOTH, both, &parts.all(false)), store.pack("other", "1.0", &parts.all(true))]);
     store.list(json!({ "serial": 5, "plugins": plugins("1.0"), "games": games }));
 
     let (home, again) = (Folder::new("empty"), Again::default());
     let mut p = open_with(&home, &store, &again);
-    // It looks by itself, and nothing is there but what could be had.
-    let v = p.until("listed", |v| v["shop"]["games"].as_array().is_some_and(|g| g.len() == 2));
-    assert_eq!((&v["games"], &offer(&v, "silver", "every")["there"], &offer(&v, "gold", "every")["trial"], &v["shop"]["news"], &v["shop"]["program"]["new"]), (&json!([]), &json!(false), &json!(true), &json!(0), &Value::Null));
-
-    *store.held.lock().unwrap() = "@plugin";
-    p.tell(json!({ "do": "get", "game": "silver", "id": "every" }));
-    p.until("coming", |v| offer(v, "silver", "every")["done"].is_number());
-    *store.held.lock().unwrap() = "";
-    let v = p.until("there", |v| offer(v, "silver", "every")["there"] == true && offer(v, "silver", "every")["done"].is_null());
-    assert_eq!((v["games"].as_array().unwrap().len(), &v["games"][0]["id"], &offer(&v, "gold", "every")["there"]), (1, &json!("silver"), &json!(false)));
+    // It looks by itself. Every game with a plugin is there at once, and nothing of it has been fetched.
+    let v = p.until("listed", |v| v["games"].as_array().is_some_and(|g| g.len() == 2));
+    assert_eq!((&offer(&v, "silver", BOTH)["there"], &offer(&v, "silver", BOTH)["tags"], &v["shop"]["news"], &v["shop"]["program"]["new"]), (&json!(false), &json!(["collect"]), &json!(0), &Value::Null));
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    p.until("runs", |v| plug(v, "every")["stage"] == "runs");
+    p.until("its page", |v| v["last"] == "silver" && v["open"].is_null());
+    assert!(std::fs::read_dir(home.0.join("plugins")).map_or(true, |mut d| d.next().is_none()), "to look into a game fetches nothing");
 
-    // A second game gets its own and shares the rest; what is in one game is not in the other by itself.
-    p.tell(json!({ "do": "get", "game": "gold", "id": "every" }));
-    p.until("there too", |v| offer(v, "gold", "every")["there"] == true && v["games"].as_array().unwrap().len() == 2);
-    p.tell(json!({ "do": "remove", "game": "gold", "id": "every" }));
-    let v = p.until("gone", |v| v["games"].as_array().unwrap().len() == 1);
-    assert!(home.0.join("plugins/every").is_dir() && !home.0.join("plugins/other").exists());
-    assert_eq!(plug(&v, "every")["stage"], "runs", "the open game goes on");
+    *store.held.lock().unwrap() = "@";
+    p.tell(json!({ "do": "get", "id": BOTH }));
+    p.until("coming", |v| offer(v, "silver", BOTH)["done"].is_number());
+    *store.held.lock().unwrap() = "";
+    // The game was waiting for it.
+    let v = p.until("runs", |v| plug(v, "every")["stage"] == "runs" && offer(v, "silver", BOTH)["done"].is_null());
+    assert_eq!((&offer(&v, "silver", BOTH)["there"], &offer(&v, "gold", "other")["there"]), (&json!(true), &json!(false)));
+
+    // One for a second game comes and goes, and the open one hears nothing of it.
+    p.tell(json!({ "do": "get", "id": "other" }));
+    p.until("there too", |v| offer(v, "gold", "other")["there"] == true);
+    p.tell(json!({ "do": "remove", "id": "other" }));
+    let v = p.until("gone", |v| offer(v, "gold", "other")["there"] == false);
+    assert!(home.0.join("plugins").join(BOTH).is_dir() && !home.0.join("plugins/other").exists() && !home.0.join("data/deleted").exists());
+    assert_eq!((&plug(&v, "every")["stage"], v["games"].as_array().unwrap().len()), (&json!("runs"), 2), "the open game goes on");
 
     // A new version of one that runs: it is replaced under way.
     store.list(json!({ "serial": 6, "plugins": plugins("1.1"), "games": games }));
     p.tell(json!({ "do": "look" }));
     let v = p.until("news", |v| v["shop"]["news"] == 1);
-    assert_eq!(offer(&v, "silver", "every")["new"], true);
+    assert_eq!(offer(&v, "silver", BOTH)["new"], true);
     p.tell(json!({ "do": "renew" }));
     let v = p.until("renewed", |v| v["shop"]["news"] == 0 && plug(v, "every")["stage"] == "runs");
-    assert!(offer(&v, "silver", "every")["versions"].as_str().unwrap().contains("every 1.1"));
+    assert_eq!(offer(&v, "silver", BOTH)["version"], "1.1");
     // An old list from a slow server changes nothing.
     store.list(json!({ "serial": 4, "plugins": [], "games": [] }));
     p.tell(json!({ "do": "look" }));
     let v = p.until("looked", |v| v["shop"]["looks"] == false);
-    assert_eq!(v["shop"]["games"].as_array().unwrap().len(), 2);
+    assert_eq!(v["games"].as_array().unwrap().len(), 2);
 
     // The program itself.
     home.put("buoy.exe", b"old");
@@ -612,12 +837,11 @@ fn the_plaza() {
     assert_eq!((std::fs::read(home.0.join("buoy.exe")).unwrap(), *again.lock().unwrap()), (b"new".to_vec(), 1));
 
     // All away again; what the player has done stays.
-    let kept = home.0.join("data/games/silver/every/store");
-    p.tell(json!({ "do": "leave" }));
-    let had = std::fs::read_dir(home.0.join("data/games/silver/every")).unwrap().flatten().map(|f| f.file_name()).collect::<Vec<_>>();
-    p.tell(json!({ "do": "remove", "game": "silver", "id": "every" }));
-    p.until("empty", |v| v["games"].as_array().unwrap().is_empty());
-    assert!(std::fs::read_dir(home.0.join("plugins")).unwrap().next().is_none() && !home.0.join("data/games/silver/every/compiled.bin").exists(), "{had:?} {kept:?}");
+    let kept = home.0.join("data/plugins/place-every/every/store");
+    let had = std::fs::read_dir(home.0.join("data/plugins/place-every/every")).unwrap().flatten().map(|f| f.file_name()).collect::<Vec<_>>();
+    p.tell(json!({ "do": "remove", "id": BOTH }));
+    p.until("empty", |v| offer(v, "silver", BOTH)["there"] == false && v["open"]["plugins"].as_array().is_none_or(Vec::is_empty));
+    assert!(std::fs::read_dir(home.0.join("plugins")).unwrap().next().is_none() && !home.0.join("data/plugins/place-every/every/compiled.bin").exists(), "{had:?} {kept:?}");
     p.end();
     // Without a network it is as it was known last, and the old program is cleared away.
     store.files.lock().unwrap().clear();
@@ -625,38 +849,63 @@ fn the_plaza() {
     p.tell(json!({ "do": "look" }));
     let v = p.until("told", |v| v["shop"]["why"].is_string());
     assert_eq!(v["shop"]["known"], json!(true), "from the last time");
-    assert_eq!((v["shop"]["games"].as_array().unwrap().len(), home.0.join("buoy.exe.old").exists()), (2, false));
+    assert_eq!((v["games"].as_array().unwrap().len(), home.0.join("buoy.exe.old").exists()), (2, false));
     p.end();
 }
 
-/// What is new is known from the list, until the player does not want to see it again; and then until there is something newer.
+/// What is new is known from the list, until the player does not want to see it again; and then until there is something newer. Who begins
+/// has nothing behind him: all of it counts as seen. What a later program brings is told as that, and is unread only when he has it.
+/// The program's own news stand among them, also before there is a list.
 #[test]
 fn what_is_new() {
+    let of = |v: &Value, title: &str| v["notes"]["all"].as_array().unwrap().iter().find(|n| n["title"] == title).cloned().unwrap_or_default();
     let (home, store, again) = (Folder::new("notes"), Store::new(), Again::default());
     let note = |program: &str, title: &str| json!({ "program": program, "title": title, "date": "2026-12-29", "text": ["a line"] });
     let list = |serial: u32, notes: Value| store.list(json!({ "serial": serial, "notes": notes }));
     list(1, json!([note("99.0", "later"), note("0.1.0", "first")]));
     let mut p = open_with(&home, &store, &again);
-    let v = p.until("listed", |v| v["notes"]["all"].as_array().is_some_and(|a| !a.is_empty()));
-    assert_eq!((v["notes"]["all"].as_array().unwrap().len(), &v["notes"]["all"][0]["title"], &v["notes"]["quiet"]), (1, &json!("first"), &json!(false)), "that of a later program waits for it");
+    let v = p.until("listed", |v| v["shop"]["known"] == true);
+    let (later, first) = (of(&v, "later"), of(&v, "first"));
+    assert_eq!((&later["later"], &later["read"], &first["later"], &first["read"], &v["notes"]["quiet"]), (&json!(true), &json!(false), &Value::Null, &json!(true), &json!(true)), "nothing opens at the first start, and that of a later program waits for it");
+    p.tell(json!({ "do": "read", "on": false }));
+    p.until("wanted", |v| v["notes"]["quiet"] == false && of(v, "first")["read"] == false);
     p.tell(json!({ "do": "read", "on": true }));
-    p.until("quiet", |v| v["notes"]["quiet"] == true);
+    p.until("quiet", |v| v["notes"]["quiet"] == true && of(v, "later")["read"] == false);
     p.end();
     let mut p = open_with(&home, &store, &again);
-    p.until("still quiet", |v| v["notes"]["quiet"] == true && v["notes"]["all"].as_array().unwrap().len() == 1);
+    p.until("still quiet", |v| v["notes"]["quiet"] == true && of(v, "first")["read"] == true);
     // A line that was mended is nothing new, a word to all is.
     let mut mended = note("0.1.0", "first");
     mended["text"] = json!(["another line"]);
     list(2, json!([mended]));
     p.tell(json!({ "do": "look" }));
-    p.until("mended", |v| v["notes"]["all"][0]["text"][0] == "another line" && v["notes"]["quiet"] == true);
+    p.until("mended", |v| of(v, "first")["text"][0] == "another line" && v["notes"]["quiet"] == true);
     list(3, json!([note("", "to all"), mended]));
     p.tell(json!({ "do": "look" }));
-    p.until("something new", |v| v["notes"]["quiet"] == false && v["notes"]["all"].as_array().unwrap().len() == 2);
+    p.until("something new", |v| v["notes"]["quiet"] == false && of(v, "to all")["read"] == false);
     p.tell(json!({ "do": "read", "on": true }));
     p.until("quiet again", |v| v["notes"]["quiet"] == true);
     p.tell(json!({ "do": "read", "on": false }));
     p.until("wanted again", |v| v["notes"]["quiet"] == false);
+    p.end();
+}
+
+/// Without a network at the first start he may open a game before any list has come: all of the first one is still as new as his program.
+#[test]
+fn what_is_new_after_a_start_without_a_network() {
+    let (home, store, again) = (home(), Store::new(), Again::default());
+    let mut p = open_with(&home, &store, &again);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open, and no list", |v| v["last"] == "silver" && v["shop"]["known"] == false && v["shop"]["why"].is_string());
+    p.end();
+    let mut p = open_with(&home, &store, &again);
+    let v = p.until("open again", |v| v["last"] == "silver");
+    assert!(v["notes"]["quiet"] == true && !v["notes"]["all"].as_array().unwrap().is_empty(), "nothing opens by itself, and it is there to be read");
+    p.end();
+    store.list(json!({ "serial": 1, "notes": [{ "program": "0.1.0", "title": "first", "date": "2026-12-29", "text": ["a line"] }] }));
+    let mut p = open_with(&home, &store, &again);
+    let v = p.until("listed", |v| v["shop"]["known"] == true);
+    assert_eq!(v["notes"]["quiet"], true);
     p.end();
 }
 
@@ -666,15 +915,135 @@ fn what_is_new_on_a_phone() {
     let store = Store::new();
     let note = |on: &str, title: &str| json!({ "program": "0.1.0", "on": on, "title": title, "date": "2026-12-29", "text": ["a line"] });
     store.list(json!({ "serial": 1, "notes": [note("", "to all"), note("phone", "of phones"), note("pc", "of a PC"), note("fridge", "of what is not known here")] }));
-    for (phone, own) in [(false, "of a PC"), (true, "of phones")] {
+    for phone in [false, true] {
         let (home, again) = (Folder::new(if phone { "notes-phone" } else { "notes-pc" }), Again::default());
         let mut p = open_all(&home, &store, &again, phone, Journal::default(), channel().0);
-        let v = p.until("listed", |v| v["notes"]["all"].as_array().is_some_and(|a| !a.is_empty()));
-        assert_eq!(v["notes"]["all"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap()).collect::<Vec<_>>(), ["to all", own]);
+        let v = p.until("listed", |v| v["shop"]["known"] == true);
+        let there = |title: &str| v["notes"]["all"].as_array().unwrap().iter().any(|n| n["title"] == title);
+        assert_eq!(["to all", "of a PC", "of phones", "of what is not known here"].map(there), [true, !phone, phone, false]);
         p.tell(json!({ "do": "read", "on": true }));
         p.until("quiet", |v| v["notes"]["quiet"] == true);
         p.end();
     }
+}
+
+/// Under a setting stands what a part of the same plugin says of it, with the key as the player has it. Where no part says anything there is
+/// no use for the setting, and it is not shown.
+#[test]
+fn a_setting_says_what_it_does_here() {
+    let line = "\n[[setting]]\nid = \"taken\"\nname = \"拿到后自动标为已收集\"\ndefault = true\nline = \"能认出{says}，没标上的按 {key:go}\"\n";
+    let with = |parts: &[(&str, &str)]| {
+        let home = home();
+        for (part, more) in parts { let at = format!("plugins/{BOTH}/{part}/plugin.toml"); let t = std::fs::read_to_string(home.0.join(&at)).unwrap(); home.put(&at, (t + *more).as_bytes()); }
+        ours(&home);
+        home
+    };
+    let taken = |v: &Value| plug(v, "every")["settings"].as_array().and_then(|s| s.iter().find(|s| s["id"] == "taken").cloned());
+    let home = with(&[("every", line)]);
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("open", |v| plug(v, "every")["settings"].as_array().is_some_and(|s| !s.is_empty()));
+    assert_eq!((taken(&v), &plug(&v, "every")["settings"][0]["id"], &plug(&v, "every")["settings"][0]["line"]), (None, &json!("word"), &Value::Null), "no part says what is recognised in this game");
+    p.end();
+    let home = with(&[("every", line), ("place", "\n[lines]\ntaken = \"宝箱\"\n")]);
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("said", |v| taken(v).is_some());
+    assert_eq!(taken(&v).unwrap(), json!({ "id": "taken", "name": "拿到后自动标为已收集", "line": "能认出宝箱，没标上的按 F8", "panel": null, "value": "true", "choices": [], "yes": true, "number": false }));
+    p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "Ctrl+Mouse4" }));
+    p.until("his own key", |v| taken(v).is_some_and(|s| s["line"] == "能认出宝箱，没标上的按 Ctrl+侧键 1"));
+    p.end();
+}
+
+/// A setting that goes with a fact is there where another part gives that, though it has said nothing yet and no panel was drawn, and nowhere else.
+#[test]
+fn a_setting_goes_with_a_fact() {
+    let home = home();
+    let change = |part: &str, old: &str, new: &str| {
+        let at = format!("plugins/{BOTH}/{part}/plugin.toml");
+        let t = std::fs::read_to_string(home.0.join(&at)).unwrap();
+        assert!(t.contains(old));
+        home.put(&at, (t.replace(old, new) + if part == "every" { "\n[[setting]]\nid = \"taken\"\nname = \"拿到后自动标为已收集\"\ndefault = true\nwith = \"taken@1\"\n" } else { "" }).as_bytes());
+        ours(&home);
+    };
+    change("every", "uses = [\"route@1\"]", "uses = [\"route@1\", \"taken@1\"]");
+    let ids = |v: &Value| plug(v, "every")["settings"].as_array().map(|s| s.iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("open", |v| !ids(v).is_empty());
+    assert_eq!(ids(&v), ["word"]);
+    p.end();
+    change("place", "gives = [\"position@1\"]", "gives = [\"position@1\", \"taken@1\"]");
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let v = p.until("open again", |v| !ids(v).is_empty());
+    assert_eq!((ids(&v), &seat(&v, BOTH)["panels"]), (vec!["word".to_string(), "taken".into()], &json!([])));
+    p.end();
+}
+
+/// Before he has played, the page shows a panel as its part says that it looks, and what he sets there holds for the real one, which takes its place.
+#[test]
+fn a_panel_is_there_before_it_was_seen() {
+    let home = home();
+    let like = |id: &str, text: &str| json!({ "id": id, "at": ["top-left", 0.1, 0.1, 0.6, 0.1], "movable": true, "pieces": [["text", text, "title"]] });
+    let of = |more: Value, panel: Value| { let mut v = more; v["panel"] = panel; v };
+    home.put(&format!("plugins/{BOTH}/every/panels.json"), json!([
+        of(json!({ "phone": false, "with": "position@1" }), like("p", "宝箱")), of(json!({ "phone": true }), like("p", "手机上的宝箱")), of(json!({ "with": "photos@1" }), like("p", "没有照片的宝箱")), of(json!({}), like("nobody", "没有名字")),
+    ]).to_string().as_bytes());
+    let show = |p: &mut Page| {
+        p.tell(json!({ "do": "enter", "game": "silver" }));
+        p.until("open", |v| plug(v, "every")["stage"] == "runs");
+        p.tell(json!({ "do": "panels", "on": true }));
+        p.until("shown", |v| seat(v, BOTH)["panels"].as_array().is_some_and(|a| !a.is_empty()))
+    };
+    let kept = format!("data/plugins/{BOTH}/panels.json");
+    let mut p = open(&home);
+    p.screen.game(Game::Gone);
+    let v = show(&mut p);
+    let all = seat(&v, BOTH)["panels"].as_array().unwrap();
+    assert_eq!((all.len(), &all[0]["plugin"], &all[0]["id"], &all[0]["name"], &all[0]["own"]), (1, &json!("every"), &json!("p"), &json!("panel"), &json!(false)));
+    let (wide, drawn) = (all[0]["at"]["w"].as_i64().unwrap(), p.image(&all[0]["image"]));
+    assert!(drawn.rgba.chunks(4).any(|p| p[3] > 200));
+    p.tell(json!({ "do": "put", "plugin": "every", "id": "p", "x": 0.1, "size": 1.0, "locked": true }));
+    p.until("put there", |v| seat(v, BOTH)["panels"][0]["own"] == true);
+    p.end();
+    assert!(!home.0.join(&kept).exists(), "nobody has seen it");
+    // He has played since.
+    home.put(&kept, json!([{ "plugin": "every", "panel": like("p", "广场边上的精致宝箱") }]).to_string().as_bytes());
+    let mut p = open(&home);
+    p.screen.game(Game::Gone);
+    let v = show(&mut p);
+    let all = seat(&v, BOTH)["panels"].as_array().unwrap();
+    assert!(all.len() == 1 && all[0]["at"]["w"].as_i64().unwrap() > wide * 2, "the real one: {}", all[0]);
+    assert_eq!((&all[0]["own"], &all[0]["locked"]), (&json!(true), &json!(true)), "as he has put it before");
+    p.end();
+}
+
+/// What the system says of something that did not work is for the log. He reads that it did not, and what he had is still there.
+#[test]
+fn the_player_reads_our_words() {
+    let home = home();
+    home.put("mine.zip", &parcel("mine", "1.0", KEY));
+    let mut p = open(&home);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.tell(json!({ "do": "add", "how": "file", "file": home.0.join("mine.zip") }));
+    p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
+    p.tell(json!({ "do": "accept" }));
+    p.until("at work", |v| plug(v, "mine")["stage"] == "runs");
+    // In the place of the folder where it would go.
+    home.put("data/deleted", b"");
+    p.tell(json!({ "do": "remove", "id": "mine" }));
+    // It has something to say itself when it begins again.
+    p.until("not deleted", |v| v["says"][1] == "没删掉，再试一次");
+    p.until("goes on", |v| plug(v, "mine")["stage"] == "runs");
+    p.tell(json!({ "do": "shot", "data": "/9j/AQ==" }));
+    p.until("a picture", |v| v["feedback"]["pictures"].as_array().is_some_and(|a| a.len() == 1));
+    let picture = home.0.join("data/feedback/draft/1.jpg");
+    std::fs::remove_file(&picture).unwrap();
+    std::fs::create_dir(&picture).unwrap();
+    p.tell(json!({ "do": "unshot", "id": "1.jpg" }));
+    p.until("not removed", |v| v["says"][1] == "没移除，再试一次");
+    p.end();
 }
 
 /// The player chooses where the data comes from, and what its author changes comes without a new plugin.
@@ -682,25 +1051,30 @@ fn what_is_new_on_a_phone() {
 fn sources_of_data() {
     let home = home();
     let store = Store::new();
-    let toml = std::fs::read_to_string(home.0.join("plugins/every/plugin.toml")).unwrap().split("[[data]]").next().unwrap().to_string();
+    let toml = std::fs::read_to_string(home.0.join("plugins/place-every/every/plugin.toml")).unwrap().split("[[data]]").next().unwrap().to_string();
     let source = |id: &str| format!("[[data]]\nid = \"{id}\"\nname = \"地图\"\nfrom = \"https://shop.test/{id}\"\nlist = \"map.txt\"\nwhole = true\nlive = true\nwhen = [\"source\", \"{id}\"]\n");
-    home.put("plugins/every/plugin.toml", (toml + "[[setting]]\nid = \"source\"\nname = \"地图源\"\ndefault = \"a\"\nchoices = [[\"a\", \"甲\"], [\"b\", \"乙\"]]\n" + &source("a") + &source("b")).as_bytes());
-    home.put("plugins/every/map.txt", b"points.json\tp?map=1\nmore.json\tm\n");
+    home.put("plugins/place-every/every/plugin.toml", (toml + "[[setting]]\nid = \"source\"\nname = \"地图源\"\ndefault = \"a\"\nchoices = [[\"a\", \"甲\"], [\"b\", \"乙\"]]\n" + &source("a") + &source("b")).as_bytes());
+    home.put("plugins/place-every/every/map.txt", b"points.json\tp?map=1\nmore.json\tm\n");
+    ours(&home);
     for (at, what) in [("a/p?map=1", "a1"), ("a/m", "am"), ("b/p?map=1", "b1"), ("b/m", "bm")] { store.put(at, what.as_bytes()); }
-    let data = home.0.join("data/games/silver/every/data");
+    let data = home.0.join("data/plugins/place-every/every/data");
     let has = |f: &str| std::fs::read_to_string(data.join(f)).unwrap_or_default();
 
     let mut p = open_with(&home, &store, &Again::default());
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    let fetch = |v: &Value| v["open"]["fetch"].as_array().and_then(|a| a.iter().find(|f| f["plugin"] == "every").cloned()).unwrap_or_default();
-    let v = p.until("asked", |v| fetch(v)["missing"] == 2);
-    assert_eq!((&fetch(&v)["live"], plug(&v, "every")["stage"].as_str()), (&Value::Null, Some("starts")));
+    let fetch = |v: &Value| seat(v, BOTH)["fetch"].as_array().and_then(|a| a.iter().find(|f| f["plugin"] == "every").cloned()).unwrap_or_default();
+    p.until("he is asked", |v| fetch(v)["on"].is_null() && fetch(v)["missing"] == 2);
+    assert!(!data.join("a/points.json").exists(), "nothing is fetched before he has chosen");
+    p.end();
+    let mut p = open_with(&home, &store, &Again::default());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("he is asked again", |v| fetch(v)["on"].is_null() && fetch(v)["missing"] == 2);
+    assert!(!data.join("a/points.json").exists(), "nor when it starts again");
     p.tell(json!({ "do": "fetch", "plugin": "every", "on": true }));
     p.until("runs", |v| plug(v, "every")["stage"] == "runs" && fetch(v)["live"]["at"].is_u64());
     assert_eq!((has("a/points.json").as_str(), data.join("b").exists()), ("a1", false));
 
     // Nothing new: it only knows that it has looked. Then something: it begins anew, and guiding goes on.
-    p.tell(json!({ "do": "start", "on": true }));
     p.until("guided", |v| v["open"]["state"] != "off");
     let old = std::time::SystemTime::now() - Duration::from_secs(90_000);
     for f in ["points.json", "more.json"] { std::fs::File::options().write(true).open(data.join("a").join(f)).unwrap().set_modified(old).unwrap(); }
@@ -717,13 +1091,13 @@ fn sources_of_data() {
     // A new version of the plugin asks for more under the same name: it has not to wait a day.
     store.put("a/p?map=1&more=1", b"a3");
     p.end();
-    home.put("plugins/every/map.txt", b"points.json\tp?map=1&more=1\nmore.json\tm\n");
+    home.put("plugins/place-every/every/map.txt", b"points.json\tp?map=1&more=1\nmore.json\tm\n");
     let mut p = open_with(&home, &store, &Again::default());
     let begin = Instant::now();
     p.tell(json!({ "do": "enter", "game": "silver" }));
     while has("a/points.json") != "a3" { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
     p.until("goes on", |v| plug(v, "every")["stage"] == "runs" && fetch(v)["live"]["busy"] == false);
-    home.put("plugins/every/map.txt", b"points.json\tp?map=1\nmore.json\tm\n");
+    home.put("plugins/place-every/every/map.txt", b"points.json\tp?map=1\nmore.json\tm\n");
 
     // The other source: it is fetched, and the first stays for whoever comes back to it.
     p.tell(json!({ "do": "set", "plugin": "every", "id": "source", "value": "b" }));
@@ -734,6 +1108,114 @@ fn sources_of_data() {
     p.tell(json!({ "do": "data", "plugin": "every" }));
     p.until("told", |v| fetch(v)["live"]["why"].is_string());
     assert_eq!(has("b/points.json"), "b1");
+    p.end();
+}
+
+/// A player whose network does not reach all photos sees on the page what is here and what did not come, fetches the rest, tries again,
+/// and takes away what he can spare; what the map cannot do without stays.
+#[test]
+fn what_is_here_of_the_data_and_what_he_does_with_it() {
+    let home = home();
+    let store = Store::new();
+    // The sources are those of one part, which says at once what it gives; the page shows their pictures through the other part, which needs that
+    // and so reads the files of the first.
+    let manifest = |id: &str| std::fs::read_to_string(home.0.join("plugins").join(full(id)).join("plugin.toml")).unwrap();
+    std::fs::copy(home.0.join("plugins/unruly/plugin.wasm"), home.0.join("plugins/place-every/place/plugin.wasm")).unwrap();
+    home.put("plugins/place-every/every/plugin.toml", manifest("every").split("[[data]]").next().unwrap().replace("needs = [\"position@1\"]\nuses = [", "needs = [\"places@1\"]\nuses = [\"position@1\", ").as_bytes());
+    let toml = manifest("unruly").replace("id = \"unruly\"", "id = \"place\"").replace("gives = [\"items@1\"]", "gives = [\"places@1\"]").replace("default = \"nothing\"", "default = \"publish at start\"") + "\n";
+    let source = |id: &str, name: &str, more: &str| format!("[[data]]\nid = \"{id}\"\nname = \"{name}\"\nfrom = \"https://shop.test/{id}\"\nlist = \"{id}.txt\"\n{more}");
+    home.put("plugins/place-every/place/plugin.toml", (toml + &source("map", "地图", "whole = true\n") + &source("a", "照片", "") + &source("b", "照片", "")).as_bytes());
+    let names = |id: &str| (1..=10).map(|i| format!("{id}/{i:02}.jpg\tp/{i}\n")).collect::<String>();
+    home.put("plugins/place-every/place/map.txt", b"ground.json\tg\n");
+    home.put("plugins/place-every/place/a.txt", names("a").as_bytes());
+    ours(&home);
+    // The second list is fetched, and one photo on it the server does not have.
+    store.put("map/g", b"ground");
+    store.put("b/b.txt", names("b").as_bytes());
+    for id in ["a", "b"] { for i in (1..=10).filter(|i| (id, *i) != ("b", 7)) { store.put(&format!("{id}/p/{i}"), &[7; 100]); } }
+    let data = home.0.join("data/plugins/place-every/place/data");
+    let list = names("b").len() as u64;
+
+    let mut p = open_with(&home, &store, &Again::default());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    let parts = |v: &Value| seat(v, BOTH)["fetch"].as_array().and_then(|a| a.iter().find(|f| f["plugin"] == "place")).map(|f| f["parts"].clone()).unwrap_or_default();
+    let photos = |all: u64, here: u64, bytes: u64, failed: u64, busy: bool| json!({ "name": "照片", "whole": false, "all": all, "here": here, "bytes": bytes, "failed": failed, "busy": busy });
+    let does = |p: &Page, name: &str, what: &str| p.tell(json!({ "do": "data", "plugin": "place", "name": name, "what": what }));
+    p.tell(json!({ "do": "fetch", "plugin": "place", "on": true }));
+    let v = p.until("runs", |v| plug(v, "every")["stage"] == "runs" && parts(v)[0]["here"] == 1);
+    assert_eq!((&parts(&v)[0], &parts(&v)[1]["here"]), (&json!({ "name": "地图", "whole": true, "all": 1, "here": 1, "bytes": 6, "failed": 0, "busy": false }), &json!(0)), "no photo is fetched before somebody needs it");
+
+    // All of them: the list that nobody has yet comes first.
+    does(&p, "照片", "all");
+    p.until("all but one", |v| parts(v)[1] == photos(20, 19, list + 1900, 1, false));
+    assert!(data.join("a/a/01.jpg").is_file() && data.join("b/b/10.jpg").is_file() && !data.join("b/b/07.jpg").exists());
+    // The server has it now. Nobody waits for its next try.
+    store.put("b/p/7", &[7; 100]);
+    does(&p, "照片", "again");
+    p.until("all", |v| parts(v)[1] == photos(20, 20, list + 2000, 0, false));
+
+    // Away with them: the list stays, which says what there is, and all that is not in the folders of these sources. The picture
+    // that the page shows through the other part is fetched again, and no other.
+    let shown = |v: &Value| seat(v, BOTH)["pictures"]["a/01.jpg"].clone();
+    p.tell(json!({ "do": "pictures", "plugin": "every", "files": ["a/01.jpg"] }));
+    let before = shown(&p.until("shown", |v| shown(v).is_string()));
+    std::fs::write(data.join("beside.txt"), "x").unwrap();
+    does(&p, "地图", "drop");
+    does(&p, "照片", "drop");
+    let v = p.until("gone, and shown again", |v| parts(v)[1] == photos(20, 1, list + 100, 0, false) && shown(v).is_string() && shown(v) != before);
+    assert_eq!(p.shelf.lock().unwrap().get(shown(&v).as_str().unwrap()).unwrap().read().unwrap(), [7; 100]);
+    p.tell(json!({ "do": "pictures", "plugin": "every", "files": [] }));
+    does(&p, "照片", "drop");
+    let v = p.until("gone", |v| parts(v)[1] == photos(20, 0, list, 0, false));
+    assert_eq!(parts(&v)[0]["here"], 1, "the ground of the map is not taken away");
+    assert!(data.join("map/ground.json").is_file() && data.join("beside.txt").is_file() && data.join("b/b.txt").is_file() && !data.join("a/a").exists() && !data.join("b/b").exists());
+
+    // He asks for all of them and then lets the plugin fetch no more: what was on its way comes, the rest does not.
+    *store.held.lock().unwrap() = "/p/";
+    does(&p, "照片", "all");
+    p.until("on its way", |v| parts(v)[1]["busy"] == true);
+    p.tell(json!({ "do": "fetch", "plugin": "place", "on": false }));
+    p.until("no more", |v| seat(v, BOTH)["fetch"].as_array().is_some_and(|a| a.iter().any(|f| f["plugin"] == "place" && f["on"] == false)));
+    *store.held.lock().unwrap() = "";
+    let v = p.until("the last have come", |v| parts(v)[1]["busy"] == false);
+    std::thread::sleep(Duration::from_millis(300));
+    let here = std::fs::read_dir(data.join("a/a")).into_iter().chain(std::fs::read_dir(data.join("b/b"))).flatten().count();
+    assert!(here <= 8 && parts(&v)[1]["here"].as_u64().is_some_and(|n| n <= 8), "{here} files, {}", parts(&v));
+    p.end();
+}
+
+/// What one source no longer gives is no reason to keep the others from being renewed.
+#[test]
+fn a_spare_source_that_no_longer_answers() {
+    let home = home();
+    let store = Store::new();
+    let toml = std::fs::read_to_string(home.0.join("plugins/place-every/every/plugin.toml")).unwrap().split("[[data]]").next().unwrap().to_string();
+    let source = |id: &str, more: &str| format!("[[data]]\nid = \"{id}\"\nname = \"地图\"\nfrom = \"https://shop.test/{id}\"\nlist = \"{id}.txt\"\nwhole = true\nlive = true\n{more}");
+    home.put("plugins/place-every/every/plugin.toml", (toml + &source("a", "") + &source("b", "spare = true\n")).as_bytes());
+    for id in ["a", "b"] { home.put(&format!("plugins/place-every/every/{id}.txt"), format!("{id}-points.json\tp\n{id}-more.json\tm\n").as_bytes()); }
+    ours(&home);
+    for (at, what) in [("a/p", "a1"), ("a/m", "am"), ("b/p", "b1"), ("b/m", "bm")] { store.put(at, what.as_bytes()); }
+    let data = home.0.join("data/plugins/place-every/every/data");
+    let has = |f: &str| std::fs::read_to_string(data.join(f)).unwrap_or_default();
+    let fetch = |v: &Value| seat(v, BOTH)["fetch"].as_array().and_then(|a| a.iter().find(|f| f["plugin"] == "every").cloned()).unwrap_or_default();
+    let mut p = open_with(&home, &store, &Again::default());
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("he is asked", |v| fetch(v)["missing"] == 4);
+    p.tell(json!({ "do": "fetch", "plugin": "every", "on": true }));
+    p.until("runs", |v| plug(v, "every")["stage"] == "runs" && fetch(v)["live"]["at"].is_u64() && has("b/b-more.json") == "bm");
+    // Its first file is new, its second refused: it stays as it was, all of it.
+    for (at, what) in [("a/p", "a2"), ("b/p", "b2"), ("b/m", r#"{"msg":"no more","code":600}"#)] { store.put(at, what.as_bytes()); }
+    p.tell(json!({ "do": "data", "plugin": "every" }));
+    let begin = Instant::now();
+    while has("a/a-points.json") != "a2" { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    p.until("goes on", |v| plug(v, "every")["stage"] == "runs" && fetch(v)["live"]["busy"] == false && fetch(v)["live"]["why"].is_null());
+    assert_eq!((has("b/b-points.json").as_str(), has("b/b-more.json").as_str()), ("b1", "bm"));
+    // Of the other nothing may be missing.
+    store.put("a/p", b"a3");
+    store.files.lock().unwrap().remove("https://shop.test/a/m");
+    p.tell(json!({ "do": "data", "plugin": "every" }));
+    p.until("told", |v| fetch(v)["live"]["why"].is_string());
+    assert_eq!(has("a/a-points.json"), "a2");
     p.end();
 }
 
@@ -804,7 +1286,7 @@ fn a_player_tells_us_something() {
     p.tell(json!({ "do": "hello" }));
     let v = p.until("there again", |v| v["feedback"].is_object());
     assert_eq!((&v["feedback"]["text"], &v["feedback"]["contact"], v["feedback"]["pictures"].as_array().unwrap().len(), &v["feedback"]["why"]), (&json!("一直在定位"), &json!("12345"), 2, &Value::Null));
-    for (status, why) in [(429, "发得太多了，过一小时再试"), (413, "内容太大，去掉一张截图再试"), (507, "没发出去"), (502, "没发出去")] {
+    for (status, why) in [(429, "发得太多了，过一小时再试"), (413, "内容太大，移除一张截图再试"), (507, "没发出去"), (502, "没发出去")] {
         store.answers.lock().unwrap().push((status, "{}"));
         p.tell(json!({ "do": "send" }));
         p.until("refused", |v| v["feedback"]["why"] == why && v["feedback"]["sends"].is_null());
@@ -860,26 +1342,106 @@ fn what_happened_can_be_sent() {
     p.until("told that the last run fell", |v| v["crashed"] == true);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     p.until("open", |v| plug(v, "every")["stage"] == "runs");
-    p.tell(json!({ "do": "key", "plugin": "", "id": "note", "press": "Alt+Shift+L" }));
-    p.until("changed", |v| v["open"]["keys"][1] == json!({ "id": "note", "press": "Alt+Shift+L", "taken": false }));
-    p.tell(json!({ "do": "start", "on": true }));
+    p.tell(json!({ "do": "key", "plugin": "", "id": "note", "press": "Alt+L" }));
+    p.until("changed", |v| press(v, "", "note") == "Alt+L");
     p.until("in front", |v| v["open"]["state"] == "front");
     p.tell(json!({ "do": "drawn", "by": "84.0.4147.0" }));
     p.tell(json!({ "do": "fault", "text": "a word\nthat is not known" }));
     p.tell(json!({ "do": "again", "plugin": "nothing" }));
     p.tell(json!({ "do": "ground", "game": "nowhere", "how": "own", "file": "C:/Users/somebody/me.png" }));
-    p.until("told of a mistake", |v| v["says"][1] == "no such game");
+    // Why is in the log, in English; to him it says nothing.
+    p.until("three mistakes", |v| v["says"] == json!([3, ""]));
     p.tell(json!({ "do": "calm" }));
     p.tell(json!({ "do": "pack" }));
     p.until("packed", |v| v["crashed"] == false && v["says"][1].as_str().unwrap().contains("QQ"));
     let file = shows.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(inside(&home, &std::fs::read(&file).unwrap(), "").0.iter().filter(|l| l.ends_with("/log.txt")).count(), 2, "both runs");
     p.end();
+    j.flush();
     let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
-    for has in ["the run before this one ended by itself", "> enter game silver", "place    loaded, version", "every    runs, began in", "buoy     > start on true", "the game is front, 1920 x 1080", "every    watch Ok", "key note is Alt+Shift+L", "! said: no such game", "page: drawn by browser 84.0.4147.0", "! page: a word that is not known", "> ground game nowhere how own\n", "of a core"] { assert!(t.contains(has), "{has}: {t}"); }
+    for has in ["the run before this one ended by itself", " GB free on the disk", "silver is open", "guiding in silver: on", "silver is closed", "> enter game silver", "place    loaded, version", "every    runs, began in", "the game is front, 1920 x 1080", "every    watch Ok", "key note is Alt+L", "! said: no such game", "page: drawn by browser 84.0.4147.0", "! page: a word that is not known", " game nowhere how own\n", "of a core"] { assert!(t.contains(has), "{has}: {t}"); }
     assert!(!t.contains("somebody") && !t.contains(&*home.0.file_name().unwrap().to_string_lossy()), "{t}");
     j.end();
     assert!(!begin().crashed());
+}
+
+/// What he calls his maps, routes and himself, what he writes and where his files lie: every order with it once, also so that it goes
+/// wrong, and nothing of it is in the folder of the run or in his track, not even how long it was. So with what the page tells of his presses.
+#[test]
+fn what_he_writes_is_not_in_the_log() {
+    const HIS: &str = "老王的秘密";
+    let home = home();
+    let file = "plugins/unruly/plugin.toml";
+    let toml = std::fs::read_to_string(home.0.join(file)).unwrap();
+    home.put(file, toml.replace("gives = [\"items@1\"]", "gives = [\"places@1\"]").replace("default = \"nothing\"", "default = \"publish at start\"").as_bytes());
+    home.put("plugins/unruly/x", json!({
+        "charts": [{ "id": "surface" }], "kinds": [{ "id": "chest", "name": "木箱", "group": "宝箱", "image": "" }], "areas": [{ "id": "tower", "name": "塔", "shape": [[0, 0], [100, 0], [100, 100], [0, 100]] }],
+        "places": [{ "id": "P1", "kind": "chest", "area": "tower", "chart": "surface", "x": 5, "y": 50 }],
+    }).to_string().as_bytes());
+    home.put("a file", b"");
+    ours(&home);
+    let j = Journal::begin(&home.0.join("data"), &home.0).unwrap();
+    let mut p = open_all(&home, &Store::new(), &Again::default(), false, j.clone(), channel().0);
+    p.tell(json!({ "do": "hello" }));
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("there", |v| plug(v, "unruly")["stage"] == "runs" && plug(v, "every")["stage"].is_string());
+    let map = |mut v: Value| { (v["do"], v["in"]) = (json!("map"), json!("unruly")); v };
+    let list = |kind: &str| json!({ "map": { "name": HIS, "by": HIS }, "kinds": [{ "id": HIS, "name": HIS, "group": HIS }], "places": [{ "id": HIS, "kind": HIS, "x": 90, "y": 50, "way": HIS }, { "kind": kind, "x": 20, "y": 50, "name": HIS }] }).to_string();
+    p.tell(map(json!({ "what": "bring", "name": HIS, "value": list("没有这种老王的秘密") })));
+    p.until("not taken", |v| v["says"][1] == "这不是这个游戏的地图");
+    p.tell(map(json!({ "what": "bring", "name": HIS, "value": list("chest") })));
+    let v = p.until("taken", |v| v["says"][1] == format!("已换成「{HIS}」"));
+    let kind = std::fs::read_dir(home.0.join("data/plugins/unruly/me/sets")).unwrap().flatten().find_map(|f| serde_json::from_slice::<Value>(&std::fs::read(f.path().join("map.json")).ok()?).ok()?["kinds"].as_object()?.keys().next().cloned()).unwrap();
+    assert!(kind.contains(HIS), "{v:#}");
+    for v in [json!({ "what": "new", "name": HIS }), json!({ "what": "name", "id": "nowhere", "name": HIS }), json!({ "what": HIS }),
+        json!({ "what": "set", "id": "", "of": [["routes", "00000000000000a1", { "name": HIS, "by": HIS, "stops": [{ "chart": "surface", "x": 1, "y": 2 }] }], ["places", "00000000000000a2", { "kind": "sign.eye", "chart": "surface", "x": 1, "y": 2, "tip": HIS }], ["places", "P1", { "name": HIS, "way": HIS, "tip": HIS }]] }),
+        json!({ "what": "set", "id": "", "of": [["kinds", kind, { "name": HIS }]] }),
+        json!({ "what": "set", "id": "", "of": [["places", HIS, { "name": 5 }]] }), json!({ "what": "set", "id": "", "of": [["routes", "00000000000000a3", { "name": HIS, "stops": [{ "how": HIS }] }]] }),
+        json!({ "what": "picture", "id": "", "file": HIS, "data": HIS })] { p.tell(map(v)); }
+    for v in [json!({ "what": "name", "words": HIS }), json!({ "what": "say", "id": "00000000000000a2", "words": HIS }), json!({ "what": "publish", "id": "route/00000000000000a1" }), json!({ "what": "take", "id": HIS })] { let mut v = v; v["do"] = json!("commons"); p.tell(v); }
+    for v in [json!({ "do": "page", "plugin": "every", "id": "import", "value": { "name": HIS } }), json!({ "do": "page", "plugin": "every", "id": "kind", "value": { "id": kind, "on": true } }),
+        json!({ "do": "set", "plugin": "unruly", "id": "act", "value": HIS }), json!({ "do": "key", "plugin": "unruly", "id": "act", "press": HIS }), json!({ "do": "draft", "text": HIS, "contact": HIS }), json!({ "do": "add", "repo": HIS }), json!({ "do": "add", "file": home.0.join(HIS) }),
+        json!({ "do": "fault", "text": format!("Unexpected token in \"{HIS}\"") }), json!({ "do": "say", "text": format!("「{HIS}」打不开") }), json!({ "do": "ground", "game": "silver", "how": "own", "file": home.0.join(HIS) }), json!({ "do": HIS }),
+        json!({ "do": "map", "in": "unruly", "what": "take", "id": "0123456789abcdef/Wang" }), json!({ "do": "press", "act": "pick", "id": HIS, "to": "0123456789abcdef/Wang" }), json!({ "do": "at", "page": HIS }), json!({ "do": "slow", "what": HIS, "ms": 400 })] { p.tell(v); }
+    p.tell(json!({ "do": "export", "in": "unruly", "map": "", "to": home.0.join("a file").join(HIS) }));
+    p.until("told that it could not be written", |v| v["says"][1] == buoy::files::FULL);
+    p.end();
+    j.end();
+    let mut all = vec![];
+    everything(j.folder().unwrap(), &mut all);
+    let tracks = home.0.join("data/plugins/unruly/me/tracks");
+    if tracks.is_dir() { everything(&tracks, &mut all); }
+    let log = String::from_utf8_lossy(&all.iter().find(|f| f.0.ends_with("log.txt")).unwrap().1).into_owned();
+    for (name, b) in &all { assert!(!b.windows(HIS.len()).any(|w| w == HIS.as_bytes()), "{name}: {}", String::from_utf8_lossy(b)); }
+    assert!(!log.contains("Wang") && !log.contains("letters>"), "{log}");
+    for has in ["page     press pick id <hidden> to 0123456789abcdef/~", "page     at <hidden>", "page     slow: <hidden> took 400 ms", "> map in unruly name <hidden> what new", "map set routes/00000000000000a1, places/00000000000000a2, places/P1", "> commons what name words <hidden>", "setting act = <hidden>", "! an export not written: ", buoy::files::FULL] { assert!(log.contains(has), "{has}: {log}"); }
+}
+
+/// He picks a file with his progress and one with a route of a friend: what the window makes of them is told as it is, without the help of `Page::tell`,
+/// for an order that does not say in which plugin the part is reaches nobody.
+#[test]
+fn what_he_imports_reaches_the_plugin() {
+    let home = home();
+    let file = "plugins/unruly/plugin.toml";
+    let toml = std::fs::read_to_string(home.0.join(file)).unwrap();
+    home.put(file, toml.replace("gives = [\"items@1\"]", "gives = [\"places@1\"]").replace("default = \"nothing\"", "default = \"publish at start\"").as_bytes());
+    home.put("plugins/unruly/x", json!({
+        "charts": [{ "id": "surface" }], "kinds": [{ "id": "chest", "name": "木箱", "group": "宝箱", "image": "" }], "areas": [],
+        "places": [{ "id": "P1", "kind": "chest", "chart": "surface", "x": 5, "y": 50 }],
+    }).to_string().as_bytes());
+    ours(&home);
+    let j = Journal::begin(&home.0.join("data"), &home.0).unwrap();
+    let mut p = open_all(&home, &Store::new(), &Again::default(), false, j.clone(), channel().0);
+    p.line.tell(Msg::Do(json!({ "do": "enter", "game": "silver" })));
+    p.until("open", |v| plug(v, "unruly")["stage"] == "runs" && plug(v, "every")["stage"] == "runs");
+    p.line.tell(Msg::Do(json!({ "do": "page", "in": BOTH, "plugin": "every", "id": "import", "value": "{\"P1\":true}" })));
+    let route = json!({ "buoy": "route@1", "game": "silver", "route": { "name": "晨跑", "stops": [{ "id": "P1", "kind": "chest", "chart": "surface", "x": 5, "y": 50 }] } });
+    p.line.tell(Msg::Do(json!({ "do": "map", "in": "unruly", "what": "route", "value": route.to_string() })));
+    p.until("the route is there", |v| v["says"][1] == "导入了「晨跑」");
+    // The plugin itself writes down what it hears.
+    let (log, begin) = (j.folder().unwrap().join("log.txt"), Instant::now());
+    while !std::fs::read_to_string(&log).unwrap().contains("> page import") { assert!(begin.elapsed() < Duration::from_secs(20), "the progress did not come"); std::thread::sleep(Duration::from_millis(20)); }
+    p.end();
 }
 
 /// A plugin that breaks each time it begins: the page is quiet while it is back in a moment, then says so; 「开始」 and the
@@ -907,14 +1469,232 @@ fn what_was_stopped_is_brought_back() {
     p.end();
 }
 
+
+// ---- Mirror 酱
+
+const CDK: &str = "SECRETKEY-0123456789abcdef";
+/// The way of a file: their address for it, and that of the server with the files.
+const AT: &str = "mirrorchyan.com/api/resources/download/SECRETADDRESS";
+const FILE: &str = "files.test/SECRETFILE/buoy.zip?sig=SECRETSIGN";
+/// What is answered: to the question, and in place of the file.
+#[derive(Clone)]
+struct Says { question: Vec<u8>, file: Vec<u8> }
+fn answer(status: &str, body: &[u8]) -> Vec<u8> { [format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat() }
+fn good(version: &str, more: Value) -> Vec<u8> {
+    let mut d = json!({ "version_name": version, "version_number": 1, "channel": "stable", "os": "windows", "arch": "amd64", "release_note": "SECRETNOTE", "url": format!("https://{AT}"), "filesize": 400, "sha256": "0", "update_type": "full", "cdk_expired_time": 4_000_000_000u64 });
+    for (k, v) in more.as_object().unwrap() { d[k] = v.clone(); }
+    answer("200 OK", json!({ "code": 0, "msg": "SECRETWORD", "data": d }).to_string().as_bytes())
+}
+fn code(status: &str, code: i64) -> Vec<u8> { answer(status, json!({ "code": code, "msg": format!("SECRETWORD {CDK}"), "data": { "version_name": "v99.0" } }).to_string().as_bytes()) }
+/// The server, and what it was asked.
+struct Fake { says: Arc<Mutex<Says>>, asked: Arc<Mutex<Vec<String>>> }
+impl Fake {
+    fn begin(store: &Store, says: Says) -> Fake {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        *store.mirror.lock().unwrap() = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let f = Fake { says: Arc::new(Mutex::new(says)), asked: Default::default() };
+        let (says, asked) = (f.says.clone(), f.asked.clone());
+        std::thread::spawn(move || for s in l.incoming() {
+            let (mut s, mut head, mut b) = (s.unwrap(), vec![], [0; 4096]);
+            while !head.ends_with(b"\r\n\r\n") { let n = s.read(&mut b).unwrap_or(0); if n == 0 { break; } head.extend_from_slice(&b[..n]); }
+            let head = String::from_utf8(head).unwrap();
+            if head.is_empty() { continue; }
+            let now = says.lock().unwrap().clone();
+            let a = if head.contains("/latest?") { now.question } else if head.contains(AT) { format!("HTTP/1.1 302 Found\r\nLocation: https://{FILE}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes() } else { now.file };
+            asked.lock().unwrap().push(head);
+            let _ = s.write_all(&a);
+        });
+        f
+    }
+    fn say(&self, question: Vec<u8>, file: Vec<u8>) { *self.says.lock().unwrap() = Says { question, file }; self.asked.lock().unwrap().clear(); }
+    /// How often it was asked the question, sent somebody on, and gave a file.
+    fn asked(&self) -> (usize, usize, usize) { let a = self.asked.lock().unwrap(); let n = |t: &str| a.iter().filter(|h| h.contains(t)).count(); (n("/latest?"), n(AT), n("files.test")) }
+}
+fn zipped(all: &[(&str, &[u8])]) -> Vec<u8> { let mut z = buoy::journal::Zip::default(); for (n, b) in all { z.add(n, b).unwrap(); } z.end() }
+/// A plaza with a new program for both, which the free line has too.
+fn renewed(store: &Store) {
+    let (pc, phone) = (store.put("buoy/99@buoy.exe", b"new for the PC"), store.put("phone/99@buoy.apk", b"new for phones"));
+    store.list(json!({ "serial": 7, "program": { "version": "99.0", "from": ["https://shop.test"], "files": [pc] }, "phone": { "version": "99.0", "from": ["https://shop.test"], "files": [phone] } }));
+}
+/// Every file below a folder, unpacked if it is a zip.
+fn everything(at: &std::path::Path, all: &mut Vec<(String, Vec<u8>)>) {
+    for f in std::fs::read_dir(at).unwrap().flatten().map(|f| f.path()) {
+        if f.is_dir() { everything(&f, all); continue; }
+        let b = std::fs::read(&f).unwrap_or_default();
+        if f.extension().is_some_and(|e| e == "zip") { all.extend(package::open(&b).unwrap().into_iter().map(|(n, b)| (format!("{}: {n}", f.display()), b))); } else { all.push((f.display().to_string(), b)); }
+    }
+}
+/// Where the key, an address or their words can be read.
+fn secrets(home: &Folder, p: &Page) -> Vec<String> {
+    let mut all = vec![("what the page was told".to_string(), p.heard.clone().into_bytes())];
+    everything(&home.0, &mut all);
+    assert!(all.iter().any(|f| f.0.ends_with("log.txt")) && all.iter().any(|f| f.0.contains("mirror.json")));
+    let has = |b: &[u8], w: &str| b.windows(w.len()).any(|p| p.eq_ignore_ascii_case(w.as_bytes())) || { let w: Vec<u8> = w.encode_utf16().flat_map(u16::to_le_bytes).collect(); b.windows(w.len()).any(|p| p == w) };
+    // The key in the ways in which it could be written, and any part of an address or of their words.
+    all.iter().flat_map(|(n, b)| ["SECRET", CDK, &seal::hex(CDK.as_bytes()), "cdk=", "files.test"].iter().filter(|w| has(b, w)).map(|w| format!("{n}: {w}")).collect::<Vec<_>>()).collect()
+}
+fn nothing_secret(home: &Folder, p: &Page) {
+    assert_eq!(secrets(home, p), Vec::<String>::new());
+    // It would be found.
+    home.put("data/feedback/planted.zip", &zipped(&[("log.txt", format!("a line with {CDK}").as_bytes())]));
+    assert_eq!(secrets(home, p).len(), 2);
+    std::fs::remove_file(home.0.join("data/feedback/planted.zip")).unwrap();
+}
+
+/// Without a key nobody there is asked, whatever line was chosen; and it is as it always was.
+#[test]
+fn without_a_key_it_is_as_before() {
+    let (home, store, again) = (Folder::new("no-key"), Store::new(), Again::default());
+    renewed(&store);
+    let fake = Fake::begin(&store, Says { question: code("403 Forbidden", 7002), file: vec![] });
+    home.put("buoy.exe", b"old");
+    let mut p = open_with(&home, &store, &again);
+    let v = p.until("a new program", |v| v["shop"]["program"]["new"] == "99.0");
+    assert_eq!(v["shop"]["mirror"], json!({ "on": false, "cdk": "none", "until": null, "checks": false, "why": null, "buy": "https://mirrorchyan.com/?source=buoy_settings" }));
+    assert!(buoy::page::known(v["shop"]["mirror"]["buy"].as_str().unwrap()), "the page may open it");
+    p.tell(json!({ "do": "line", "how": "mirror" }));
+    p.tell(json!({ "do": "cdk-check" }));
+    let v = p.until("chosen", |v| v["shop"]["mirror"]["on"] == true);
+    assert_eq!((&v["shop"]["program"]["by"], &v["shop"]["program"]["fault"]), (&json!("free"), &Value::Null));
+    p.tell(json!({ "do": "cdk", "cdk": "not a key" }));
+    p.until("told", |v| v["says"][1] == "CDK 格式不对");
+    p.tell(json!({ "do": "renew", "what": "program" }));
+    let begin = Instant::now();
+    while *again.lock().unwrap() == 0 { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    p.end();
+    assert_eq!((std::fs::read(home.0.join("buoy.exe")).unwrap(), fake.asked()), (b"new for the PC".to_vec(), (0, 0, 0)));
+    assert!(open_with(&home, &store, &again).until("again", |v| v["shop"].is_object())["shop"]["mirror"]["on"] == true, "the line is kept");
+}
+
+#[test]
+fn mirror_fails_and_the_free_line_takes_over() {
+    let (home, store, again) = (Folder::new("mirror"), Store::new(), Again::default());
+    renewed(&store);
+    let right = zipped(&[("Buoy/buoy.exe", b"new for the PC"), ("Buoy/README.txt", b"read")]);
+    let (file, yes) = (answer("200 OK", &right), good("v99.0", json!({})));
+    let fake = Fake::begin(&store, Says { question: yes.clone(), file: file.clone() });
+    home.put("buoy.exe", b"old");
+    let (shown, shows) = channel();
+    let j = Journal::begin(&home.0.join("data"), &home.0).unwrap();
+    let mut p = open_all(&home, &store, &again, false, j.clone(), shown);
+    p.until("a new program", |v| v["shop"]["program"]["new"] == "99.0");
+    p.tell(json!({ "do": "line", "how": "mirror" }));
+    let cut = { let mut a = file.clone(); a.truncate(a.len() - 60); a };
+    let no = code("403 Forbidden", 0);
+    // What is answered to the question and in place of the file; the fault, what the player reads, what is known of the key then, and what they were asked.
+    let bad: Vec<(&str, Vec<u8>, Vec<u8>, &str, &str, &str, (usize, usize, usize))> = vec![
+        ("7001", code("403 Forbidden", 7001), vec![], "expired", "CDK 已过期", "expired", (1, 0, 0)),
+        ("7002", code("403 Forbidden", 7002), vec![], "wrong", "CDK 无效", "wrong", (1, 0, 0)),
+        ("7003", code("403 Forbidden", 7003), vec![], "spent", "今天的下载次数用完了", "good", (1, 0, 0)),
+        ("7004", code("403 Forbidden", 7004), vec![], "mismatch", "这个 CDK 不能用于 Buoy", "wrong", (1, 0, 0)),
+        ("7005", code("403 Forbidden", 7005), vec![], "blocked", "CDK 已封禁", "wrong", (1, 0, 0)),
+        ("8001", code("404 Not Found", 8001), vec![], "missing", "Mirror 酱上没有这一版", "good", (1, 0, 0)),
+        ("a code nobody knows", code("400 Bad Request", 1), vec![], "server", "Mirror 酱暂时用不了", "good", (1, 0, 0)),
+        ("a fault of theirs", code("500 Internal Server Error", -1), vec![], "server", "Mirror 酱暂时用不了", "good", (1, 0, 0)),
+        ("a web page", answer("502 Bad Gateway", b"<html>SECRETWORD"), vec![], "server", "Mirror 酱暂时用不了", "good", (1, 0, 0)),
+        ("no answer", vec![], vec![], "line", "连不上 Mirror 酱", "good", (1, 0, 0)),
+        ("no address", good("v99.0", json!({ "url": null })), vec![], "missing", "Mirror 酱上没有这一版", "good", (1, 0, 0)),
+        ("another version", good("v98.0", json!({})), file.clone(), "missing", "Mirror 酱上没有这一版", "good", (1, 0, 0)),
+        ("an address without a seal of its own", good("v99.0", json!({ "url": "http://files.test/x" })), file.clone(), "missing", "Mirror 酱上没有这一版", "good", (1, 0, 0)),
+        ("8009 in place of the file", yes.clone(), code("403 Forbidden", 8009), "trial", "测试用的 CDK 不能下载", "good", (1, 1, 1)),
+        ("7003 in place of the file", yes.clone(), code("200 OK", 7003), "spent", "今天的下载次数用完了", "good", (1, 1, 1)),
+        ("it breaks off", yes.clone(), cut, "line", "连不上 Mirror 酱", "good", (1, 1, 1)),
+        ("nothing of it", yes.clone(), vec![], "line", "连不上 Mirror 酱", "good", (1, 1, 1)),
+        ("another program", yes.clone(), answer("200 OK", &zipped(&[("Buoy/buoy.exe", b"evil")])), "spoilt", "下载的文件不对，没有安装", "good", (1, 1, 1)),
+        ("no program in it", yes.clone(), answer("200 OK", &zipped(&[("changes.json", b"[]")])), "spoilt", "下载的文件不对，没有安装", "good", (1, 1, 1)),
+        ("no zip", yes.clone(), answer("200 OK", b"new for the PC"), "spoilt", "下载的文件不对，没有安装", "good", (1, 1, 1)),
+        ("nothing sensible", no, vec![], "server", "Mirror 酱暂时用不了", "good", (1, 0, 0)),
+    ];
+    for (what, question, instead, fault, why, key, asked) in bad {
+        fake.say(yes.clone(), file.clone());
+        p.tell(json!({ "do": "cdk", "cdk": format!(" {CDK}\n") }));
+        p.until("being looked at", |v| v["shop"]["mirror"]["checks"] == true);
+        let v = p.until("a good key", |v| v["shop"]["mirror"]["checks"] == false);
+        assert_eq!((&v["shop"]["mirror"]["cdk"], &v["shop"]["mirror"]["until"], &v["shop"]["mirror"]["why"], &v["shop"]["program"]["by"], &v["shop"]["program"]["fault"], &v["shop"]["program"]["why"]), (&json!("good"), &json!(4_000_000_000_000u64), &Value::Null, &json!("mirror"), &Value::Null, &Value::Null), "{what}");
+        assert_eq!(fake.asked(), (1, 0, 0), "{what}: looking at a key costs nothing");
+        fake.say(question, instead);
+        p.tell(json!({ "do": "renew", "what": "program" }));
+        p.until("coming", |v| v["shop"]["program"]["done"].is_number());
+        let v = p.until(what, |v| v["shop"]["program"]["done"].is_null());
+        assert_eq!((v["shop"]["program"]["fault"].as_str(), v["shop"]["program"]["why"].as_str(), v["shop"]["program"]["by"].as_str(), v["shop"]["mirror"]["cdk"].as_str(), fake.asked()), (Some(fault), Some(why), Some("mirror"), Some(key), asked), "{what}");
+        assert_eq!((std::fs::read(home.0.join("buoy.exe")).unwrap(), *again.lock().unwrap()), (b"old".to_vec(), 0), "{what}");
+    }
+    // The same while a key is looked at.
+    for (question, is, why) in [(code("403 Forbidden", 7001), "expired", "CDK 已过期"), (code("403 Forbidden", 7002), "wrong", "CDK 无效"), (vec![], "kept", "连不上 Mirror 酱")] {
+        fake.say(question, vec![]);
+        p.tell(json!({ "do": "cdk", "cdk": CDK }));
+        p.until("being looked at", |v| v["shop"]["mirror"]["checks"] == true);
+        let v = p.until("known", |v| v["shop"]["mirror"]["checks"] == false);
+        assert_eq!((v["shop"]["mirror"]["cdk"].as_str(), v["shop"]["mirror"]["why"].as_str(), v["shop"]["program"]["by"] == "mirror"), (Some(is), Some(why), is == "kept"));
+    }
+    // It fails once more, he takes the other line, and the choice stays.
+    fake.say(yes.clone(), vec![]);
+    p.tell(json!({ "do": "renew", "what": "program" }));
+    p.until("failed", |v| v["shop"]["program"]["fault"] == "line");
+    p.tell(json!({ "do": "pack" }));
+    p.until("packed", |v| v["says"][1].as_str().unwrap().contains("QQ"));
+    assert!(shows.recv_timeout(Duration::from_secs(5)).unwrap().is_file());
+    fake.say(yes, file);
+    p.tell(json!({ "do": "renew", "what": "program", "line": "free" }));
+    let begin = Instant::now();
+    while *again.lock().unwrap() == 0 { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+    let v = p.until("done", |v| v["shop"]["program"]["done"].is_null() && v["shop"]["program"]["fault"].is_null());
+    assert_eq!((std::fs::read(home.0.join("buoy.exe")).unwrap(), fake.asked(), &v["shop"]["mirror"]["on"]), (b"new for the PC".to_vec(), (0, 0, 0), &json!(true)));
+    j.flush();
+    nothing_secret(&home, &p);
+    let log = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
+    for has in ["! Mirror: expired: code 7001", "! Mirror: server: status 502", "! Mirror: line: ", "! Mirror: spoilt: no buoy.exe in it", "Mirror: the key is good", "> line how mirror"] { assert!(log.contains(has), "{has}: {log}"); }
+    p.end();
+}
+
+#[test]
+fn the_program_comes_from_mirror() {
+    for (phone, name, new) in [(false, "buoy.exe", &b"new for the PC"[..]), (true, "buoy.apk", b"new for phones")] {
+        let (home, store, again) = (Folder::new(if phone { "mirror-phone" } else { "mirror-pc" }), Store::new(), Again::default());
+        renewed(&store);
+        let sent = if phone { new.to_vec() } else { zipped(&[("Buoy/buoy.exe", new)]) };
+        let fake = Fake::begin(&store, Says { question: good("v99.0", json!({ "filesize": sent.len() })), file: answer("200 OK", &sent) });
+        home.put(name, b"old");
+        let j = Journal::begin(&home.0.join("data"), &home.0).unwrap();
+        let mut p = open_all(&home, &store, &again, phone, j.clone(), channel().0);
+        p.until("a new program", |v| v["shop"]["program"]["new"] == "99.0");
+        p.tell(json!({ "do": "cdk", "cdk": CDK }));
+        let v = p.until("good", |v| v["shop"]["mirror"]["cdk"] == "good");
+        assert_eq!(v["shop"]["program"]["by"], "free", "the line is not chosen yet");
+        p.end();
+        // It is still there the next time, and nobody is asked for that.
+        fake.asked.lock().unwrap().clear();
+        let mut p = open_all(&home, &store, &again, phone, j.clone(), channel().0);
+        p.tell(json!({ "do": "line", "how": "mirror" }));
+        let v = p.until("chosen", |v| v["shop"]["program"]["by"] == "mirror");
+        assert_eq!((&v["shop"]["mirror"]["cdk"], &v["shop"]["mirror"]["until"], fake.asked()), (&json!("good"), &json!(4_000_000_000_000u64), (0, 0, 0)));
+        p.tell(json!({ "do": "renew", "what": "program" }));
+        let begin = Instant::now();
+        while *again.lock().unwrap() == 0 { assert!(begin.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!((std::fs::read(home.0.join(name)).unwrap(), fake.asked()), (new.to_vec(), (1, 1, 1)));
+        let asked = fake.asked.lock().unwrap().clone();
+        assert!(asked[0].contains(if phone { "&os=android&arch=arm64 " } else { "&os=win&arch=x64 " }) && asked[1..].iter().all(|h| !h.contains(CDK)), "{asked:?}");
+        for h in &asked { for tells in ["user-agent:", "cookie:", "referer:", "authorization:"] { assert!(!h.to_ascii_lowercase().contains(tells), "{h}"); } }
+        j.flush();
+        nothing_secret(&home, &p);
+        // Taken away it is gone from the disk too.
+        p.tell(json!({ "do": "cdk", "cdk": "" }));
+        p.until("gone", |v| v["shop"]["mirror"]["cdk"] == "none");
+        p.end();
+        assert!(std::fs::read_to_string(home.0.join("data/mirror.json")).unwrap().contains("\"key\":\"\""));
+    }
+}
+
 // ---- plugins by others
 
 /// The example that uses everything, as somebody's package.
 fn parcel(id: &str, version: &str, more: &str) -> Vec<u8> {
     let interface = buoy::contract::version_text();
-    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"{interface}\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = [\"position@1\"]\n{more}");
+    let toml = format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\ninterface = \"{interface}\"\nauthor = \"somebody\"\nabout = \"a line\"\nneeds = []\nuses = [\"position@1\", \"route@1\"]\n{more}") + if more.contains("[game]") { "" } else { GAME };
     package::pack(&[("plugin.toml".to_string(), toml.into_bytes()), ("plugin.wasm".into(), std::fs::read(plugin("every").0.join("plugin.wasm")).unwrap())].into()).unwrap()
 }
+const GAME: &str = "[game]\nid = \"silver\"\nwindow = { class = \"UnrealWindow\", title = [\"Made-up game\"] }\n";
 const KEY: &str = "[[key]]\nid = \"go\"\nname = \"Go\"\ndefault = \"Alt+G\"\n";
 fn theirs<'a>(v: &'a Value, id: &str) -> &'a Value { v["guests"]["all"].as_array().and_then(|a| a.iter().find(|p| p["id"] == id)).unwrap_or(&Value::Null) }
 fn fault(v: &Value) -> &str { v["guests"]["now"]["fault"]["say"].as_str().unwrap_or_default() }
@@ -939,18 +1719,15 @@ fn one_from_a_file() {
     p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
     p.tell(json!({ "do": "accept" }));
     let v = p.until("there and at work", |v| plug(v, "mine")["stage"] == "runs");
-    assert_eq!((&theirs(&v, "mine")["games"], &theirs(&v, "mine")["on"], &theirs(&v, "mine")["community"]), (&json!(["silver"]), &json!(["silver"]), &json!(false)));
+    assert_eq!((&theirs(&v, "mine")["game"], &theirs(&v, "mine")["on"], &theirs(&v, "mine")["community"]), (&json!("silver"), &json!(true), &json!(false)));
     assert_eq!(Origins::read(&home.0.join("data")).from("mine"), Via::Import);
-    p.tell(json!({ "do": "use", "game": "silver", "id": "mine", "on": false }));
-    p.until("off", |v| plug(v, "mine")["added"] == false && theirs(v, "mine")["on"] == json!([]));
-    p.tell(json!({ "do": "use", "game": "silver", "id": "mine", "on": true }));
+    p.tell(json!({ "do": "use", "id": "mine", "on": false }));
+    p.until("off", |v| seat(v, "mine").is_null() && theirs(v, "mine")["on"] == false);
+    p.tell(json!({ "do": "use", "id": "mine", "on": true }));
     p.until("on again", |v| plug(v, "mine")["stage"] == "runs");
-    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.tell(json!({ "do": "remove", "id": "mine" }));
     p.until("deleted", |v| theirs(v, "mine").is_null() && plug(v, "mine").is_null());
     assert!(!home.0.join("plugins/mine").exists());
-    p.tell(json!({ "do": "delete", "id": "every" }));
-    p.tell(json!({ "do": "hello" }));
-    assert!(home.0.join("plugins/every").exists(), "ours go another way");
     p.end();
 }
 
@@ -968,8 +1745,8 @@ fn one_from_a_repository_and_its_later_versions() {
     p.until("looked through", |v| v["guests"]["now"]["card"]["repo"] == "some/one");
     p.tell(json!({ "do": "accept" }));
     p.until("there", |v| theirs(v, "mine")["version"] == "1.0");
-    let kept = home.0.join("data/games/silver/mine");
-    home.put("data/games/silver/mine/store/x", b"of the first");
+    let kept = home.0.join("data/plugins/mine/mine");
+    home.put("data/plugins/mine/mine/store/x", b"of the first");
 
     // Nothing in it that the player does not know.
     store.release("some/one", "v1.1", &parcel("mine", "1.1", ""));
@@ -996,14 +1773,14 @@ fn one_from_a_repository_and_its_later_versions() {
     store.release("an/other", "v9.0", &parcel("mine", "9.0", ""));
     add(&p, "an/other");
     p.until("refused", |v| fault(v).contains("先删除它"));
-    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.tell(json!({ "do": "remove", "id": "mine" }));
     p.until("deleted", |v| theirs(v, "mine").is_null());
     add(&p, "an/other");
     p.until("looked through", |v| v["guests"]["now"]["card"].is_object());
     p.tell(json!({ "do": "accept" }));
     p.until("there", |v| theirs(v, "mine")["version"] == "9.0");
     assert!(!kept.join("store/x").exists());
-    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.tell(json!({ "do": "remove", "id": "mine" }));
     p.until("deleted", |v| theirs(v, "mine").is_null());
     // GitHub does not care about the case.
     store.release("Some/One", "v1.2", &parcel("mine", "1.2", KEY));
@@ -1020,34 +1797,32 @@ fn one_from_a_repository_and_its_later_versions() {
 fn ours_are_known_by_the_list() {
     let (home, store) = (home(), Store::new());
     std::fs::remove_file(home.0.join("data/origins.json")).unwrap();
-    home.put("data/games/silver/every/store/x", b"kept");
-    let read = |id: &str, f: &str| std::fs::read(home.0.join("plugins").join(id).join(f)).unwrap();
-    let all: Vec<Value> = ["place", "every"].map(|id| store.plugin(id, "0.1.0", &String::from_utf8(read(id, "plugin.toml")).unwrap(), &read(id, "plugin.wasm"))).to_vec();
-    store.list(json!({ "serial": 1, "plugins": all }));
+    home.put("data/plugins/place-every/every/store/x", b"kept");
+    store.list(json!({ "serial": 1, "plugins": [store.pack(BOTH, "1.0", &Parts::new().all(false))] }));
     *store.held.lock().unwrap() = "test/index";
     let mut p = open_with(&home, &store, &Again::default());
     p.tell(json!({ "do": "enter", "game": "silver" }));
-    p.until("a stranger so far", |v| theirs(v, "every")["there"] == true && !plug(v, "every").is_null());
+    p.until("a stranger so far", |v| theirs(v, BOTH)["there"] == true && !plug(v, "every").is_null());
     *store.held.lock().unwrap() = "";
-    p.until("ours", |v| v["shop"]["known"] == true && theirs(v, "every").is_null() && plug(v, "every")["stage"] == "runs");
+    p.until("ours", |v| v["shop"]["known"] == true && theirs(v, BOTH).is_null() && plug(v, "every")["stage"] == "runs");
     p.end();
     let origins = Origins::read(&home.0.join("data"));
-    assert_eq!((origins.from("place"), origins.from("every"), origins.from("unruly")), (Via::Ours, Via::Ours, Via::Import));
-    assert_eq!(std::fs::read(home.0.join("data/games/silver/every/store/x")).unwrap(), b"kept");
+    assert_eq!((origins.from(BOTH), origins.from("unruly")), (Via::Ours, Via::Import));
+    assert_eq!(std::fs::read(home.0.join("data/plugins/place-every/every/store/x")).unwrap(), b"kept");
 }
 
 /// Neither by a package nor by hand does anybody stand in for one of ours.
 #[test]
 fn nobody_goes_by_our_names() {
     let (home, store) = (home(), Store::new());
-    store.list(json!({ "serial": 1, "plugins": [store.plugin("official", "1.0", "", b"")], "games": [{ "id": "city", "name": "City", "by": "official", "plugins": [{ "id": "official" }] }] }));
+    store.list(json!({ "serial": 1, "plugins": [store.plugin("official", "1.0", "", b"")], "games": [{ "id": "city", "name": "City", "packs": [{ "id": "official" }] }] }));
     let mut p = open_with(&home, &store, &Again::default());
     p.until("listed", |v| v["shop"]["known"] == true);
     let game = |id: &str, title: &str| format!("[game]\nid = \"{id}\"\nwindow = {{ class = \"UnrealWindow\", title = [\"{title}\"] }}\n");
-    let own = std::fs::read_to_string(home.0.join("plugins/place/plugin.toml")).unwrap();
+    let own = std::fs::read_to_string(home.0.join("plugins/place-every/place/plugin.toml")).unwrap();
     let window = own.lines().find(|l| l.starts_with("window")).unwrap().to_string();
     let same = format!("[game]\nid = \"copy\"\n{window}\n");
-    for (zip, why) in [(parcel("official", "1.0", ""), "官方插件的名字"), (parcel("mine", "1.0", &game("city", "City")), "官方已有的游戏"), (parcel("mine", "1.0", &same), "同一个游戏窗口"), (parcel("mine", "1.0", &game("web", "微信")), "不合规定"), (b"PK".to_vec(), "不是浮标的插件包")] {
+    for (zip, why) in [(parcel("official", "1.0", ""), "官方插件的名字"), (parcel("mine", "1.0", &same), "同一个游戏窗口"), (parcel("mine", "1.0", &game("web", "微信")), "不合规定"), (b"PK".to_vec(), "不是 Buoy 的插件包")] {
         home.put("a.zip", &zip);
         p.tell(json!({ "do": "add", "how": "file", "file": home.0.join("a.zip") }));
         p.until(why, |v| fault(v).contains(why));
@@ -1062,7 +1837,7 @@ fn nobody_goes_by_our_names() {
     for (n, b) in package::open(&parcel("late", "1.0", "")).unwrap() { home.put(&format!("plugins/late/{n}"), &b); }
     home.put("plugins/late/plugin.toml", b"id = \"late\"\nname = \"late\"\nversion = \"1.0\"\ninterface = \"0.99\"\nunheard = 1\n");
     p.tell(json!({ "do": "scan" }));
-    p.until("to be updated for", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "late" && b["known"] == true && b["why"] == "先更新浮标")));
+    p.until("to be updated for", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "late" && b["known"] == true && b["why"] == "先更新 Buoy")));
     p.end();
 }
 
@@ -1071,7 +1846,7 @@ fn those_that_the_community_has() {
     let (home, store) = (home(), Store::new());
     let zip = parcel("mine", "1.0", KEY);
     store.files.lock().unwrap().insert("https://shop.test/others/packages/mine.zip".into(), zip.clone());
-    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": buoy::contract::version_text(), "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "keys": [["Go", "Alt+G"]] } });
+    let entry = json!({ "id": "mine", "name": "Mine", "author": "somebody", "version": "1.0", "interface": buoy::contract::version_text(), "tags": ["timer"], "cover": { "at": "packages/cover.png", "sha256": sha(b"\x89PNG") }, "repo": "some/one", "at": "packages/mine.zip", "size": zip.len(), "sha256": sha(&zip), "deeds": { "game": ["silver", ["Made-up game"]], "keys": [["Go", "Alt+G"]] } });
     store.list(json!({ "serial": 1 }));
     store.others(json!({ "serial": 1, "plugins": [entry] }));
     // Nobody hears that the list cannot be had, and everything else goes on: the shop has nothing to complain of.
@@ -1089,7 +1864,7 @@ fn those_that_the_community_has() {
     p.tell(json!({ "do": "plaza" }));
     let v = p.until("a picture", |v| theirs(v, "mine")["cover"].is_string());
     assert_eq!(p.shelf.lock().unwrap()[theirs(&v, "mine")["cover"].as_str().unwrap()].read().unwrap(), b"\x89PNG");
-    assert_eq!((&theirs(&v, "mine")["games"], &theirs(&v, "mine")["community"]), (&json!(["silver"]), &json!(true)));
+    assert_eq!((&theirs(&v, "mine")["game"], &theirs(&v, "mine")["community"]), (&json!("silver"), &json!(true)));
     p.tell(json!({ "do": "add", "how": "community", "community": "mine" }));
     p.until("shown", |v| v["guests"]["now"]["card"]["community"] == true);
     p.tell(json!({ "do": "accept" }));
@@ -1102,15 +1877,15 @@ fn those_that_the_community_has() {
     let v = p.until("stopped", |v| plug(v, "mine").is_null() && v["shop"]["bad"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == "mine")));
     assert!(v["shop"]["bad"].as_array().unwrap().iter().any(|b| b["why"] == "已下架：读错了位置"), "{v:#}");
     assert_eq!(plug(&v, "every")["stage"], "runs", "the others go on");
-    p.tell(json!({ "do": "delete", "id": "mine" }));
+    p.tell(json!({ "do": "remove", "id": "mine" }));
     p.until("deleted", |v| v["shop"]["bad"].as_array().is_some_and(|b| b.iter().all(|b| b["name"] != "mine")));
     assert!(!home.0.join("plugins/mine").exists() && std::fs::read_dir(home.0.join("data/covers")).unwrap().count() == 0);
     // Another file than the list says is none.
-    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": buoy::contract::version_text(), "at": "packages/mine.zip", "size": 1, "sha256": "0" });
+    let wrong = json!({ "id": "other", "name": "Other", "version": "1.0", "interface": buoy::contract::version_text(), "at": "packages/mine.zip", "size": 1, "sha256": "0", "deeds": { "game": ["silver", ["Made-up game"]] } });
     store.others(json!({ "serial": 3, "plugins": [wrong] }));
     p.tell(json!({ "do": "look" }));
     p.until("offered", |v| theirs(v, "other")["there"] == false);
     p.tell(json!({ "do": "add", "how": "community", "community": "other" }));
-    p.until("not taken", |v| fault(v) == "下载失败");
+    p.until("not taken", |v| fault(v) == "没下完");
     p.end();
 }

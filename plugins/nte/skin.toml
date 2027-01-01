@@ -29,7 +29,7 @@ color = "#7fd6ff"
 [window]
 title = ["Noto Sans SC", "Microsoft YaHei UI"]
 color = "#ffffff"
-accent = "#ff7ac0"
-shade = "#09090d"
+accent = "#35f0dc"
+shade = "#141026"
 sky = "#3b3560"
 ground = "#1b1a26"

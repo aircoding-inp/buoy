@@ -23,6 +23,27 @@ pub fn tip(said: &str) -> String {
     }
     tip.trim_end_matches(['。', '，', '；', '：', ':']).into()
 }
+/// What stands before a name in the first line, besides the word for its kind.
+const NAMES: [&str; 4] = ["任务名称", "祝圣秘境", "洞口名称", "世界任务"];
+/// Lines about where a way lies and leads: the map shows that.
+const WHERE: [&str; 3] = ["所属区域", "通往区域", "通行区域"];
+/// The name that the first line gives it, or nothing, and what else is said. `kind`: how its kind is called. For a `way` it is the two ends of it.
+pub fn title(said: &str, kind: &str, way: bool) -> (String, String) {
+    let first = said.lines().next().unwrap_or("").trim();
+    let edge = |c: char| "：:·- ".contains(c);
+    let name = NAMES.iter().chain([&kind]).filter(|w| !w.is_empty()).find_map(|w| first.strip_prefix(w)?.strip_prefix(edge)).map(|n| n.trim_matches(edge)).filter(|n| (1..=24).contains(&n.chars().count()));
+    let mut rest: Vec<&str> = said.lines().skip(name.is_some() as usize).filter(|l| !WHERE.iter().any(|w| l.trim_start().starts_with(w))).collect();
+    let mut name = name.unwrap_or("").to_string();
+    if let Some(first) = rest.first_mut().filter(|_| way) && let Some(at) = first.find(['⇌', '→']) {
+        let l = *first;
+        let (from, to) = (l[..at].rfind('【'), l[at..].find('】').map(|i| at + i));
+        let ends = &l[from.map_or(0, |i| i + '【'.len_utf8())..to.unwrap_or(l.len())];
+        name = ends.split_inclusive(['⇌', '→']).map(|p| { let end = p.trim_end_matches(['⇌', '→']); format!("{}{}", end.trim(), match &p[end.len()..] { "" => String::new(), a => format!(" {a} ") }) }).collect();
+        *first = to.map_or("", |i| &l[i + '】'.len_utf8()..]);
+    }
+    let rest: Vec<&str> = rest.into_iter().map(|l| ["解锁方式：", "解锁方法："].iter().find_map(|w| l.trim_start().strip_prefix(w)).unwrap_or(l)).collect();
+    (name, rest.join("\n"))
+}
 /// Whether one of these is in it. In one go: there are ten thousand places, and to look for each word by itself takes many times as long.
 fn has(said: &str, words: &[&str]) -> bool { said.char_indices().any(|(i, _)| words.iter().any(|w| said.as_bytes()[i..].starts_with(w.as_bytes()))) }
 fn sentences(said: &str) -> impl Iterator<Item = &str> { said.split_inclusive(['。', '！', '；', '\n']) }
@@ -50,6 +71,18 @@ mod tests {
         assert_eq!(tip(&long), "一".repeat(50));
         assert!(tip(&"把它推到石板上，".repeat(20)).ends_with("石板上…"));
         assert_eq!(tip(""), "");
+    }
+    #[test]
+    fn the_first_line_may_be_a_name() {
+        let of = |said: &str, kind: &str| { let (name, rest) = title(said, kind, kind.is_empty()); (name, tip(&rest)) };
+        let are = |name: &str, tip: &str| (name.to_string(), tip.to_string());
+        assert_eq!(of("世界任务：据守的规划\n触发方式：完成「幽境危战」后", "世界任务"), are("据守的规划", "触发方式：完成「幽境危战」后"));
+        assert_eq!(of("传送锚点·铄石之丘·北\n从铄石之丘解密进入地下", "传送锚点"), are("铄石之丘·北", "从铄石之丘解密进入地下"));
+        assert_eq!(of("食谱: 饭团\n获取方式: 完成", "食谱").0, "饭团");
+        assert_eq!(of("洞口名称：沙虫洞(A)\n所属区域：须弥 列柱沙原\n通往区域：沙虫隧道\n解锁方式：由内打开", ""), are("沙虫洞(A)", "由内打开"));
+        assert_eq!(of("【沙虫隧道·中层⇌ 沙虫隧道·下层】此通道需要解密", ""), are("沙虫隧道·中层 ⇌ 沙虫隧道·下层", "此通道需要解密"));
+        assert_eq!(of("与NPC「德尼谢尔」对话\n奖励：机关正齿轮×3", "交互奖励"), are("", "与NPC「德尼谢尔」对话。奖励：机关正齿轮×3"));
+        assert_eq!(of("", ""), are("", ""));
     }
     #[test]
     fn a_quest_is_told_before_he_sets_out() {

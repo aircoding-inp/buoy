@@ -1,0 +1,11 @@
+[
+  {"id": "midsummer", "name": "仲夏夜宴会厅", "in": "布客区", "places": ["LC0601", "SF0605"]},
+  {"id": "umi-warehouse", "name": "公司仓库", "in": "公司分部", "places": ["DZ0802", "LP0803", "PT0801", "SF0802"]},
+  {"id": "bridge-warehouse", "name": "桥前区公司仓库", "in": "桥前区", "places": ["FC0201", "SF0201"]},
+  {"id": "casino", "name": "黑帮赌场", "in": "桥前区", "places": ["SC0201"]},
+  {"id": "police", "name": "环河警局", "in": "哨区", "places": ["PP1102", "PP1103", "PP1104", "RM1109", "RM1110", "RM1111"]},
+  {"id": "bank", "name": "皇家银行", "in": "金融区", "places": ["PP1001"]},
+  {"id": "hospital", "name": "西基亚私人医院", "in": "丰草区", "places": ["PT0302"]},
+  {"id": "clinic", "name": "斜角诊所", "in": "教堂南区", "places": ["EF0101", "RM0104", "RM0105", "RM0106", "RM0107", "RM0108"]},
+  {"id": "agency", "name": "数探事务所", "in": "临河区", "places": ["EF0401", "RM0404"]}
+]

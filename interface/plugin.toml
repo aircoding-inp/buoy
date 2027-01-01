@@ -1,4 +1,5 @@
-# What the host has to know before it starts the plugin.
+# What the host has to know before it starts the plugin. A plugin belongs to one game and says in `[game]` which: it is fetched, switched off and
+# thrown away by itself, and knows nothing of the other plugins of that game.
 id = "collect"                       # a to z, 0 to 9, - and _, at most 40
 name = "全收集指引"
 version = "0.1.0"
@@ -28,7 +29,16 @@ id = "hint"
 name = "走法提示"
 default = true                       # or a number or a text; the plugin gets it as text: "true"
 # choices = [["short", "短"], ["long", "长"]]   # only these; the plugin gets the first of each pair, as `default` names it, the player reads the second
+# line = "提示{says}怎么走，拿到后按 {key:collect}"   # 0.3.15: one line under its name, where the player sets up the panels: what the name cannot say.
+#                                    # `{key:collect}`: what he presses for that key of this plugin, as he has set it; while it has no press, no line.
+#                                    # `{says}`: what a part of the same plugin has for this setting in its `[lines]`; while none has, the setting
+#                                    # is not shown at all. Nothing else stands in braces
+# line-phone = "提示{says}怎么走"    # 0.3.15: on a phone instead of `line`: nothing has keys there
 
+# A plugin can be made of parts, each with a folder of its own in it, a plugin.toml and a plugin.wasm (0.3.15). Then its own plugin.toml has only id,
+# name, version, interface, what the player reads before it comes in, and
+# parts = ["silver", "collect"]      # begun in this order; one of them has [game]. They tell each other by facts, and nobody else can read those
+#
 # The parts below are switched off here. Any plugin may have the first three.
 #
 # [[panel]]                          # 0.3.4: what the player reads where he sets up the panel with this id; a setting with the same id stands beside it
@@ -49,12 +59,14 @@ default = true                       # or a number or a text; the plugin gets it
 # name = "地图"                      # what the player is asked about
 # from = ["https://…", "https://…"]  # one address or several that have the same: if one fails, the next is tried
 # list = "files.txt"                 # a line for each file: its name, a tab, its address below `from`, and after another tab `post` if the server
-#                                    # wants that, and after one more the JSON that is sent along (0.3.1). The plugin can have these and no others.
+#                                    # wants that, and after one more the JSON that is sent along (0.3.1), or `later` if with `whole` the
+#                                    # plugin starts without this one; a `file` event tells it when it has come (0.3.15). The plugin can have these and no others.
 #                                    # The list lies in the plugin's folder. Only the plugins of the program's own shop may also make it with `store.set` or have
 #                                    # it fetched from `from`: a plugin sees the screen, and with such a list it could send what it saw as an address
 # whole = true                       # nothing works without it: the player is asked at once, and the plugin starts when all of it is there, as do
 #                                    # those that need its facts. If the plugin makes the list, it starts without them, and all on it are fetched at once
-# spare = true                       # 0.3.10, with `whole`: if it cannot be fetched the plugin starts all the same, and it is tried again next time
+# spare = true                       # 0.3.10, with `whole`: if it cannot be fetched the plugin starts all the same, and it is tried again next time;
+#                                    # with `live` too: if it no longer answers it stays as it is, and the other sources are renewed
 # live = true                        # 0.3.1: its author changes it in place. Asked for again once a day, when the player wants it, and when
 #                                    # the list of a new version asks otherwise for a file of the same name (since the program 0.3.4); if it differs,
 #                                    # the plugin begins anew with it. The list has to lie in the plugin's folder
@@ -67,16 +79,25 @@ default = true                       # or a number or a text; the plugin gets it
 #
 # [[screen]]
 # game = "silver"
-# id = "found"
+# id = "walking"
 # fact = "position@1"                # 0.3.1, instead of `looks`: open while this fact, one of `gives`, is there
+#
+# [lines]                            # 0.3.15: the words for `{says}` in the `line` of a setting, by the setting's id. Mostly another part has that
+# hint = "宝箱和解谜"                # setting: a part for all games has the sentence, the game's part says what it is in this game
+# [lines-phone]                      # 0.3.15: on a phone, where it is other there. "": nothing, so the setting is not shown there
+# hint = ""
 #
 # Only a game's plugin has this one.
 #
-# [game]
-# id = "silver"
+# [game]                             # every plugin has it, or one of its parts
+# id = "silver"                      # the same as other plugins of that game have it, so that they stand together
+# name = "白银之城"                  # 0.3.15: what the player reads, for a game that the program does not know yet
 # window = { class = "UnrealWindow", title = ["白银之城", "SilverPalace"] }   # the whole title; spaces and case do not count. Without `class` (0.3.10) by the title alone: only if it is another one each time
 #                                                                              # apps = ["com.example.game"]: its packages on a phone (0.3.6)
 # inset = 0.15                       # 0.3.7: on a phone the game's interface keeps away from the left and right edge, because of the camera there, as
 #                                    # far as this at most, a part of the height. The host finds out how far by the looks; from then on every area
 #                                    # that begins at a left or right corner lies so much further in
+# photo = ["middle", -0.55, -0.31, 1.1, 0.62]   # 0.3.15: the part of the picture that never shows who plays: no number, no name, no chat, while the
+#                                    # game's screen "walking" is open. A sign that the player puts down keeps a picture of it, which others see
+#                                    # if he shares the sign. Leave it out when that is not sure
 # skin = "skin.toml"                 # how all drawings look in this game: the lines that differ from interface/skin.toml

@@ -12,6 +12,15 @@ frame-width = 1
 pad = [14, 9]                            # from the edge to the pieces: sideways, up and down
 gap = [10, 1]                            # between pieces side by side, and one below the other
 
+[free]                                   # a panel whose first row or column has the look `free` stands on the game itself, without a plate
+size = 1.35                              # how much larger everything in it is
+weight = 700                             # and how heavy its letters are at least
+edge = "#000000d9"                       # around its letters, darkest at them
+edge-width = 5
+disc = "#0a0c1e8c"                       # behind its arrow, in place of that of [arrow]
+ring = "#ffffffb3"                       # around that
+ring-width = 1.2
+
 # The words for text. What one of them does not say is as in [text].
 [text]
 font = ["Microsoft YaHei UI"]            # the first one that is installed; letters it lacks come from those after it
@@ -45,6 +54,12 @@ width = 1
 
 [icon]
 size = 24
+[lamp]                                   # what the player has put down for whoever comes by: a sign on a disc, with light around it
+size = 46
+fill = "#ffffff"
+color = "#14162c"
+width = 3
+glow = "#ffc46a"
 [photo]
 corner = 8
 gap = 6                                  # more room to what stands above or below it
@@ -81,6 +96,12 @@ size = 20
 fill = "#0e1015db"
 color = "#ffffffd9"                      # the ring
 width = 1.5
+# Where only others have found something.
+[maybe]
+size = 15
+fill = "#0e101580"
+color = "#ffffff66"
+width = 1
 [next]
 size = 26
 fill = "#0e1015db"

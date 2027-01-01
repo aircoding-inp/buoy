@@ -1,154 +1,145 @@
-/* One dark ground with the tint of the game, one accent for the one thing to do, three sizes of text.
-   What a game brings, see [window] in interface/skin.toml, app.js turns into the colours here; --high and --low stand for one
-   that has no picture. Pictures are there to be looked at: text lies on plain ground, or on a part of them that is darkened evenly.
+/* The window. Words are ink and stand on the pale ground or on white, never on the art. base.js makes the colours of each game, see dress():
+   --pa the ground, --pb its shade, --in the ink, --go the ground of the one main action, --mid the colour of the game, --side the side of what is
+   white and thick, --land the ground of what is drawn; and for the first page, which lies on the art, --a the accent, --deep, --lift and --sink
+   dark grounds. What the other pages share is in stage.css, the rules of each in its own file.
+   Everything is laid out on 1180 by 760, on a phone 400 wide, and enlarged as a whole.
    Of what browsers have learned since that of fault.js only what may be missing: a rule with one unknown word is lost as a whole. */
-:root{--title:"Microsoft YaHei UI",sans-serif}
+@font-face{font-family:"Noto Sans SC";font-weight:500 900;src:url(fonts/sans.ttf)}@font-face{font-family:"Noto Serif SC";font-weight:900;src:url(fonts/serif.ttf)}
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%;overflow:hidden;background:#182025}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
-button:disabled{cursor:default}
-b,strong{font-weight:600}
-#win{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;font:14px/1.5 "Microsoft YaHei UI","Segoe UI",sans-serif;user-select:none;--ease:cubic-bezier(.2,.7,.2,1)}
-.look{color:var(--ink)}
-#view{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;background:var(--bg)}
-.in>*{animation:in .22s ease}@keyframes in{from{opacity:0}}
-.fill{flex:1;min-height:0}.num{font-variant-numeric:tabular-nums}
-:focus{outline:none}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.dim{color:var(--dim)}.bad{color:#ff9a80}
+html,body{height:100%;overflow:hidden;background:#eef0fa;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit;background:none;border:0;outline:0}button{cursor:pointer}
+/* --pad the left axis, --sh the shadow of what lies on the map. app.js sets --W and --H, --cl and --cr, and --tb, how many buttons stand at the top right. */
+/* Not hidden alone: that still scrolls to what gets the focus outside of it, as a card does that is just being dealt. Browsers before 90 know no clip. */
+#win{--e:cubic-bezier(.2,.9,.25,1);--ink:#14162c;--red:#cf2f45;--pad:170px;--sh:0 8px 26px rgba(8,10,28,.34);position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;overflow:clip;background:rgb(var(--pa,18 21 28));color:rgb(var(--in,232 238 242));font:500 16px/1.5 "Noto Sans SC","Microsoft YaHei UI",sans-serif;user-select:none;-webkit-user-select:none}
+#win[hidden],[hidden]{display:none!important}
+#view,.page,.shade,.motes,#wipe{position:absolute;top:0;right:0;bottom:0;left:0}
+/* A finger draws what there is more of along, whichever way it begins; up and down it moves only what is longer than its place. */
+.page{touch-action:none}.page *{touch-action:pan-y}
+/* A phone's camera lies in the window. What can be read and touched keeps clear of it by --cl and --cr, grounds and pictures do not. */
+#view{left:var(--cl,0);right:var(--cr,0)}#tools{right:calc(14px + var(--cr,0px))}#win .pg{left:var(--cl,0);right:var(--cr,0)}
+.shade,.motes,.land,.full{left:calc(0px - var(--cl,0px))!important;right:calc(0px - var(--cr,0px))!important}
+.pg::before{content:"";position:absolute;top:0;bottom:0;left:calc(0px - var(--cl,0px));right:calc(0px - var(--cr,0px));z-index:-1;background:inherit}
+.num{font-variant-numeric:tabular-nums}
+/* Only for whoever goes by the keyboard, see keys() in app.js. */
+:focus-visible{outline:0}.keys :focus-visible{outline:2px solid rgb(var(--in)/.6);outline-offset:3px;border-radius:6px}.keys .home :focus-visible{outline-color:var(--a)}
+.strip:focus-visible{outline:0}.strip:focus-visible .im{filter:none}
+#drag{position:absolute;top:0;left:0;right:0;height:46px;-webkit-app-region:drag;app-region:drag}
+#win button,#win input,#win [data-act]{-webkit-app-region:no-drag;app-region:no-drag}
+#wipe{pointer-events:none;z-index:50;background:rgb(var(--pa));opacity:0}#wipe.on{animation:wipe .56s}
+@keyframes wipe{45%,55%{opacity:1}}@keyframes in{from{opacity:0;transform:translateY(14px)}}@keyframes fade{from{opacity:0}}@keyframes deal{from{transform:translate(0,300px)}}
+.home{background:rgb(var(--deep));color:#fff}
 
-/* title bar */
-#bar{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;padding-left:28px;app-region:drag}
-#bar button{app-region:no-drag}#bar svg{stroke:currentColor;fill:none}
-#back{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px 0 8px;margin-left:-8px;border-radius:6px}#back:hover,#mi:hover{background:#ffffff24}
-.mark{display:flex;align-items:center;gap:9px;font-size:16px;font-weight:600}.mark svg{stroke:currentColor;fill:none}
-#right{margin-left:auto;display:flex;align-items:center}
-#mi,#x{width:46px;height:44px;display:grid;place-items:center}#mi svg,#x svg{stroke-width:1.3}#x:hover{background:#c42b1c}
-.at{position:relative;display:flex;align-items:center;gap:8px;height:32px;min-width:38px;justify-content:center;padding:0 10px;border-radius:6px}.at:hover{background:#ffffff24}#right .at+#mi{margin-left:14px}
-.at b{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--accent);color:var(--on);font-size:12px;line-height:18px;text-align:center}.at i{position:absolute;right:6px;top:4px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+/* what belongs to the window; .tl is what can be done with the present page or the chosen one */
+#tools{position:absolute;top:14px;display:flex;z-index:60;color:#fff}.tl{display:flex}
+.ic{position:relative;width:42px;height:42px;display:grid;place-items:center;border-radius:50%;transition:.16s}.ic:hover{background:rgb(var(--in)/.08)}.ic:disabled{opacity:.2;pointer-events:none}
+/* On a phone that lies a finger needs more than is seen. */.lies .ic::after{content:"";position:absolute;top:-11px;right:-3px;bottom:-11px;left:-3px}.lies .nav .ic::after{left:-20px;right:-14px}
+#tools .ic{opacity:.8;filter:drop-shadow(0 1px 4px rgba(0,0,0,.65))}#tools .ic:hover{opacity:1;background:none;color:var(--a)}
 
-/* what can be clicked: filled for the one thing to do, a surface for the rest, plain words in a corner */
-.go{display:inline-flex;align-items:center;justify-content:center;gap:12px;height:54px;min-width:216px;padding:0 30px;border-radius:8px;background:var(--accent);color:var(--on);font-size:19px;font-weight:700;white-space:nowrap;transition:filter .15s}
-.go:hover,.card:hover .go,.btn.main:hover{filter:brightness(1.08)}.go:active{transform:translateY(1px)}.go svg{fill:currentColor}
-.go:disabled{background:var(--s2);color:var(--faint);filter:none;transform:none}.go.stop{background:var(--s2);color:var(--ink)}
-.btn{height:36px;padding:0 18px;border-radius:6px;background:var(--s2);font-weight:600;white-space:nowrap}.btn:hover{background:var(--line)}.btn:disabled{color:var(--faint);pointer-events:none}
-.btn.main{background:var(--accent);color:var(--on)}.main:disabled{background:var(--s2);color:var(--faint)}.btn.big{height:46px;padding:0 22px;display:flex;align-items:center;gap:12px;font-size:16px}
-.lnk{padding:6px 10px;margin:-6px -10px;border-radius:6px;color:var(--dim);white-space:nowrap}.lnk:hover{color:var(--ink);background:var(--s2)}.lnk:disabled{opacity:.5;pointer-events:none}
-.icon{width:36px;height:36px;border-radius:6px;display:grid;place-items:center;color:var(--dim)}.icon:hover{background:var(--s2);color:var(--ink)}
-.sw{width:42px;height:24px;border-radius:12px;background:var(--line);position:relative;transition:background .15s;flex:none}.sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:var(--ink);transition:left .15s}
-.sw.on{background:var(--accent)}.sw.on::after{left:21px;background:var(--on)}
-.seg{display:flex;background:var(--s1);border-radius:6px;padding:3px}.seg button{padding:5px 11px;border-radius:4px;color:var(--dim);font-size:13px;white-space:nowrap}.seg button:hover{color:var(--ink)}.seg .on{background:var(--line);color:var(--ink);font-weight:600}
-.bar{min-width:112px;height:36px;border-radius:6px;background:var(--s2);position:relative;overflow:hidden;display:grid;place-items:center;font-weight:600}.bar i{position:absolute;top:0;bottom:0;left:0;background:var(--accent);opacity:.45;transition:width .2s linear}.bar span{position:relative}
-.live{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}.live::before{content:"";width:8px;height:8px;border-radius:50%;background:#7fd68f}.live.waits::before{background:var(--faint)}
+.lit0,#tools .ic.lit0,#tools .ic.lit0:hover{background:rgb(var(--in));color:#fff}
+.new{position:absolute;right:5px;top:5px;width:9px;height:9px;border-radius:50%;background:var(--a)}
 
-/* choosing a game */
-.pick{margin-top:44px;padding:12px 28px 28px;display:flex;flex-direction:column;gap:12px}
-.card{position:relative;isolation:isolate;overflow:hidden;flex:1 0 96px;max-height:300px;width:100%;border-radius:10px;padding:0 32px;display:flex;align-items:center;justify-content:space-between;gap:24px}
-.pic{background:linear-gradient(var(--high),var(--low))}.pic img{display:block;width:100%;height:100%;object-fit:cover}
-.card .pic{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-2}.card .pic img{object-position:var(--at);transition:transform .5s var(--ease)}.card:hover img{transform:scale(1.025)}
-.card::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;background:linear-gradient(90deg,rgb(var(--card)/.82),rgb(var(--card)/.3) 48%,rgb(var(--card)/.72));transition:opacity .15s}.card:hover::before{opacity:.8}
-.card h2{font:800 34px/1.25 var(--title);white-space:nowrap}.card p{display:flex;gap:22px;font-size:15px;white-space:nowrap}
-.own{padding:0 24px}.own h3{font-size:14px;font-weight:600;color:var(--dim);padding:14px 0 4px}.own h3:not(:first-child){margin-top:14px;border-top:1px solid var(--line);padding-top:20px}.own .row{min-height:52px}.say{margin:0 24px 16px;padding:11px 16px;border-radius:8px;background:var(--s2)}
+/* buttons: one is filled, the others are white with a shadow, as the round ones are; all in a row are equally high. Grey is what is typed into, what is
+   chosen from and what cannot be pressed now */
+.go{height:46px;min-width:120px;padding:0 24px;border-radius:23px;font-weight:900;font-size:18px;background:var(--go);box-shadow:0 5px 14px rgb(var(--mid)/.35);transition:filter .16s;white-space:nowrap}.go:hover{filter:brightness(1.12)}.go:active{transform:translateY(2px)}
+.keys .go:focus-visible{outline:3px solid rgb(var(--in)/.4);outline-offset:3px;border-radius:23px}
+.go.red{background:var(--red);color:#fff;box-shadow:0 8px 20px rgba(207,47,69,.3)}
+.go:disabled{filter:none;cursor:default;background:rgb(var(--in)/.1);color:rgb(var(--in)/.75);box-shadow:none}
+.qt,.ln0,.one button,.lit .go.off{height:46px;min-width:84px;padding:0 20px;border-radius:23px;background:#fff;box-shadow:0 3px 10px rgb(var(--deep)/.22);font-weight:700;font-size:17px;white-space:nowrap;transition:background .16s}
+.qt:hover,.ln0:hover,.one button:hover,.lit .go.off:hover{filter:none;background:rgb(var(--pb))}.qt:disabled,.ln0:disabled{background:rgb(var(--in)/.1);box-shadow:none;opacity:.6;cursor:default;pointer-events:none}
+.keys .qt:focus-visible,.keys .ln0:focus-visible{outline:0;box-shadow:inset 0 0 0 2.500px rgb(var(--in))}
 
-/* one game */
-.game{display:grid;grid-template-rows:176px 1fr 84px}
-.hero{position:relative;isolation:isolate;padding:0 28px;display:flex;flex-direction:column;justify-content:flex-end}
-.hero .pic{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-2;overflow:hidden}.hero .pic img{object-position:var(--at)}
-.hero::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;background:linear-gradient(rgb(var(--hero)/.62),transparent 74px),linear-gradient(90deg,rgb(var(--hero)/.86),rgb(var(--hero)/.35) 45%,transparent 70%),linear-gradient(transparent 45%,var(--bg))}
-.hero h1{font:800 38px/1.2 var(--title);margin-bottom:8px;white-space:nowrap}
-.tabs{display:flex;gap:28px;height:44px}.tabs button{position:relative;font-size:16px;color:var(--dim);font-weight:600}.tabs button:hover,.tabs .on{color:var(--ink)}
-.tabs .on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;border-radius:2px;background:var(--accent)}
-.body{min-height:0;border-top:1px solid var(--line)}
-.foot{display:flex;align-items:center;gap:22px;padding:0 28px;background:var(--s1);border-top:1px solid var(--line);white-space:nowrap}
-.sum{display:flex;align-items:baseline;gap:14px;margin-left:auto;align-self:center;font-size:15px;white-space:nowrap}.sum b{font-size:24px;line-height:1}
-.foot .to{margin-left:auto;font-size:15px}.foot .go{flex:none}
-.wait{height:100%;display:grid;place-content:center;justify-items:center;gap:10px;text-align:center;padding:0 60px}.wait h2{font-size:20px;font-weight:600}.wait .bar{width:320px;margin-top:8px}.wait .btn{margin-top:8px}
+/* the first page: strips */
+.strip{position:absolute;top:0;right:0;bottom:0;left:0;cursor:pointer;transition:clip-path .5s var(--e);z-index:2}.strip.main{cursor:default;z-index:1}
+.im{position:absolute;left:0;background-size:100% 100%;background-repeat:no-repeat;transition:transform .5s var(--e),filter .25s}.im.bare{background:linear-gradient(200deg,rgb(var(--lift)),rgb(var(--sink)) 80%)}
+.still *{transition:none!important}
+.home .strip:not(.main) .im{filter:brightness(.55) saturate(.75)}.home .strip:hover .im{filter:none}
+.vn{position:absolute;bottom:26px;writing-mode:vertical-rl;font-weight:700;font-size:16px;letter-spacing:.06em;text-shadow:0 1px 6px #000;transition:left .5s var(--e);white-space:nowrap}.main .vn{display:none}
+.strip.add{right:calc(0px - var(--cr,0px));background:rgba(255,255,255,.08)}.strip.add:hover{color:var(--a)}
+.shade{pointer-events:none;z-index:3;background:radial-gradient(340px 170px at 100% 0,rgb(var(--deep)/.72),rgb(var(--deep)/0)),linear-gradient(0deg,rgb(var(--deep)/.94),rgb(var(--deep)/0) 52%),linear-gradient(90deg,rgb(var(--deep)/.6),rgb(var(--deep)/0) 26%)}
+.motes{width:calc(100% + var(--cl,0px) + var(--cr,0px));height:100%;pointer-events:none;opacity:.5;z-index:3}
+.ttl{position:absolute;left:44px;top:46px;z-index:5;display:flex;flex-direction:row-reverse;pointer-events:none}.ttl h1{writing-mode:vertical-rl;font-weight:900;line-height:1;white-space:nowrap;text-shadow:0 3px 24px rgba(0,0,0,.6)}.ttl span{writing-mode:vertical-rl;white-space:nowrap;font-weight:700;font-size:17px;letter-spacing:.2em;margin:6px 10px 0 0;text-shadow:0 1px 8px #000,0 0 3px rgba(0,0,0,.5)}
 
-/* what to collect */
-.choice{height:100%;display:grid;grid-template-columns:286px 1fr;grid-template-rows:minmax(0,1fr)}.choice.whole{grid-template-columns:1fr}
-.areas{padding:12px 12px 12px 16px;border-right:1px solid var(--line)}
-.ar{display:grid;grid-template-columns:42px 1fr auto;align-items:center;min-height:38px;border-radius:6px;padding-right:12px}.many .ar{grid-template-columns:42px 1fr auto 32px;padding-right:0}
-.ar:hover,.ar.on{background:var(--s1)}.ar>*{height:100%;display:flex;align-items:center;min-height:38px}.ar .nm{grid-column:2/4;justify-content:space-between;gap:10px;min-width:0;text-align:left}.ar .nm span:last-child{color:var(--dim)}.ar.on .nm span:first-child{font-weight:600}
-.ar.sub{margin-left:32px}.ar.sub:not(.on) .nm{color:var(--dim)}.ar.done:not(.on) .nm,.ar.done .nm span:last-child{color:var(--faint)}.ar.all{margin-bottom:6px}
-.ar.odd .nm span:last-child::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:8px;vertical-align:middle}
-.odds{margin:8px 0 18px;padding:4px 16px;border-radius:8px;background:var(--s1)}.odds p{display:flex;gap:22px;align-items:baseline;min-height:36px;line-height:36px}.odds p b:first-child{flex:1;font-weight:500}.odds span{color:var(--dim);min-width:76px;text-align:right}.odds span b{color:var(--ink);margin-left:4px}
-.ar .tick{justify-content:center}.ar .more{justify-content:center;color:var(--dim)}.ar .more svg{transition:transform .15s}.ar .more:hover{color:var(--ink)}.ar .more[aria-expanded=true] svg{transform:rotate(90deg)}
-.box{width:18px;height:18px;border-radius:4px;border:1.5px solid var(--faint);display:grid;place-items:center;color:var(--on)}.box svg{opacity:0}.tick:hover .box{border-color:var(--ink)}
-.on>.tick .box,.tick.on .box{background:var(--accent);border-color:var(--accent)}.on>.tick svg,.tick.on .box svg{opacity:1}.some>.tick .box,.tick.some .box{border-color:var(--accent)}.some>.tick .box::before,.tick.some .box::before{content:"";width:8px;height:2px;background:var(--accent)}.some>.tick svg,.tick.some svg{display:none}
-.kinds{padding:6px 28px 24px 24px}
-.gh{position:sticky;top:-6px;background:var(--bg);z-index:2;display:flex;align-items:center;justify-content:space-between;padding:14px 0 10px}.gh h3{font-size:17px;font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(188px,1fr));gap:8px}
-.k{display:grid;grid-template-columns:46px 1fr auto;align-items:center;gap:10px;height:62px;padding:0 14px 0 10px;border-radius:8px;background:var(--s1);border:1.5px solid transparent}
-.k img,.k i{width:46px;height:46px;object-fit:contain}.k i,.rc i{border-radius:50%;background:radial-gradient(circle,var(--accent) 24%,#10161b 27%);transform:scale(.8)}.k:not(.on) i{opacity:.45;filter:grayscale(.7)}.bare .k{grid-template-columns:1fr auto;padding-left:14px}.k:hover{background:var(--s2)}.k b{font-size:16px}
-.k span{line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.k:not(.on){background:none;border-color:var(--line)}.k:not(.on) img{opacity:.45;filter:grayscale(.7)}.k:not(.on) span,.k:not(.on) b{color:var(--faint)}.k:not(.on):hover{background:var(--s1)}
-.k.zero b{color:var(--faint);font-weight:400}
+/* Only here a button is slanted: the one that begins. */
 
-/* all places on the map */
-.map{position:relative;overflow:hidden;background:#10161b}.map canvas{position:absolute;top:0;left:0;width:100%;height:100%;touch-action:none;cursor:grab}.map canvas:active{cursor:grabbing!important}
-.map .top{position:absolute;top:14px;left:16px;right:16px;display:flex;align-items:center;justify-content:space-between;pointer-events:none}.map .top>*{pointer-events:auto;box-shadow:0 4px 16px #0006}
-.map select{font:inherit;color:inherit;color-scheme:dark;background:var(--s2);border:0;border-radius:8px;height:38px;padding:0 12px;max-width:240px}
-.fog{display:flex;align-items:center;gap:14px;height:38px;padding:0 12px 0 16px;border-radius:8px;background:var(--s2);margin-left:auto}.fog b{font-size:16px}.fog b+span,.fog>span:not(:first-child){margin-left:6px}
-.zoom{position:absolute;right:16px;bottom:16px;display:flex;flex-direction:column;border-radius:8px;background:var(--s2);box-shadow:0 4px 16px #0006}
-.spot{position:absolute;left:16px;bottom:16px;width:min(330px,calc(100% - 84px));max-height:calc(100% - 82px);overflow:hidden auto;border-radius:10px;background:var(--s1);box-shadow:0 8px 28px #0008}.spot img{display:block;width:100%;height:176px;object-fit:cover}
-.spot>div{position:relative;padding:14px 18px 18px}.spot h3{font-size:17px;font-weight:600;padding-right:30px}.spot p{margin-top:4px;user-select:text}.spot .btn{margin-top:14px;width:100%;text-align:center}.spot .icon{position:absolute;right:8px;top:8px}
+/* cards: those in the hand */
+.cd{position:absolute;cursor:pointer;text-align:left}.in{position:absolute;top:0;right:0;bottom:0;left:0;transform-style:preserve-3d;transition:transform .45s var(--e)}
 
-/* how it looks in the game */
-.show{height:100%;display:grid;grid-template-columns:1fr 372px;grid-template-rows:minmax(0,1fr)}
-.stage{padding:20px 24px 20px 28px;min-width:0;display:grid}.stage>div{min-width:0;min-height:0;display:grid;place-items:center}
-#screen{position:relative;border-radius:8px;overflow:hidden}#screen>.pic{position:absolute;top:0;right:0;bottom:0;left:0}
-.pn{position:absolute;border-radius:4px;outline:1.5px solid #ffffff66;outline-offset:3px}.pn:hover{outline-color:#fff}.pn.on{outline:2px solid var(--accent)}.pn img{width:100%;display:block}
-.opts{padding:14px 28px 20px 24px;border-left:1px solid var(--line)}.opts h3{font-size:17px;font-weight:600;padding:8px 0 6px;display:flex;justify-content:space-between;align-items:center}.opts h3 .lnk{font-size:14px;font-weight:400}
-.opts h3:not(:first-child){margin-top:14px;padding-top:18px;border-top:1px solid var(--line)}
-.row{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:42px}.row>span:first-child{flex:none}.row>.dim{margin-left:auto}
-.row input[type=range]{flex:1;min-width:0;accent-color:var(--accent);height:20px;margin-left:12px;cursor:pointer}.val{width:44px;text-align:right;color:var(--dim)}
-.row .txt{font:inherit;color:inherit;background:var(--s1);border:1px solid var(--line);border-radius:6px;padding:5px 10px;width:150px}
-.key{display:flex;align-items:center;gap:5px;padding:5px 8px;margin-right:-8px;border-radius:6px}.key:hover{background:var(--s2)}.key .bad{margin-right:5px}
-kbd{font:600 13px/1 "Segoe UI",sans-serif;padding:6px 9px 7px;border-radius:5px;background:var(--s2);border-bottom:2px solid var(--line);min-width:30px;text-align:center}.key:hover kbd{background:var(--line)}.key.asks{color:var(--accent);font-weight:600}
+.hand{position:absolute;bottom:0;width:0;height:0;z-index:7}
+.hand .cd{left:-110px;bottom:-22px;transform:translate(var(--x),var(--y)) rotate(var(--r));transform-origin:50% 130%;transition:transform .28s var(--e);perspective:900px;z-index:var(--i)}
+.hand .cd:hover,.hand .cd:focus-visible,.hand .cd.foc{transform:translate(var(--x),-26px) scale(1.03);z-index:30;outline:0}.hand.deal .cd{animation:deal .5s calc(var(--i)*50ms) var(--e) backwards}
 
-/* the plaza */
-.plaza{display:flex;flex-direction:column;padding-top:44px}.plaza .tabs{flex:none;padding:0 28px;margin:-8px 0 16px;border-bottom:1px solid var(--line);height:auto;flex-wrap:wrap;gap:0 24px}.plaza .tabs button{height:44px}
-.chips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}.chips button{height:32px;padding:0 15px;border-radius:16px;background:var(--s1);color:var(--dim);font-size:13px}.chips button:hover{color:var(--ink)}.chips .on{background:var(--ink);color:var(--bg);font-weight:600}.chips button.on:hover{color:var(--bg)}
-.head{display:flex;align-items:center;gap:26px;padding:16px 28px 18px;min-height:76px}.head h1{font-size:28px;font-weight:700;line-height:1.3;margin-right:auto}
-.shelf{flex:1;min-height:0;padding:0 28px 28px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-content:start}.shelf>h2{grid-column:1/-1;font-size:20px;font-weight:600;margin:14px 0 -2px}
-.cv{position:relative;border-radius:12px;background:var(--s1);transition:background .15s,transform .2s var(--ease)}.cv.opens:hover{background:var(--s2);transform:translateY(-2px)}
-.cv .pic{position:relative;border-radius:12px 12px 0 0;overflow:hidden;display:flex;align-items:center;justify-content:center;font:800 44px/1 var(--title);color:#ffffffd0}.cv .pic::before{content:"";padding-top:42.857%}.cv .pic img{position:absolute;top:0;left:0;object-position:var(--at);transition:transform .5s var(--ease)}.cv:hover .pic img{transform:scale(1.03)}
-.cv .all{position:absolute;top:0;right:0;bottom:0;left:0;border-radius:12px}.tags{position:absolute;left:10px;top:10px;display:flex;gap:6px}.tags i{font:600 12px/22px "Microsoft YaHei UI",sans-serif;padding:0 9px;border-radius:11px;background:#10161bc7;color:#fff}
-.ft{display:flex;align-items:center;gap:12px;padding:12px 16px 14px;min-height:72px}.ft>:first-child{min-width:0;margin-right:auto}.ft>:not(:first-child){position:relative}.ft h3{font-size:17px;font-weight:600;line-height:1.4}.ft p{color:var(--dim);font-size:13px}.ft h3,.ft p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv.off .pic img{filter:grayscale(.8) brightness(.7)}.cv.off h3{color:var(--dim)}
-.do{display:flex;gap:2px;align-items:center;position:relative;flex:none;margin-right:-8px}.do>:last-child:not(.icon){margin-right:8px}
-.menu{position:absolute;right:0;top:40px;background:var(--s2);border:1px solid var(--line);border-radius:8px;padding:5px;z-index:3;box-shadow:0 8px 24px #0007}.menu button{padding:7px 22px;border-radius:5px;white-space:nowrap}.menu button:hover{background:var(--line)}
 
-/* over the page: what was collected last, a question, a word */
-#over:empty{display:none}#over{position:absolute;top:0;right:0;bottom:0;left:0;z-index:8;background:#0007}
-/* Windows would take a click on the title bar for itself, also below this. */
-#win:has(#over:not(:empty,.note)) #bar{app-region:no-drag}
-#over.note .box2{display:flex;align-items:center;gap:16px;pointer-events:auto}#over.note{top:auto;bottom:104px;background:none;display:grid;place-items:center;pointer-events:none}#over.ask{display:grid;place-items:center}
-.sheet{position:absolute;top:0;bottom:0;right:0;width:420px;background:var(--s1);display:flex;flex-direction:column}#over.in .sheet{animation:side .22s var(--ease)}@keyframes side{from{transform:translateX(40px);opacity:0}}
-.sheet header{display:flex;align-items:center;justify-content:space-between;padding:18px 14px 12px 24px}.sheet h2{font-size:20px;font-weight:600}.sheet h2 .dim{font-size:16px;font-weight:400;margin-left:8px}.sheet footer{display:flex;gap:10px;padding:14px 24px;border-top:1px solid var(--line)}
-.picks{display:flex;align-items:center;justify-content:space-between;padding:0 24px 10px;min-height:46px}.picks .tick{display:flex;align-items:center;gap:14px;height:36px}
-.picks select{font:inherit;color:inherit;color-scheme:dark;background:var(--s2);border:0;border-radius:6px;height:36px;padding:0 10px;max-width:200px}
-.say{display:flex;justify-content:space-between;align-items:center}
-.rc{display:grid;grid-template-columns:18px 40px 1fr;gap:14px;align-items:center;padding:9px 24px;width:100%}.rc.on{background:var(--s2)}.rc img,.rc i{width:40px;height:40px;object-fit:contain}.rc small{color:var(--dim);font-size:13px;display:block}.rc:hover{background:var(--s2)}
-.dlg{width:min(540px,calc(100% - 24px));height:min(464px,calc(100% - 48px));display:flex;flex-direction:column;overflow:hidden}#over.in .dlg{animation:rise .18s var(--ease)}@keyframes rise{from{transform:translateY(10px);opacity:0}}#over.mid{display:grid;place-items:center}
-.dlg header{display:flex;align-items:center;gap:6px;padding:16px 16px 12px 28px}.dlg header h2{font-size:20px;font-weight:600;margin-right:auto}.dlg footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:12px 28px 24px}
-.dlg footer .tick{display:flex;align-items:center;gap:12px;height:46px;margin-right:auto}.dlg footer .btn{min-width:124px;justify-content:center}.dlg footer .btn:only-of-type{min-width:140px}.dlg footer .bar{width:140px;height:46px}.dlg .say{flex:1;margin:0;padding:0;background:none}
-.fb{padding:2px 28px 4px;display:flex;flex-direction:column}.fb .row{min-height:52px;flex:none}
-.fb textarea,.fb input{font:inherit;color:inherit;background:var(--s2);border:0;border-radius:8px;user-select:text}.fb textarea:focus,.fb input:focus{outline:1.5px solid var(--faint);outline-offset:-1.5px}.fb ::placeholder{color:var(--faint);opacity:1}
-.fb textarea{flex:1;min-height:104px;resize:none;font-size:15px;padding:12px 14px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}.fb input{width:230px;height:36px;padding:0 12px}
-.pics{display:flex;gap:10px;margin:12px 0 8px;flex:none}.pics>*{height:60px;border-radius:8px;background:var(--s2);overflow:hidden}.pics span{position:relative;width:92px}.pics img{width:100%;height:100%;object-fit:cover}
-.pics .add{display:flex;align-items:center;gap:10px;padding:0 18px;font-weight:600;white-space:nowrap}.pics .add:hover{background:var(--line)}
-.pics span button{position:absolute;right:4px;top:4px;width:22px;height:22px;border-radius:50%;background:#000b;display:grid;place-items:center}.pics span button:hover{background:#000}
-.guest{height:auto;min-height:220px;max-height:calc(100% - 48px)}.guest .fb{flex:1;gap:8px;overflow-y:auto}.guest .fb input{width:100%;height:44px;flex:none}.guest .wait{flex:1;padding:12px 0}.guest header h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.guest footer .bad{margin-right:auto}
-.facts{margin-top:8px}.facts .row{align-items:baseline;padding:8px 0;min-height:0;border-top:1px solid var(--line)}.facts .row>.dim{margin:0}.facts .row>span:last-child{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px;min-width:0}.facts b{font-weight:400;overflow-wrap:anywhere}
-.got{display:grid;place-content:center;justify-items:center;gap:6px}.got svg{width:46px;height:38px;color:var(--accent);margin-bottom:10px}.got h2{font-size:22px}.got p{user-select:text}
-.news{padding:2px 28px 12px;border-bottom:1px solid var(--line);user-select:text}.news h3{display:flex;align-items:baseline;gap:12px;font-size:16px;font-weight:600}.news h3 .dim{font-size:13px;font-weight:400}.news ul{list-style:none;margin:8px 0 26px}.news li{position:relative;padding:3px 0 3px 16px}.news li::before{content:"";position:absolute;left:2px;top:12px;width:4px;height:4px;border-radius:50%;background:var(--faint)}
-.news+footer{padding-top:16px;padding-bottom:16px;flex-wrap:wrap}.news+footer .tick{white-space:nowrap}
-.box2{background:var(--s1);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 40px #0008}
-.ask .box2{padding:26px 28px 22px;width:420px}.ask h2{font-size:18px;font-weight:600}.ask p{color:var(--dim);margin-top:8px}.ask .box2>div{display:flex;gap:10px;justify-content:flex-end;margin-top:24px}
-.note .box2{padding:11px 18px;max-width:80%}
-.small .card h2{font-size:28px}
-.small .game{grid-template-rows:150px 1fr 74px}.small .hero h1{font-size:32px;margin-bottom:6px}.small .choice:not(.whole){grid-template-columns:250px 1fr}.small .show{grid-template-columns:1fr 344px}.small .seg button{padding:5px 8px}
-.small .ar,.small .ar>*{min-height:35px}.small .grid{grid-template-columns:repeat(auto-fill,minmax(178px,1fr))}.small .go{height:48px;min-width:190px}
-.small .shelf{gap:12px}.small .ft{padding:10px 12px 12px;min-height:64px}
+
+
+.art{position:absolute;left:44px;right:46px;top:62px;height:130px}.art img{position:absolute;width:40px;height:40px;object-fit:contain;transform:translate(-50%,-50%) scale(var(--z));filter:drop-shadow(0 4px 6px rgba(0,0,0,.5))}
+/* its picture lies on the paper{position:absolute;left:48px;top:54px;right:0;bottom:0;border-radius:14px 0 0 0;-webkit-mask:linear-gradient(0deg,#000 var(--p,100%),rgba(0,0,0,.4) var(--p,100%))}
+
+
+.hand .more{border-radius:14px;background:rgb(var(--pb));color:rgb(var(--in));box-shadow:0 14px 36px rgba(6,8,24,.35);display:grid;place-items:center;padding-bottom:26px}.more .new{right:16px;top:16px;width:11px;height:11px;background:var(--go);box-shadow:0 0 0 2px #fff}
+
+/* the upright name of a page; where it stands and how large it is, is in stage.css */
+.nav{position:absolute;left:0;top:0;bottom:0;width:120px;z-index:20;pointer-events:none}.nav>*{pointer-events:auto;position:absolute}.nav .ic{left:20px;top:18px}.nav h1{writing-mode:vertical-rl;white-space:nowrap;font-weight:900;line-height:1.1;letter-spacing:.02em}/* A button writes from left to right in browsers before 119, whatever it is told; what is in it does not. */
+
+/* what is written in */
+::placeholder{color:rgb(var(--in)/.74);opacity:1}
+.find{height:42px;padding:0 20px;border-radius:21px;background:rgb(var(--in)/.07);font-weight:700;font-size:16px;user-select:text;-webkit-user-select:text}
+.find:focus{outline:0;border-radius:21px;box-shadow:inset 0 0 0 2px rgb(var(--in)/.5)}
+
+/* land() in card.js: what has no picture yet lies on a drawn ground in the colour of the game, another part of it for each */
+
+
+
+/* the map is the picture; what stands on it stands on the same paper */
+.map{background:rgb(var(--pb))}.land,.lay,.hud,.lay>div{position:absolute;top:0;right:0;bottom:0;left:0}.land canvas{position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none}.hud{pointer-events:none;z-index:6}.hud button,.hud input,.hud label,.hud .tst,.stc{pointer-events:auto}.whole .hud{display:none}.lay{z-index:5}.lay:empty{display:none}
+
+/* the wheel of the kinds */
+.whl{position:absolute;left:0;bottom:0;width:0;height:0}.wh{position:absolute;left:0;bottom:0}.dsc{position:absolute;left:-290px;bottom:-290px;width:580px;height:580px;border-radius:50%;background:rgb(var(--pa));box-shadow:0 0 44px rgba(8,10,28,.36);pointer-events:auto}
+.hub{position:absolute;left:0;bottom:0;width:150px;padding:0 0 22px 26px;text-align:left;display:flex;flex-direction:column}.hub span{font-weight:900;font-size:17px}.hub:hover>img,.hub:hover>.ini{opacity:.75}
+.it{position:absolute;width:48px;height:48px;transform:translate(-50%,50%);transition:transform .16s,opacity .16s}.it i{position:absolute;top:0;right:0;bottom:0;left:0;border-radius:50%}.it img{position:absolute;left:8px;top:8px;width:32px;height:32px;object-fit:contain}.it:hover{transform:translate(-50%,50%) scale(1.12);z-index:5}
+.it span{position:absolute;left:50%;bottom:54px;transform:translateX(-50%);white-space:nowrap;font-weight:700;font-size:14px;padding:3px 10px;border-radius:6px;background:rgb(var(--in));color:#fff;opacity:0;pointer-events:none}.it:hover span,.it:focus-visible span{opacity:1}
+.it img,.hub img,.kd img,.fcs img{filter:drop-shadow(0 0 1px rgb(var(--in)/.7)) drop-shadow(0 3px 5px rgb(var(--in)/.28))}
+.arc{position:absolute;width:8px;height:8px;border-radius:50%;background:rgb(var(--in));transform:translate(-50%,50%)}
+
+.full{position:absolute;top:0;bottom:0;background:#05060f center/contain no-repeat;cursor:zoom-out;z-index:9}
+/* floors: cards of paper one above the other; --z how much one of them is enlarged */
+.pl{position:absolute;left:0;top:0;width:0;height:0;transition:transform .38s var(--e),opacity .3s;pointer-events:none}
+.pl canvas{position:absolute;pointer-events:auto;cursor:pointer;border-radius:calc(26px/var(--z));background:rgb(var(--pa));transition:filter .2s}.pl.far canvas{pointer-events:none}.pl canvas:hover{filter:brightness(1.05)}
+
+.its{display:flex;flex-wrap:wrap;justify-content:center}
+.kd{position:relative;width:var(--s);height:calc(var(--s)*1.26);padding:0 3px;justify-content:center;display:flex;flex-direction:column;align-items:center;transition:transform .16s,opacity .16s}.kd i{width:calc(var(--s)*.62);height:calc(var(--s)*.62);display:grid;place-items:center}.kd img{width:calc(var(--s)*.6);height:calc(var(--s)*.6);object-fit:contain}.kd span{font-weight:700;font-size:var(--n);line-height:1.25;text-align:center;max-height:2.5em;overflow:hidden}
+.kd:hover{transform:translateY(-4px)}
+
+/* a controller: what it is at. Cards, strips and floors show it as under the mouse, all else has a frame. */
+.frm{position:absolute;z-index:80;pointer-events:none;box-shadow:0 0 0 3px var(--a),0 0 0 5px rgba(0,0,0,.45);transition:left .1s,top .1s,width .1s,height .1s}
+.strip.add.foc{opacity:1;color:var(--a)}.home .strip.foc .im{filter:none}.pl.foc canvas{filter:brightness(1.12) drop-shadow(0 0 3px var(--a))}
+.aim{position:absolute;z-index:6;width:38px;height:38px;margin:-19px;border-radius:50%;pointer-events:none;box-shadow:0 0 0 2px #fff,0 0 0 4px rgba(0,0,0,.45);transition:left .08s,top .08s}.aim.on{width:66px;height:66px;margin:-33px}
+.pads{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:40;height:36px;padding:0 16px;border-radius:18px;pointer-events:none;background:rgb(var(--pa));box-shadow:var(--sh);display:flex;align-items:center;font-size:14px;font-weight:700;white-space:nowrap}.pads kbd{font:900 13px "Noto Sans SC","Microsoft YaHei UI",sans-serif;margin-right:7px;padding:1px 9px;border-radius:12px;background:rgb(var(--in));color:#fff}.pads span+kbd{margin-left:16px}.tall .pads{left:10px;bottom:auto;top:122px;transform:none}
+
+/* what is written, read and told over all pages */
+.pg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:56;background:rgb(var(--pa));animation:fade .2s}
+
+.ls::-webkit-scrollbar{width:6px}.ls::-webkit-scrollbar-thumb{border-radius:3px;background:rgb(var(--in)/.3)}
+
+/* over the page: a question, a line */
+/* A page steps back into mist, the first one into its own dark, and one white thing stands before it. */
+.dim{position:absolute;top:0;right:0;bottom:0;left:0;z-index:70;background:rgb(var(--sink)/.66);animation:fade .2s}.lit .dim{background:rgb(var(--pb)/.8)}
+.dlg{position:absolute;z-index:71;left:calc(50% - 250px);top:50%;transform:translateY(-50%);width:500px;padding:36px 42px 32px;border-radius:32px;background:linear-gradient(170deg,#fff 40%,rgb(var(--pa)));color:rgb(var(--in));box-shadow:0 9px 0 rgb(var(--side)),0 30px 60px rgb(var(--in)/.3);animation:up .28s var(--e)}@keyframes up{from{opacity:0;transform:translateY(-44%)}}
+.dlg h2{font-size:30px;font-weight:900;line-height:1.3;word-break:break-word}.dlg p{margin-top:8px;font-weight:700;font-size:17px;opacity:.85}.dlg>div{display:flex;align-items:center;margin-top:26px}.dlg .qt{margin-left:12px}.dlg>.swt{margin:11px 0 -7px}
+.tip{position:absolute;z-index:66;max-width:calc(100% - 24px);padding:8px 15px;border-radius:12px;background:rgb(var(--in));color:#fff;box-shadow:0 6px 20px rgba(6,8,24,.28);font-weight:700;font-size:15px;line-height:1.4;pointer-events:none;animation:fade .2s}
+.tst{position:absolute;z-index:65;left:50%;top:18px;transform:translateX(-50%);min-height:50px;max-width:min(560px,calc(100% - 40px));padding:0 24px;display:flex;align-items:center;border-radius:25px;background:rgb(var(--in));color:#fff;box-shadow:0 12px 36px rgba(6,8,24,.32);font-weight:700;white-space:nowrap;animation:fade .25s}.tst.long{max-width:min(690px,calc(100% - 40px))}.tst button{margin-left:22px;font-weight:900;text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px;text-decoration-color:var(--go)}.tst.long{white-space:normal;width:max-content;padding:12px 24px;line-height:1.5}
+
+/* a phone */
+#win.tall{--pad:24px}
+
+.tall #tools{right:6px;top:8px}.tall #drag{display:none}.tall .ic{width:46px;height:46px}
+
+/* the first page and the games */
+.tall .ttl{left:22px;top:28px}.tall .vn{display:none}.tall .add .vn{display:block}.tall .hand{zoom:.8}.tall .shade{background:radial-gradient(180px 130px at 100% 0,rgb(var(--deep)/.72),rgb(var(--deep)/0)),radial-gradient(150px 460px at 0 120px,rgb(var(--deep)/.7),rgb(var(--deep)/0)),linear-gradient(0deg,rgb(var(--deep)) 12%,rgb(var(--deep)/0) 60%)}.tall .hand .art{right:70px}.tall .hand .art img{width:32px;height:32px}
+
+.tall .wh{zoom:.94}
+
+/* On the first page the line keeps clear of the name, which stands at the left. */
+.tall .dlg{left:20px;width:calc(var(--W) - 40px);padding:28px 26px 24px}.tall .dlg h2{font-size:25px}.tall .tst{top:74px;max-width:calc(100% - 28px)}.tall:not(.lit) .tst{left:auto;right:14px;transform:none;max-width:calc(100% - 130px)}.tall .tst button{min-width:46px;min-height:46px;margin-left:16px}
+
+/* What moves by itself without end is the canvas of home.js, which stops itself; all that is here ends within a second. */
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

@@ -22,7 +22,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 impl Stage {
     /// In the lower right corner of the screen, so wide, 16 to 9. `picture` is asked ten times a second, with the milliseconds since the
-    /// beginning; None: nothing new. Says where it is.
+    /// beginning; None: nothing new. In between it draws a pixel anew all the time, as a game draws its picture. Says where it is.
     pub fn open(title: &str, width: u32, sight: Arc<Sight>, mut picture: impl FnMut(u64) -> Option<Picture> + Send + 'static) -> Stage {
         let over = Arc::new(AtomicBool::new(false));
         let (o, title) = (over.clone(), HSTRING::from(title));
@@ -39,17 +39,20 @@ impl Stage {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                 sight.set_game(client(h).map(|at| (h.0 as _, at)));
                 let begun = Instant::now();
+                let mut asked = None;
                 while !o.load(Relaxed) {
-                    if let Some(p) = picture(begun.elapsed().as_millis() as u64) {
-                        let dc = GetDC(Some(h));
+                    let now = begun.elapsed().as_millis() as u64;
+                    let new = if asked.is_none_or(|a| now >= a + 100) { asked = Some(now); picture(now) } else { None };
+                    let dc = GetDC(Some(h));
+                    if let Some(p) = new {
                         let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.at.w as i32, biHeight: -(p.at.h as i32), biPlanes: 1, biBitCount: 32, ..Default::default() };
                         SetStretchBltMode(dc, HALFTONE);
                         StretchDIBits(dc, 0, 0, wide, high, 0, 0, p.at.w as i32, p.at.h as i32, Some(p.px.as_ptr() as _), &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, SRCCOPY);
-                        ReleaseDC(Some(h), dc);
-                    }
+                    } else { let _ = SetPixelV(dc, 0, 0, GetPixel(dc, 0, 0)); }
+                    ReleaseDC(Some(h), dc);
                     let mut m = MSG::default();
                     while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 sight.set_game(None);
                 let _ = DestroyWindow(h);

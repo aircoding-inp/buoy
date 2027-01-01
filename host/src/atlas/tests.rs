@@ -309,3 +309,19 @@ fn a_large_sheet_takes_a_third_of_its_pixels() {
     let s = Sheet::new(6144, 4096, vec![9; 6144 * 4096], None).unwrap();
     assert!(s.bytes() < 8_500_000, "{}", s.bytes());
 }
+
+/// An empty screen with one dark box in its corner is no map, however much the rim of the box is like a shore.
+#[test]
+fn a_screen_with_hardly_anything_on_it_is_no_map() {
+    let sea = |boxes: &[[usize; 4]]| { let mut t = Town { w: 1600, h: 1200, px: vec![70; 1600 * 1200] }; for &[x, y, w, h] in boxes { t.fill(x, y, w, h, |_, _| 15); } t };
+    let (shore, town) = (sea(&[[500, 300, 60, 130]]), Town::new(1600, 1200, 5));
+    let sheets = [shore.sheet(), town.sheet()];
+    let on: Vec<&Sheet> = sheets.iter().collect();
+    // All of the box, and a corner of it.
+    for (x, y) in [(960.0, 560.0), (1020.0, 630.0)] {
+        let empty = shore.view(x, y, 1.0, 0.0, 960, 540);
+        for near in [vec![], vec![Place { scale: 1.0, score: 0.8, ..at(0, x, y) }]] { assert_eq!(survey(&on, (960, 540, &empty), &near, (0.7, 1.4), 2), vec![]); }
+    }
+    let r = survey(&on, (960, 540, &town.view(800.0, 600.0, 1.0, 0.0, 960, 540)), &[], (0.7, 1.4), 2);
+    assert!(r[0].sheet == 1 && r[0].score > 0.9, "{r:?}");
+}

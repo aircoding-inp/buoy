@@ -2,7 +2,7 @@
 //! once the minimap is gone, or fits nowhere, and the picture rests, it is compared with all maps. What it showed also tells where
 //! to look for the player afterwards: they were on it when they opened it, and are on it when they used it to travel.
 use crate::{Game, Reader};
-use buoy::{Area, Corner, Point, atlas, capture, facts, json, log, overlay, timer};
+use buoy::{Area, Corner, Point, atlas, capture, facts, json, log, overlay, store, timer};
 
 /// How the opened map looks. Lengths in pixels of a picture 1440 high, from its middle.
 pub struct Open {
@@ -54,6 +54,8 @@ pub struct Big {
     /// The minimap is gone.
     watched: bool,
     sheets: Option<atlas::Sheets>,
+    /// The chart of each of them.
+    on: Vec<usize>,
     /// Pixels of the small map for one of these sheets.
     by: u32,
     /// The size of the picture searched for.
@@ -84,6 +86,8 @@ pub struct Big {
 }
 
 impl Big {
+    /// No map is shown, and none is looked for.
+    pub(crate) fn idle(&self) -> bool { !self.told && self.busy.is_none() }
     fn name(&self) -> String { format!("open-{}", self.asked % 8) }
     /// Where he may be now.
     pub fn hints(&self, now: u64) -> Vec<Spot> { if now > self.closed + COUNTS { vec![] } else { self.opened.into_iter().chain(self.seen).collect() } }
@@ -162,7 +166,9 @@ impl<G: Game> Reader<G> {
     fn open_seek(&mut self, now: u64, near: Option<(Spot, f64)>) {
         if now < self.big.wait { return timer::after("open-again", (self.big.wait - now) as u32) }
         if self.big.sheets.is_none() {
-            let files: Vec<String> = (0..self.inside.outside).map(|i| format!("open-{i}.json")).collect();
+            // One that may never come is laid with the others once it has.
+            self.big.on = (0..self.inside.outside).filter(|&i| { let c = &self.charts[i]; !c.late || c.small.tiles.iter().all(|t| store::file(&t.name).is_ok()) }).collect();
+            let files: Vec<String> = self.big.on.iter().map(|i| format!("open-{i}.json")).collect();
             self.big.sheets = atlas::Sheets::open(&files).ok();
         }
         let (Some(on), Some(frame)) = (&self.big.sheets, capture::look(self.looked().0)) else { return };
@@ -172,9 +178,10 @@ impl<G: Game> Reader<G> {
         // Metres in one of its pixels are so many of the sheet's.
         let (area, left) = self.looked();
         let per = |metres: f64| metres * (area.w * 1440.0 / size.0 as f32) as f64 / (self.charts[0].small.per * self.big.by as f64);
-        let near: Vec<atlas::Place> = near.iter().map(|(s, zoom)| {
+        let near: Vec<atlas::Place> = near.iter().filter_map(|(s, zoom)| {
+            let sheet = self.big.on.iter().position(|c| *c == s.chart)? as u32;
             let (by, more, at) = (self.big.by as f64, self.big.around as f64, self.charts[s.chart].small.pixel(s.x - left * zoom, s.y));
-            atlas::Place { sheet: s.chart as u32, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0] / 0.8, runner_up: 0.0 }
+            Some(atlas::Place { sheet, at: Point { x: (at.x + more) / by, y: (at.y + more) / by }, scale: per(*zoom), turn: 0.0, score: SURE[0] / 0.8, runner_up: 0.0 })
         }).collect();
         let (least, most) = G::LOOK.open.metres;
         atlas::survey(&id, on, &frame, &near, per(least), per(most));
@@ -189,10 +196,11 @@ impl<G: Game> Reader<G> {
         let (area, left) = self.looked();
         // The middle of all of the map, whichever part of it was looked at.
         let spot = |p: &atlas::Place| {
-            let g = &self.charts[p.sheet as usize].small;
+            let chart = self.big.on[p.sheet as usize];
+            let g = &self.charts[chart].small;
             let (x, y) = g.metres(Point { x: p.at.x * by - more, y: p.at.y * by - more });
             let metres = p.scale * g.per * by * (size.0 as f32 / (area.w * 1440.0)) as f64;
-            (Spot { chart: p.sheet as usize, x: x + left * metres, y, around: metres * (Self::OPEN.w.hypot(Self::OPEN.h) * 720.0) as f64 }, metres)
+            (Spot { chart, x: x + left * metres, y, around: metres * (Self::OPEN.w.hypot(Self::OPEN.h) * 720.0) as f64 }, metres)
         };
         let best = all.first().and_then(|b| {
             let (s, metres) = spot(b);
@@ -202,10 +210,13 @@ impl<G: Game> Reader<G> {
             let (least, most) = G::LOOK.open.metres;
             ([(SURE[0], G::AHEAD), (SURE[1], FAR_AHEAD)].iter().any(|(enough, lead)| b.score >= *enough && b.score >= next + lead) && (least * 0.9..most * 1.1).contains(&metres)).then_some((s, metres))
         });
+        let nearest = all.first().map(&spot);
+        // Asked before anything is told of it.
+        let best = best.filter(|(s, metres)| self.map_clue(now, Some((s.chart, area, s.x - left * metres, s.y, *metres))));
         let Some((s, metres)) = best else {
             // A panel may lie on it.
             if Self::PANEL.is_some() && !std::mem::replace(&mut self.big.beside, true) { return self.open_seek(now, self.big.last.zip(self.big.zoom)); }
-            if self.big.fails == 0 && let Some(b) = all.first() { let (s, metres) = spot(b); log(&format!("no map: at best {:.2} on {} at {:.0} {:.0}, {metres:.3} metres a pixel, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, all.get(1).map_or(0.0, |o| o.score).max(b.runner_up))); }
+            if self.big.fails == 0 && let Some((b, (s, metres))) = all.first().zip(nearest) { log(&format!("no map: at best {:.2} on {} at {:.0} {:.0}, {metres:.3} metres a pixel, the next {:.2}", b.score, self.charts[s.chart].id, s.x, s.y, all.get(1).map_or(0.0, |o| o.score).max(b.runner_up))); }
             self.big.fails += 1;
             self.big.wait = now + (WAIT << if self.big.opened.is_some() { 0 } else { self.big.fails.min(5) });
             self.in_vain(now, takes);
@@ -222,7 +233,6 @@ impl<G: Game> Reader<G> {
         let round = |v: f64| (v * 10.0).round() / 10.0;
         let fact = json::json!({ "chart": c.id, "x": round(x), "y": round(s.y), "wide": round(metres * area.w as f64 * 1440.0), "high": round(metres * area.h as f64 * 1440.0) });
         if let Err(e) = facts::publish("map@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
-        self.map_clue(now, Some((s.chart, area, x, s.y, metres)));
     }
 
     /// What the opened map showed, on the parts of the small map.

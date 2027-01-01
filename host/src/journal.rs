@@ -3,41 +3,60 @@
 //!
 //! Each run has a folder of its own in `data/logs`, named after its beginning, with `log.txt` and a folder for each moment that was
 //! kept: small pictures of what the plugins read, `kept.csv` that says when and where each was, and `play.txt`, so that
-//! `buoy-dev run <moment> <plugin> --play <moment>/play.txt` shows a plugin the same again.
+//! `buoy-dev run <moment> <plugin> --play <moment>/play.txt` shows a plugin the same again. `told.jsonl` has what the plugin that leads
+//! was told, all but where the player was, which is in his track; `tracks.txt` says which that is: `buoy-dev replay <run>` leads him again.
 //!
 //! Beside it, in `data/routes`, each run has the way that the player went, with pictures of its own: route.rs.
 //!
-//! Never in it: a picture of the whole screen, the name of the player's account in Windows, where the program lies.
-//! Old runs go away by themselves.
+//! Never in it: a picture of the whole screen, the name of the player's account in Windows, where the program lies, what he has written
+//! himself, such as the name of a route, not even how long it is, and where the online service is.
+//! A run that is over is packed, and old ones go away by themselves.
 
 use crate::machine;
 use crate::picture::{Image, Rect, Shot};
 use crate::route::{self, Route};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, atomic::{AtomicIsize, Ordering::SeqCst}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How much of earlier runs stays: the newest, as many and as large in all as this.
 const RUNS: usize = 12;
-const BEFORE: u64 = 12 << 20;
-/// Of this run: the pictures, and the text, of which the end is kept.
+const BEFORE: u64 = 10 << 20;
+/// Of this run: the pictures; the text, of which the end is kept, in two files as large as this, and of what was before it the beginning
+/// and the mistakes; and what the plugin that leads was told, of which the beginning is. All text together stays below 2 MB, and everything
+/// below 20.
 const PICTURES: u64 = 8 << 20;
-const TEXT: u64 = 1 << 20;
-/// Lines a minute of one plugin, and the length of one.
+const TEXT: u64 = 640 << 10;
+const KEPT: usize = 96 << 10;
+const BEGINNING: usize = 32 << 10;
+const TOLD: u64 = 640 << 10;
+/// Lines a minute of one plugin, and as many mistakes beside them; and the length of one.
 const LINES: u32 = 200;
 const LONG: usize = 600;
 /// How old the oldest picture may be that is kept with a moment.
 const MINUTE: u64 = 60_000;
+/// A line that comes again while one like it is among the last so many is counted and not written.
+const SAME: usize = 8;
 const LOG: &str = "log.txt";
+const BEFORE_IT: &str = "log-before.txt";
+const KEPT_FILE: &str = "log-kept.txt";
+const TOLD_FILE: &str = "told.jsonl";
+const TRACKS: &str = "tracks.txt";
+/// The end of a file's name that is packed.
+const PACKED: &str = ".gz";
 /// The last line of a run that has ended as it should.
 const END: &str = "end";
 /// Who says what no plugin says.
 const ME: &str = "buoy";
+/// What the player has written himself, or where a file of his lies.
+pub const HIDDEN: &str = "<hidden>";
 
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
@@ -58,12 +77,12 @@ impl Why {
 /// `text`: how everything stood; `open`: the screens that were open; `now`: pictures of this very moment.
 pub struct Moment { pub why: Why, pub text: String, pub open: Vec<String>, pub size: (u32, u32), pub now: Vec<Shot> }
 
-enum Line { Note { at: u64, who: String, text: String }, Piece { at: u64, size: (u32, u32), shot: Shot }, Moment(u64, Moment), Way { at: u64, text: String }, Stray { at: u64, shot: Shot }, Scene { at: u64, shot: Shot }, Visit { at: u64, place: String, how: &'static str }, Flush(Sender<()>), End(Sender<()>) }
+enum Line { Head(String), Hide(String, &'static str), Note { at: u64, who: String, text: String }, Piece { at: u64, size: (u32, u32), shot: Shot }, Moment(u64, Moment), Way { at: u64, text: String }, Stray { at: u64, shot: Shot }, Scene { at: u64, shot: Shot }, Told(String), Track(PathBuf), Visit { at: u64, place: String, how: &'static str }, Flush(Sender<()>), End(Sender<()>) }
 
 /// The way there, from any thread; the default leads nowhere. Nothing here waits for the disk.
 #[derive(Clone, Default)]
 pub struct Journal(Option<Arc<Desk>>);
-struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, routes: PathBuf, clean: Clean, crashed: bool }
+struct Desk { send: Mutex<Sender<Line>>, all: PathBuf, own: PathBuf, routes: PathBuf, clean: Clean, crashed: bool, begun: Instant }
 
 impl Journal {
     /// Begins the log of this run in `<data>/logs`. `home`: the folder that `data` is in.
@@ -72,7 +91,10 @@ impl Journal {
     pub fn begin_with(data: &Path, home: &Path, program: Option<&Path>) -> Result<Journal, String> {
         let all = data.join("logs");
         std::fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
-        let crashed = runs(&all).last().is_some_and(|r| broke_off(r)) && machine::fell();
+        let old = runs(&all).pop();
+        let broken = old.as_ref().is_some_and(|r| broke_off(r));
+        let crashed = broken && machine::fell();
+        let before = old.map(|r| if crashed { "the run before this one ended by itself" } else if broken { "the run before this one was ended from outside" } else if machine::appended(&r.join(LOG)) { "the run before this one is not over yet" } else { "the run before this one ended as it should" });
         sweep(&all);
         let clock = Clock::new();
         let begun = now_ms();
@@ -80,19 +102,27 @@ impl Journal {
         let own = (0..100).map(|i| all.join(if i == 0 { name.clone() } else { format!("{name}-{i}") })).find(|p| std::fs::create_dir(p).is_ok()).ok_or(format!("{}: no folder for this run", all.display()))?;
         let clean = Clean::new(home, program);
         let routes = data.join("routes");
-        let mut w = Writer { route: Route::new(routes.join(self::name(&own)), begun, clock.0), own: own.clone(), clean: clean.clone(), clock, head: head(), file: None, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, recent: VecDeque::new(), kept: vec![] };
-        w.open()?;
-        if crashed { w.line(now_ms(), "", "the run before this one ended by itself"); }
+        let w = Writer { route: Route::new(routes.join(self::name(&own)), begun, clock.0), own: own.clone(), clean: clean.clone(), clock, head: head(""), file: None, before, written: 0, last: String::new(), lines: BTreeMap::new(), minute: 0, same: VecDeque::new(), told: 0, recent: VecDeque::new(), kept: vec![] };
         let (send, inbox) = channel();
-        let old = routes.clone();
-        std::thread::Builder::new().name(WRITER.into()).spawn(move || { route::sweep(&runs(&old)); w.run(inbox) }).map_err(|e| e.to_string())?;
-        Ok(Journal(Some(Arc::new(Desk { send: Mutex::new(send), all, own, routes, clean, crashed }))))
+        let (old, logs) = (routes.clone(), all.clone());
+        std::thread::Builder::new().name(WRITER.into()).spawn(move || { route::sweep(&runs(&old)); for r in runs(&logs) { if r != w.own { pack(&r); } } w.run(inbox) }).map_err(|e| e.to_string())?;
+        Ok(Journal(Some(Arc::new(Desk { send: Mutex::new(send), all, own, routes, clean, crashed, begun: Instant::now() }))))
     }
     pub fn on(&self) -> bool { self.0.is_some() }
     /// Whether the run before this one ended by itself.
     pub fn crashed(&self) -> bool { self.0.as_ref().is_some_and(|d| d.crashed) }
+    /// How long this run has been going on, in milliseconds.
+    pub fn age(&self) -> u64 { self.0.as_ref().map_or(0, |d| d.begun.elapsed().as_millis() as u64) }
+    /// From now on `is` stands for this text wherever it comes.
+    pub fn hide(&self, what: &str, is: &'static str) { self.send(Line::Hide(what.into(), is)); }
     /// Where the log of this run is.
     pub fn folder(&self) -> Option<&Path> { self.0.as_ref().map(|d| d.own.as_path()) }
+    /// The player's way in this run is written down there. That stands in the run's folder: after a crash nobody else knows it.
+    pub fn track(&self, path: PathBuf) { self.send(Line::Track(path)); }
+    /// What the plugin that leads was told, as one line of JSON.
+    pub fn told(&self, line: impl FnOnce() -> String) { if self.on() { self.send(Line::Told(line())); } }
+    /// The plugins and their versions, for the beginning of the files that come after this one: here each says it when it is loaded.
+    pub fn head(&self, plugins: String) { self.send(Line::Head(plugins)); }
     fn send(&self, l: Line) { if let Some(d) = &self.0 { let _ = d.send.lock().unwrap_or_else(|e| e.into_inner()).send(l); } }
     /// `who`: a plugin, or "" for the program.
     pub fn note(&self, at: u64, who: &str, text: impl FnOnce() -> String) { if self.on() { self.send(Line::Note { at, who: who.into(), text: text() }); } }
@@ -126,6 +156,10 @@ impl Journal {
             }
             let way = d.routes.join(name(&r));
             files.extend(Some(way.join(route::FILE)).filter(|f| f.is_file()).map(|f| (name(&f), f)));
+            files.extend(tracks(&r).into_iter().enumerate().map(|(i, f)| (if i == 0 { "track.jsonl".into() } else { format!("track-{i}.jsonl") }, f)));
+            // What he was told and has collected is for whoever looks here, and goes nowhere.
+            files.retain(|f| f.0 != TRACKS && !f.0.starts_with(TOLD_FILE));
+            for f in &mut files { if let Some(n) = f.0.strip_suffix(PACKED) { f.0 = n.into(); } }
             let mut scenes: Vec<_> = route::pictures(&way).into_iter().rev().take_while(|p| { seen += p.metadata().map_or(0, |m| m.len()); seen <= most }).map(|p| (name(&p), p)).collect();
             scenes.reverse();
             files.sort();
@@ -151,6 +185,8 @@ impl Journal {
 
 /// Its name is its beginning; each log file, and the route pictures apart, the oldest first.
 pub struct Run { pub name: String, pub files: Vec<(String, PathBuf)>, pub size: u64, pub scenes: Vec<(String, PathBuf)> }
+/// This moment as it stands before a line of a log, by a clock so many milliseconds ahead of Greenwich.
+pub fn stamp(ahead: i64, at: u64) -> String { Clock(ahead).line(at) }
 /// This moment, as folders and files are named.
 pub fn name_now() -> String { Clock::new().name(now_ms()) }
 
@@ -174,15 +210,76 @@ fn broke_off(run: &Path) -> bool {
     let log = run.join(LOG);
     !machine::appended(&log) && std::fs::read_to_string(log).is_ok_and(|t| t.lines().last().is_some_and(|l| l.get(19..) != Some(&format!("{ME:<8} {END}"))))
 }
+/// Where the player's way in this run was written down, as far as it is still there. In a run's folder a path begins where `data` lies.
+pub fn tracks(run: &Path) -> Vec<PathBuf> {
+    let (mut all, data): (Vec<PathBuf>, _) = (vec![], run.parent().and_then(Path::parent).unwrap_or(run));
+    for l in std::fs::read_to_string(run.join(TRACKS)).unwrap_or_default().lines() { let p = data.join(l); if p.is_file() && !all.contains(&p) { all.push(p); } }
+    all
+}
+/// A file of a run, unpacked.
+pub fn read(file: &Path) -> std::io::Result<Vec<u8>> {
+    let b = std::fs::read(file)?;
+    if !name(file).ends_with(PACKED) { return Ok(b) }
+    let mut all = vec![];
+    flate2::read::GzDecoder::new(&b[..]).take(8 * (TEXT + TOLD)).read_to_end(&mut all)?;
+    Ok(all)
+}
+/// The text of a run that is over; one that is still on its way out is packed by the next start.
+fn pack(run: &Path) {
+    if machine::appended(&run.join(LOG)) { return }
+    for n in [LOG, BEFORE_IT, KEPT_FILE, TOLD_FILE] {
+        let from = run.join(n);
+        let Ok(b) = std::fs::read(&from) else { continue };
+        let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        let done = e.write_all(&b).and_then(|()| e.finish()).map_err(|e| e.to_string()).and_then(|b| crate::files::put(&run.join(format!("{n}{PACKED}")), &b));
+        if done.is_ok() { let _ = std::fs::remove_file(from); }
+    }
+}
 fn size(p: &Path) -> u64 { std::fs::read_dir(p).into_iter().flatten().flatten().map(|f| if f.path().is_dir() { size(&f.path()) } else { f.metadata().map_or(0, |m| m.len()) }).sum() }
 fn sweep(all: &Path) {
     let mut sum = 0;
     for (i, r) in runs(all).iter().rev().enumerate() { sum += size(r); if i + 1 >= RUNS || sum > BEFORE { let _ = std::fs::remove_dir_all(r); } }
 }
 
-fn head() -> String { format!("buoy {}\n{}", env!("CARGO_PKG_VERSION"), machine::about()) }
+fn first(plugins: &str) -> String { format!("buoy {} interface {} me accounts@1 maps@1 routes@1 ways@1 record@1 tracks@1 plugins {}", env!("CARGO_PKG_VERSION"), crate::contract::version_text(), plugins) }
+fn head(plugins: &str) -> String { format!("{}\n{}", first(plugins), machine::about()) }
 
 // ------------------------------------------------------------------------------------------------ what must not be in it
+
+/// Whether this is a word, an id or a number of the program's or a plugin's.
+pub fn plain(t: &str) -> bool { t.len() <= 60 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-./:@+*~".contains(&b)) }
+/// The text of a mistake: what a reader of files puts there in quotation marks stood in the file, and the file may be the player's.
+pub fn unquoted(t: &str) -> String {
+    let (mut out, mut rest) = (String::new(), t);
+    while let Some((at, open)) = rest.char_indices().find(|c| "\"`「“".contains(c.1)) {
+        let (from, shut) = (at + open.len_utf8(), match open { '「' => '」', '“' => '”', o => o });
+        let Some(long) = rest[from..].find(shut) else { break };
+        out.push_str(&rest[..from]);
+        out.push_str(HIDDEN);
+        out.push(shut);
+        rest = &rest[from + long + shut.len_utf8()..];
+    }
+    out + rest
+}
+/// The id of something on a map that the player has brought: behind its source stands what the list calls it, which may be a name. The
+/// same one looks the same everywhere.
+pub fn own(id: &str) -> String {
+    match id.split_once('/') {
+        Some((of, name)) if of.len() >= 8 && of.bytes().all(|b| b.is_ascii_alphanumeric()) && !name.bytes().all(|b| b.is_ascii_digit()) => format!("{of}/~{}", crate::seal::hex(&Sha256::digest(name)[..4])),
+        _ => id.into(),
+    }
+}
+/// An id that may be a word out of a file of his.
+pub fn id(id: &str) -> String { let id = own(id); if plain(&id) { id } else { HIDDEN.into() } }
+/// `own` for all ids in it.
+pub fn owned(v: Value) -> Value {
+    match v {
+        Value::String(s) => own(&s).into(),
+        Value::Array(l) => l.into_iter().map(owned).collect(),
+        Value::Object(o) => o.into_iter().map(|(k, v)| (own(&k), owned(v))).collect(),
+        v => v,
+    }
+}
 
 /// Each with what stands for it, the longest first.
 #[derive(Clone)]
@@ -193,9 +290,14 @@ impl Clean {
         let folder = |p: String, is: &'static str| { let p = p.trim_end_matches(['\\', '/']).to_string(); [p.replace('\\', "/"), p.replace('/', "\\"), p.replace('/', "\\").replace('\\', "\\\\")].map(|p| (p, is)) };
         let mut all: Vec<(String, &str)> = folder(home.display().to_string(), "<buoy>").into_iter().chain(program.into_iter().flat_map(|p| folder(p.display().to_string(), "<program>"))).chain(folder(env("USERPROFILE"), "<user>")).collect();
         all.extend([(env("USERNAME"), "<name>"), (env("COMPUTERNAME"), "<pc>")]);
-        all.retain(|a| a.0.chars().count() > 2);
-        all.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
-        Clean(all)
+        let mut c = Clean(vec![]);
+        for (what, is) in all { c.add(what, is); }
+        c
+    }
+    fn add(&mut self, what: String, is: &'static str) {
+        if what.chars().count() < 3 || self.0.iter().any(|a| a.0 == what) { return; }
+        self.0.push((what, is));
+        self.0.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     }
     fn of(&self, text: &str) -> String {
         let mut t = text.to_string();
@@ -240,15 +342,20 @@ impl Clock {
 
 // --------------------------------------------------------------------------------------------------- the thread that writes
 
+struct Same { who: String, text: String, from: u64, to: u64, times: u32 }
 struct Held { at: u64, on: Rect, size: (u32, u32), png: Arc<[u8]> }
 struct Writer {
     route: Route,
     own: PathBuf, clean: Clean, clock: Clock,
     /// The first lines of every file of the log.
     head: String,
+    /// How the run before this one ended, until that is written.
+    before: Option<&'static str>,
     file: Option<File>, written: u64, last: String,
     /// How many lines each has written in this minute.
     lines: BTreeMap<String, u32>, minute: u64,
+    /// The last lines, and how often each came again since it was written; and how large the file is with what the leading plugin was told.
+    same: VecDeque<Same>, told: u64,
     /// Small pictures of the last minute.
     recent: VecDeque<Held>,
     /// The folders of the moments that were kept, and how large they are.
@@ -262,19 +369,24 @@ impl Writer {
             let l = match self.route.rests() { Some(t) => inbox.recv_timeout(t), None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             let l = match l { Ok(l) => l, Err(RecvTimeoutError::Timeout) => { self.route.write(); continue; } Err(RecvTimeoutError::Disconnected) => return };
             match l {
-                Line::Note { at, who, text } => self.note(at, &who, &text),
-                Line::Piece { at, size, shot } => self.piece(at, size, &shot),
-                Line::Moment(at, m) => { let word = m.why.word(); if let Err(e) = self.moment(at, m) { self.line(at, "", &format!("{word}: the pictures could not be kept: {e}")); } }
-                Line::Way { at, text } => self.route.line(at, &text),
-                Line::Stray { at, shot } => self.route.stray(at, &shot),
-                Line::Scene { at, shot } => self.route.scene(at, &shot),
-                Line::Visit { at, place, how } => self.route.visit(at, &place, how),
-                Line::Flush(done) => { self.route.write(); let _ = done.send(()); }
-                Line::End(done) => { self.line(now_ms(), "", END); CRASH.store(0, SeqCst); drop(self); let _ = done.send(()); return; }
+                Line::Head(plugins) => self.head = format!("{}{}", first(&plugins), self.head.find('\n').map_or("", |i| &self.head[i..])),
+                Line::Hide(what, is) => self.clean.add(what, is),
+                Line::Note { at, who, text } => { let _ = self.open(); self.note(at, &who, &text) },
+                Line::Piece { at, size, shot } => { let _ = self.open(); self.piece(at, size, &shot) },
+                Line::Moment(at, m) => { let _ = self.open(); let word = m.why.word(); if let Err(e) = self.moment(at, m) { self.line(at, "", &format!("{word}: the pictures could not be kept: {e}")); } }
+                Line::Way { at, text } => { let _ = self.open(); self.route.line(at, &text) },
+                Line::Stray { at, shot } => { let _ = self.open(); self.route.stray(at, &shot) },
+                Line::Scene { at, shot } => { let _ = self.open(); self.route.scene(at, &shot) },
+                Line::Visit { at, place, how } => { let _ = self.open(); self.route.visit(at, &place, how) },
+                Line::Told(line) => self.told(&line),
+                Line::Track(path) => { let _ = self.add(TRACKS, &format!("{}\n", self.data().and_then(|d| path.strip_prefix(d).ok()).unwrap_or(&path).display())); }
+                Line::Flush(done) => { let _ = self.open(); self.again(u64::MAX); self.route.write(); let _ = done.send(()); }
+                Line::End(done) => { let _ = self.open(); self.again(u64::MAX); self.line(now_ms(), "", END); CRASH.store(0, SeqCst); drop(self); let _ = done.send(()); return; }
             }
         }
     }
     fn open(&mut self) -> Result<(), String> {
+        if self.file.is_some() { return Ok(()) }
         let path = self.own.join(LOG);
         let f = machine::append(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         CRASH.store(machine::number_of(&f), SeqCst);
@@ -282,15 +394,40 @@ impl Writer {
         self.written = 0;
         let head = self.clean.of(&self.head);
         self.write(&format!("{head}\n"));
+        if let Some(b) = self.before.take() { self.line(now_ms(), "", b); }
         Ok(())
     }
     fn write(&mut self, t: &str) { if let Some(f) = &mut self.file { let _ = f.write_all(t.as_bytes()); self.written += t.len() as u64; } }
     fn note(&mut self, at: u64, who: &str, text: &str) {
-        if at / MINUTE != self.minute { self.minute = at / MINUTE; let over: Vec<(String, u32)> = std::mem::take(&mut self.lines).into_iter().filter(|l| l.1 > LINES).collect(); for (w, n) in over { self.line(at, &w, &format!("{} more lines left out", n - LINES)); } }
-        let n = self.lines.entry(who.into()).or_default();
+        if at / MINUTE != self.minute { self.minute = at / MINUTE; let over: Vec<(String, u32)> = std::mem::take(&mut self.lines).into_iter().filter(|l| l.1 > LINES).collect(); for (w, n) in over { self.line(at, w.trim_end_matches('!'), &format!("{} more lines left out", n - LINES)); } }
+        self.again(at);
+        if let Some(s) = self.same.iter_mut().find(|s| s.who == who && s.text == text) { (s.to, s.times) = (at, s.times + 1); return; }
+        if self.same.len() == SAME && let Some(s) = self.same.pop_front() { self.more(s); }
+        self.same.push_back(Same { who: who.into(), text: text.into(), from: at, to: at, times: 0 });
+        let n = self.lines.entry(format!("{who}{}", if text.starts_with('!') { "!" } else { "" })).or_default();
         *n += 1;
         if *n > LINES { return; }
         self.line(at, who, text);
+    }
+    /// Says of the lines that stand there for a minute how often they came again, and forgets them.
+    fn again(&mut self, now: u64) {
+        for s in std::mem::take(&mut self.same) {
+            if now < s.from + MINUTE { self.same.push_back(s); continue; }
+            self.more(s);
+        }
+    }
+    fn more(&mut self, s: Same) {
+        if s.times == 0 { return; }
+        let short: String = s.text.lines().next().unwrap_or_default().chars().take(60).collect();
+        self.line(s.to, &s.who, &format!("{} times more in {:.0} s: {short}", s.times, s.to.saturating_sub(s.from) as f64 / 1000.0));
+    }
+    fn data(&self) -> Option<&Path> { self.own.parent()?.parent() }
+    fn add(&self, file: &str, text: &str) -> std::io::Result<()> { File::options().create(true).append(true).open(self.own.join(file))?.write_all(text.as_bytes()) }
+    /// It is whole up to somewhere: what comes later is of no use without what came before.
+    fn told(&mut self, line: &str) {
+        if self.told > TOLD { return; }
+        self.told += line.len() as u64 + 1;
+        let _ = self.add(TOLD_FILE, &if self.told > TOLD { "[\"full\"]\n".into() } else { self.clean.of(line) + "\n" });
     }
     fn line(&mut self, at: u64, who: &str, text: &str) {
         let text = self.clean.of(text);
@@ -304,11 +441,23 @@ impl Writer {
         self.last.clone_from(&l);
         self.write(&l);
     }
-    /// The file is full: it stays beside a new one, and the one before it goes.
+    /// The file is full: it stays beside a new one, and the one before it goes, but for its beginning and its mistakes.
     fn turn(&mut self) {
         self.file = None;
-        let _ = std::fs::rename(self.own.join(LOG), self.own.join("log-before.txt"));
+        self.keep();
+        let _ = std::fs::rename(self.own.join(LOG), self.own.join(BEFORE_IT));
         let _ = self.open();
+    }
+    fn keep(&self) {
+        let Ok(old) = std::fs::read_to_string(self.own.join(BEFORE_IT)) else { return };
+        let held = self.own.join(KEPT_FILE).metadata().map_or(0, |m| m.len() as usize);
+        let (mut out, mut wanted) = (String::new(), false);
+        for l in old.split_inclusive('\n') {
+            // A line that is moved in belongs to the one above it.
+            if !l.starts_with("    ") { wanted = l.get(19..).and_then(|l| l.split_once(' ')).is_some_and(|l| l.1.trim_start().starts_with('!')) || l.contains(" PANIC in "); }
+            if (wanted || held == 0 && out.len() + l.len() <= BEGINNING) && held + out.len() + l.len() <= KEPT { out.push_str(l); }
+        }
+        let _ = self.add(KEPT_FILE, &out);
     }
 
     fn piece(&mut self, at: u64, size: (u32, u32), shot: &Shot) {
@@ -424,6 +573,8 @@ mod tests {
         let c = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
         assert!(!c.crashed(), "the one before is still there");
         c.say(|| "the end".into());
+        // It packs the logs of those before it at first, and would take that of `b` away as soon as it is let go of.
+        c.flush();
         let gone = |j: Journal| { let log = j.folder().unwrap().join(LOG); drop(j); while File::options().append(true).open(&log).is_err() { std::thread::sleep(Duration::from_millis(5)); } };
         gone(b);
         gone(c);
@@ -431,7 +582,10 @@ mod tests {
         assert!(c.crashed(), "the one before is gone and did not end");
         c.end();
         c.say(|| "after the end".into());
-        assert!(!Journal::begin(&f, Path::new("D:\\Buoy")).unwrap().crashed());
+        let d = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(!d.crashed());
+        d.flush();
+        gone(d);
         std::fs::remove_dir_all(f).unwrap();
     }
 
@@ -471,9 +625,17 @@ mod tests {
         j.say(|| format!("d:/games/buoy/data/x, D:\\\\Games\\\\Buoy\\\\y, {user}\\Desktop\\图.png, {}/z, {}", user.to_uppercase().replace('\\', "/"), name.to_uppercase()));
         let t = text(&j);
         assert!(t.contains("<buoy>/data/x, <buoy>\\\\y, <user>\\Desktop\\图.png, <user>/z, <name>"), "{t}");
-        assert!(!t.to_lowercase().contains(&name.to_lowercase()) && t.starts_with(&format!("buoy {}\n", env!("CARGO_PKG_VERSION"))), "{t}");
+        assert!(!t.to_lowercase().contains(&name.to_lowercase()) && t.starts_with(&format!("buoy {} interface ", env!("CARGO_PKG_VERSION"))), "{t}");
         j.end();
         std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn a_mistake_does_not_say_what_stood_in_his_file() {
+        assert_eq!(unquoted("invalid type: string \"老王家\", expected u64; 「甲」 and `b` and \"open"), "invalid type: string \"<hidden>\", expected u64; 「<hidden>」 and `<hidden>` and \"open");
+        let (a, b) = (own("0123456789abcdef/老王家"), own("0123456789abcdef/别处"));
+        assert!(a.starts_with("0123456789abcdef/~") && a != b && !a.contains('王'));
+        assert_eq!((own("0123456789abcdef/12"), own("tower/S7")), ("0123456789abcdef/12".into(), "tower/S7".into()));
     }
 
     #[test]
@@ -485,9 +647,25 @@ mod tests {
         j.note(120_000, "p", || "later".into());
         let t = text(&j);
         assert!(t.contains(&format!("line {}\n", LINES - 1)) && !t.contains(&format!("line {LINES}\n")) && t.contains(" 50 more lines left out") && t.contains("later") && t.contains("x … (601 letters)"), "{t}");
-        // A full file goes on in a new one, with the same beginning.
-        for m in 3..40 { for _ in 0..LINES { j.note(m * 60_000, "p", || "y".repeat(LONG)); } }
-        assert!(text(&j).starts_with("buoy ") && size(j.folder().unwrap()) < 2 * TEXT + 10_000);
+        // The same line again is only counted, also between others.
+        for i in 0..30u64 { j.note(180_000 + i * 1000, "r", || if i % 2 == 0 { "tick" } else { "tock" }.into()); }
+        let t = text(&j);
+        // And of one that has to make room for others, how long that was.
+        for i in 0..2u64 { j.note(300_000 + i * 2000, "s", || "first".into()); }
+        for i in 0..SAME { j.note(303_000, "s", || format!("other {i}")); }
+        assert!(text(&j).contains("1 times more in 2 s: first"));
+        assert!(t.matches("tick").count() == 2 && t.contains("14 times more in 28 s: tick") && t.contains("14 times more in 28 s: tock"), "{t}");
+        // A full file goes on in a new one, with the same beginning. What happened before the oldest of them is gone, but not how the
+        // run began and what went wrong, also when it is said in a minute in which the same one has talked too much.
+        for m in 4..40 {
+            for i in 0..LINES + 1 { j.note(m * 60_000, "p", || format!("{i} {}", "y".repeat(LONG))); }
+            j.note(m * 60_000, "p", || format!("! mistake {m}\nand why"));
+        }
+        assert!(text(&j).starts_with("buoy ") && size(j.folder().unwrap()) < 2 * TEXT + KEPT as u64 + 10_000);
+        let kept = std::fs::read_to_string(j.folder().unwrap().join(KEPT_FILE)).unwrap();
+        assert!(kept.starts_with("buoy ") && kept.contains("p        line 0\n") && !kept.contains(" 150 yy"), "{kept}");
+        let all = kept + &std::fs::read_to_string(j.folder().unwrap().join(BEFORE_IT)).unwrap() + &text(&j);
+        for m in 4..40 { assert!(all.contains(&format!("! mistake {m}\n    and why\n")), "{m}"); }
         j.end();
         std::fs::remove_dir_all(f).unwrap();
     }
@@ -526,9 +704,9 @@ mod tests {
         let out = std::process::Command::new("tar").arg("-tf").arg(&z).output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("-taken/")).count() == 30, "{out:?}");
         j.end();
-        let (next, old) = (Journal::begin(&f, Path::new("D:\\Buoy")).unwrap(), all[0].size);
+        let next = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
         let names = |most: u64| next.runs(most).into_iter().map(|r| r.name).collect::<Vec<_>>();
-        assert!(names(100 << 20).len() == 2 && names(100 << 20)[1] == run && names(old).len() == 1, "the newest first, as many as fit");
+        assert!(names(100 << 20).len() == 2 && names(100 << 20)[1] == run && names(1).len() == 1, "the newest first, as many as fit");
         let way = f.join("routes").join(&run);
         std::fs::create_dir_all(&way).unwrap();
         for n in ["near-1.jpg", "lost-2.jpg", "near-10.jpg"] { File::create(way.join(n)).unwrap().set_len(40 << 20).unwrap(); }

@@ -1,4 +1,5 @@
-//! What is special at single places, by the game's own names for them; and how high above the street one is.
+//! What is special at single places, by the game's own names for them; and how one lies to the street.
+use minimap::map::Lies;
 
 /// 21的赠礼 that are there only after midnight in the game.
 const NIGHT: [&str; 7] = ["Lv3_TreasureBox_004_002", "Lv3_TreasureBox_004_004", "Lv3_TreasureBox_004_006", "Lv3_TreasureBox_004_007", "Lv3_TreasureBox_005_001", "Lv3_TreasureBox_005_002", "Lv3_TreasureBox_005_003"];
@@ -22,21 +23,30 @@ pub fn tip(id: &str) -> &'static str {
     else { "" }
 }
 
+/// No ground of the city is lower than its shores, at 22.4 m: what is lies below it.
+const SHORE: f64 = 22.0;
 /// How far around a place others tell where the street is, and from how much on it is said, in metres.
 const AROUND: f64 = 45.0;
 const HIGH: f64 = 8.0;
 /// The street is the lowest level on which two of those around lie, within so much.
 const LEVEL: f64 = 3.0;
 
-/// How high above the street this place is, if that is high and enough of the others lie around it: (x, y, z) each. Checked against 63
-/// places that are described elsewhere in words: 62 of them are on roofs, balconies, signs or bridges.
-pub fn above(at: (f64, f64, f64), all: &[(f64, f64, f64)]) -> Option<f64> {
-    let mut near: Vec<f64> = all.iter().filter(|o| { let far = (o.0 - at.0).hypot(o.1 - at.1); far > 0.5 && far < AROUND }).map(|o| o.2).collect();
+/// Where the street is, if enough of the others lie around: (x, y, z) each. Checked against 63 places that lie high above it by this and are
+/// described elsewhere in words: 62 of them are on roofs, balconies, signs or bridges.
+fn street(at: (f64, f64, f64), all: &[(f64, f64, f64)]) -> Option<f64> {
+    let mut near: Vec<f64> = all.iter().filter(|o| { let far = (o.0 - at.0).powi(2) + (o.1 - at.1).powi(2); far > 0.25 && far < AROUND * AROUND }).map(|o| o.2).collect();
     if near.len() < 3 { return None }
     near.sort_by(f64::total_cmp);
     let level = near.iter().map(|low| near.iter().copied().filter(|z| (0.0..LEVEL).contains(&(z - low))).collect::<Vec<_>>()).find(|l| l.len() >= 2)?;
-    let street = (level[(level.len() - 1) / 2] + level[level.len() / 2]) / 2.0;
-    (at.2 - street >= HIGH).then_some(at.2 - street)
+    Some((level[(level.len() - 1) / 2] + level[level.len() / 2]) / 2.0)
+}
+/// How this place lies to it, if that is far. `roofs`: whether what is high here stands on something, and not on a hill.
+pub fn lies(at: (f64, f64, f64), roofs: bool, all: &[(f64, f64, f64)]) -> Option<Lies> {
+    if at.2 >= SHORE && !roofs { return None }
+    let far = street(at, all).map(|s| at.2 - s);
+    let metres = |f: f64| Lies::Metres(f.round());
+    if at.2 < SHORE { return Some(far.filter(|f| *f <= -HIGH).map_or(Lies::Below, metres)) }
+    far.filter(|f| *f >= HIGH).map(metres)
 }
 
 #[cfg(test)]
@@ -45,10 +55,11 @@ mod tests {
 
     #[test]
     fn a_roof_is_high_and_a_lone_cellar_is_not_the_street() {
-        let street = [(10.0, 0.0, 20.0), (0.0, 20.0, 20.5), (-15.0, 5.0, 21.0), (5.0, 5.0, 8.0), (300.0, 0.0, 0.0)];
-        assert_eq!(above((0.0, 0.0, 45.5), &street), Some(25.0));
-        assert_eq!(above((0.0, 0.0, 24.0), &street), None);
-        assert_eq!(above((900.0, 0.0, 45.0), &street), None, "nothing around");
+        let street = [(10.0, 0.0, 30.0), (0.0, 20.0, 30.5), (-15.0, 5.0, 31.0), (5.0, 5.0, 8.0), (300.0, 0.0, 0.0)];
+        let of = |x: f64, z: f64, roofs: bool| lies((x, 0.0, z), roofs, &street);
+        assert_eq!((of(0.0, 55.5, true), of(0.0, 55.5, false), of(0.0, 34.0, true)), (Some(Lies::Metres(25.0)), None, None));
+        assert_eq!((of(0.0, -10.5, false), of(900.0, -10.5, false)), (Some(Lies::Metres(-41.0)), Some(Lies::Below)), "how deep only the street can tell");
+        assert_eq!(of(900.0, 55.0, true), None, "nothing around");
     }
     #[test]
     fn nothing_is_said_twice_of_one() {

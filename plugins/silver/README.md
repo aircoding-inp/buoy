@@ -1,10 +1,10 @@
 # 《白银之城》 for authors of plugins
 
-This plugin gives `position@1` while the minimap can be seen, `taken@1` as far as its signs tell, `photos@1` as soon as it has read that places have them, and shows two views that `overlay.marks` draws on: the minimap on `silver:walking`, turned as the game turns it, the large map on `silver:map`. Other screens are not described yet; a plugin that needs one describes it in its own plugin.toml.
+This plugin gives `position@1` while the minimap can be seen, `taken@1` from its start, as far as its signs tell, `photos@1` as soon as it has read that places have them, and shows two views that `overlay.marks` draws on: the minimap on `silver:walking`, turned as the game turns it, the large map on `silver:map`. Other screens are not described yet; a plugin that needs one describes it in its own plugin.toml.
 
 ## Charts
 
-One frame of metres for all, from the top left of the city's map: x and y stay the same when the player climbs down.
+One frame of metres for all, from the top left of the city's map: x and y stay the same when the player climbs down. Inside a building, of which there is no map, it is `surface` too, for as long as he can be followed from its door.
 
 | chart | floor | |
 |---|---|---|

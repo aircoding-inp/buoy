@@ -1,0 +1,5 @@
+official-7.json	category/points?mapId=7
+official-8.json	category/points?mapId=8
+official-9.json	category/points?mapId=9
+official-10.json	category/points?mapId=10
+official-regions.json	maps/regions

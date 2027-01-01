@@ -7,8 +7,10 @@
 //! `program.rs`, when all of it is there and right. Until then what has come waits in that folder, also over the end of the program.
 
 use crate::contract;
-use crate::files::{self, Far, Net};
+use crate::files::{self, Live, Net};
 use crate::manifest;
+use crate::mirror::{self, Fault, Key, Kind, fault};
+use crate::package;
 use crate::picture::Image;
 use crate::seal::{self, Public};
 use serde::{Deserialize, Serialize};
@@ -58,22 +60,43 @@ pub struct Index {
     pub games: Vec<Game>,
     /// Where what players send goes, if not to where this program would send it.
     pub feedback: String,
+    /// The same for what players put down for each other, and who seals the list of it, in hex. Without both nothing is asked for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commons: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commons_key: String,
     /// What is new and what we have to say to all, the newest first.
     pub notes: Vec<Note>,
     /// Plugins by others that are to stop, wherever they came from.
     pub stopped: Vec<crate::community::Stop>,
 }
 /// `program`: the version of the program that brought this. One that is older has nothing of it yet. `on`: the one kind of program it is
-/// for, `PC` or `PHONE`; nothing: both.
+/// for, `PC` or `PHONE`; nothing: both. `new`, `better`, `fixed` (0.4.0): the same in three groups, each line with what it is about; then
+/// `text` says it once more for the programs before, which know nothing of groups.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
-pub struct Note { pub program: String, #[serde(skip_serializing_if = "String::is_empty")] pub on: String, pub title: String, pub date: String, pub text: Vec<String> }
+pub struct Note { pub program: String, #[serde(skip_serializing_if = "String::is_empty")] pub on: String, pub title: String, pub date: String, pub text: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub new: Vec<Change>, #[serde(skip_serializing_if = "Vec::is_empty")] pub better: Vec<Change>, #[serde(skip_serializing_if = "Vec::is_empty")] pub fixed: Vec<Change> }
+/// One thing in a group: `of` which page, game or part of the program, and what is so now.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Change { #[serde(skip_serializing_if = "String::is_empty")] pub of: String, pub text: String }
 pub const PC: &str = "pc";
 pub const PHONE: &str = "phone";
+/// What this program itself brought, for who has no list yet, or one from before it.
+static NOTES: std::sync::LazyLock<Vec<Note>> = std::sync::LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct All { note: Vec<Note> }
+    toml::from_str::<All>(include_str!("../../shop/notes.toml")).expect("a test reads it").note
+});
 impl Note {
     pub fn is_for(&self, kind: &str) -> bool { self.on.is_empty() || self.on == kind }
     /// The same for as long as only its lines are mended.
     pub fn id(&self) -> String { format!("{} {}", self.date, self.title) }
+    /// All that stands in its groups, in the order in which they are read.
+    pub fn changes(&self) -> impl Iterator<Item = &Change> { self.new.iter().chain(&self.better).chain(&self.fixed) }
+    /// The groups as lines, as a program before 0.4.0 shows them.
+    pub fn lines(&self) -> Vec<String> { self.changes().map(|c| if c.of.is_empty() { c.text.clone() } else { format!("{}：{}", c.of, c.text) }).collect() }
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -86,13 +109,19 @@ pub struct File { /// Where it goes, and where it is below `from`. One that ends
     pub sha256: String }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Plugin { pub id: String, pub name: String, pub interface: String, /// It brings a game and knows it on phones too.
+pub struct Plugin { pub id: String, pub name: String, pub interface: String, /// It knows its game on phones too.
     pub phone: bool, #[serde(flatten)] pub package: Package }
-/// `by` is the plugin that brings the game, `color` stands for it as long as there is no picture. `art`: pictures by its makers, the
+/// `packs`: the plugins for it. `by` and `plugins` say the same to programs up to 0.3.6: there one plugin brought the game and others went on from it. `color` stands for it as long as there is no picture. `art`: pictures by its makers, the
 /// first choice first.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Game { pub id: String, pub name: String, pub color: Option<String>, pub by: Option<String>, pub plugins: Vec<Offer>, pub art: Vec<Art> }
+pub struct Game { pub id: String, pub name: String, pub color: Option<String>, pub by: Option<String>, pub plugins: Vec<Offer>, pub packs: Vec<Offer>, pub art: Vec<Art>, /// What comes with it.
+    pub map: Option<Map> }
+/// The map that a game is played with at first: whose it is, and about how many bytes it takes before anything can begin. The plugin fetches it from
+/// its authors; here it only says so before the player asks for the game.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Map { pub name: String, pub size: u64 }
 /// A picture on its makers' server, or on that of a shop they gave it to. It belongs to them: every player's PC fetches it from there,
 /// and we pass none on. `eye`: what stays in sight when only a part is shown, as CSS says it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -102,10 +131,10 @@ impl Art {
     /// What its file is called, after the game's id and a dash: another address is another picture.
     pub fn name(&self) -> String { seal::hex(&Sha256::digest(&self.url)[..4]) }
 }
-/// `trial`: not yet tried in the real game. `tags`: what it is for, of `words::TAGS`; here and not in its plugin.toml, which older programs read too.
+/// `tags`: what it is for, of `words::TAGS`; here and not in its plugin.toml, which older programs read too.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Offer { pub id: String, pub trial: bool, pub tags: Vec<String> }
+pub struct Offer { pub id: String, pub tags: Vec<String> }
 
 impl Index {
     /// The seal in hex, a line break, the list.
@@ -122,6 +151,12 @@ impl Index {
     pub fn sealed(list: &Value, key: &seal::Secret) -> Result<Vec<u8>, String> {
         let text = serde_json::to_vec(list).map_err(|e| e.to_string())?;
         Ok([seal::hex(&seal::sign(key, &text)?).as_bytes(), b"\n", &text].concat())
+    }
+    /// All there is to tell, the newest first. What the list says holds, for a line may have been mended since.
+    pub fn told(&self) -> Vec<&Note> {
+        let mut all: Vec<&Note> = NOTES.iter().filter(|n| !self.notes.iter().any(|l| l.id() == n.id())).chain(&self.notes).collect();
+        all.sort_by(|a, b| b.date.cmp(&a.date));
+        all
     }
     pub fn plugin(&self, id: &str) -> Option<&Plugin> { self.plugins.iter().find(|p| p.id == id) }
     pub fn game(&self, id: &str) -> Option<&Game> { self.games.iter().find(|g| g.id == id) }
@@ -148,8 +183,10 @@ pub enum News {
     /// All of it lies in this folder.
     Here { what: String, version: String, folder: PathBuf },
     Failed { what: String, why: String },
-    /// Data of this plugin that changes in place, asked for again: what is new, in the folder, and where it goes. The rest is as it was.
-    Data { what: String, new: Result<Vec<(PathBuf, PathBuf)>, String> },
+    /// Mirror 酱 was asked with this key: when it ends, or why not. `renews`: the program was to come from there, and with a fault it does not.
+    Mirror { key: Key, got: Result<Option<u64>, Fault>, renews: bool },
+    /// Data of this plugin that changes in place, asked for again. The rest is as it was.
+    Data { what: String, new: Result<New, String> },
     /// The picture of a game: the name of its file.
     Art { game: String, got: Result<String, String> },
 }
@@ -157,7 +194,9 @@ pub enum Task {
     Look,
     /// `have`: the folder with what is there now; files that stay the same are not fetched again. `to` may have some from the last time.
     Get { what: String, package: Package, have: PathBuf, to: PathBuf },
-    Data { what: String, all: Vec<Far>, to: PathBuf },
+    /// The program itself, from Mirror 酱: the same files as the list has them, `phone`: the one for phones.
+    Mirror { key: Key, phone: bool, package: Package, have: PathBuf, to: PathBuf },
+    Data { what: String, all: Vec<Live>, to: PathBuf },
 }
 
 /// How often it says how far it is.
@@ -177,6 +216,12 @@ pub fn worker(at: Address, net: Box<dyn Net>, tell: impl Fn(News) + Send + 'stat
                 let got = crate::host::safely(|| get(&*net, &package, &have, &to, PAUSE, &mut |bytes| if told.elapsed() >= TELL { told = Instant::now(); tell(News::Coming { what: what.clone(), bytes }); })).unwrap_or_else(|| Err("a mistake of the program".into()));
                 tell(match got { Ok(()) => News::Here { what, version: package.version, folder: to }, Err(why) => News::Failed { what, why } });
             }
+            Task::Mirror { key, phone, package, have, to } => {
+                let mut told = Instant::now();
+                let mut so_far = |bytes| if told.elapsed() >= TELL { told = Instant::now(); tell(News::Coming { what: String::new(), bytes }); };
+                let got = crate::host::safely(|| by_mirror(&*net, &key, phone, &package, &have, &to, &mut so_far, &|until| tell(News::Mirror { key: key.clone(), got: Ok(until), renews: true }))).unwrap_or_else(|| Err(fault(Kind::Server, "a mistake of the program")));
+                tell(match got { Ok(()) => News::Here { what: String::new(), version: package.version, folder: to }, Err(f) => News::Mirror { key, got: Err(f), renews: true } });
+            }
         }
     });
     send
@@ -192,16 +237,24 @@ pub fn art(net: &dyn Net, game: &str, all: &[Art], folder: &Path) -> Result<Stri
     Err(why.join("; "))
 }
 
-/// All or none: half of a new state would not fit the other half.
-fn again(net: &dyn Net, all: &[Far], to: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+/// What is new, in the folder, and where it goes; and why a spare source did not answer.
+#[derive(Default)]
+pub struct New { pub files: Vec<(PathBuf, PathBuf)>, pub silent: Vec<String> }
+
+/// All or none: half of a new state would not fit the other half. Only a spare source stays as it was by itself.
+fn again(net: &dyn Net, all: &[Live], to: &Path) -> Result<New, String> {
     let _ = std::fs::remove_dir_all(to);
-    let mut new = vec![];
-    for (i, f) in all.iter().enumerate() {
-        let b = f.get(net)?;
-        if std::fs::read(&f.to).is_ok_and(|old| old == b) { continue; }
-        let at = to.join(i.to_string());
-        files::put(&at, &b)?;
-        new.push((at, f.to.clone()));
+    let (mut new, roads) = (New::default(), files::Roads::default());
+    for (i, l) in all.iter().enumerate() {
+        let of = l.files.iter().enumerate().try_fold(vec![], |mut of, (j, f)| {
+            let b = f.get(net, &roads, &|| true, &|_| ())?;
+            if std::fs::read(&f.to).is_ok_and(|old| old == b) { return Ok(of); }
+            let at = to.join(format!("{i}-{j}"));
+            files::put(&at, &b)?;
+            of.push((at, f.to.clone()));
+            Ok::<_, String>(of)
+        });
+        match of { Ok(of) => new.files.extend(of), Err(e) if l.spare => new.silent.push(e), Err(e) => return Err(e) }
     }
     Ok(new)
 }
@@ -233,21 +286,43 @@ const ROUNDS: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(1);
 const LONG: Duration = Duration::from_secs(30);
 
-/// Fetches into `to` what is missing there. What has come and is right stays there, also if the rest does not come: the next time goes on
-/// from it. It is well only when every file of the package is there and right, and nothing else.
-fn get(net: &dyn Net, p: &Package, have: &Path, to: &Path, pause: Duration, so_far: &mut dyn FnMut(u64)) -> Result<(), String> {
-    if p.files.is_empty() || p.size() > MOST { return Err("the list says nothing sensible".into()); }
+/// Takes out of `to` what does not belong there and puts into it what is there already: how much of each file, and which are missing.
+fn begun(p: &Package, have: &Path, to: &Path) -> Result<(Vec<u64>, Vec<usize>), Fault> {
+    if p.files.is_empty() || p.size() > MOST { return Err(fault(Kind::Server, "the list says nothing sensible")); }
     only(to, Path::new(""), &p.files);
-    let mut there = vec![0; p.files.len()];
-    let mut lack = vec![];
+    let (mut there, mut lack) = (vec![0; p.files.len()], vec![]);
     for (i, f) in p.files.iter().enumerate() {
         let old = |d: &Path| std::fs::read(d.join(&f.name)).ok().filter(|b| right(b, f));
         if old(to).is_none() {
             let Some(b) = old(have) else { lack.push(i); continue };
-            files::put(&to.join(&f.name), &b)?;
+            files::put(&to.join(&f.name), &b).map_err(|e| fault(Kind::Disk, e))?;
         }
         there[i] = f.size;
     }
+    Ok((there, lack))
+}
+/// The same as `get`, from Mirror 酱. They pack it in their own way, so how far it is counts in shares. `good`: they know the key.
+#[allow(clippy::too_many_arguments)]
+fn by_mirror(net: &dyn Net, key: &Key, phone: bool, p: &Package, have: &Path, to: &Path, so_far: &mut dyn FnMut(u64), good: &dyn Fn(Option<u64>)) -> Result<(), Fault> {
+    let (_, lack) = begun(p, have, to)?;
+    if lack.is_empty() { return Ok(()); }
+    let found = mirror::ask(net, key, phone)?;
+    good(found.until);
+    if found.version != p.version { return Err(fault(Kind::Missing, format!("they have another version than {}", p.version))); }
+    let size = found.size.unwrap_or(p.size()).max(1);
+    let b = mirror::fetch(net, &found, &mut |n| so_far((n.min(size) as f64 / size as f64 * p.size() as f64) as u64))?;
+    for f in lack.into_iter().map(|i| &p.files[i]) {
+        let name = f.name.rsplit('/').next().unwrap_or(&f.name);
+        let file = if phone { Some(b.clone()).filter(|b| right(b, f)).ok_or("another package than the list says".into()) } else { package::one(&b, name, MOST as usize, |b| right(b, f)) };
+        files::put(&to.join(&f.name), &file.map_err(|e| fault(Kind::Spoilt, e))?).map_err(|e| fault(Kind::Disk, e))?;
+    }
+    Ok(())
+}
+
+/// Fetches into `to` what is missing there. What has come and is right stays there, also if the rest does not come: the next time goes on
+/// from it. It is well only when every file of the package is there and right, and nothing else.
+fn get(net: &dyn Net, p: &Package, have: &Path, to: &Path, pause: Duration, so_far: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let (mut there, lack) = begun(p, have, to).map_err(|f| f.why)?;
     so_far(there.iter().sum());
     enum Step { Bytes(u64), Here, Not(String) }
     let (next, failed, over) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
@@ -403,6 +478,27 @@ mod tests {
         assert_eq!(look::<Index>(&at(&["https://none/i", "https://a/i", "https://b/i"]), &web).unwrap().0.serial, 3);
         assert!(look::<Index>(&at(&["https://a/i"]), &web).is_err());
         assert!(ours().key != [0; 64], "shop.key is there");
+    }
+
+    /// A list from before there were groups is read as ever, and one with groups by a program that knows none: neither stops at what it does not know.
+    #[test]
+    fn notes_with_and_without_groups() {
+        let key = seal::new().unwrap();
+        let read = |notes: Value| Index::read(&Index::sealed(&json!({ "serial": 1, "notes": notes }), &key).unwrap(), &key[..64].try_into().unwrap()).unwrap().notes;
+        let old = json!([{ "program": "0.3.6", "on": "pc", "title": "Buoy 0.3.6", "date": "2026-12-30", "text": ["a", "b"] }]);
+        let n = read(old.clone());
+        assert_eq!((n[0].id().as_str(), n[0].text.len(), n[0].changes().count()), ("2026-12-30 Buoy 0.3.6", 2, 0));
+        assert_eq!(json!(n), old, "and goes out as it came: no word of groups where there are none");
+        let new = json!([{ "program": "0.4.0", "title": "Buoy 0.4.0", "date": "2026-12-31", "text": ["地图：点一处就能去", "接着下"], "new": [{ "of": "地图", "text": "点一处就能去" }], "fixed": [{ "text": "接着下" }], "later": "a word of a later list" }]);
+        let n = read(new);
+        assert_eq!((n[0].new[0].of.as_str(), n[0].better.len(), n[0].fixed[0].text.as_str()), ("地图", 0, "接着下"));
+        assert_eq!((n[0].lines(), n[0].id().as_str()), (n[0].text.clone(), "2026-12-31 Buoy 0.4.0"), "the groups and the lines say the same, and what it is known by is as before");
+        // What the programs before 0.4.0 are: this form, with nothing that refuses a word.
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Before { program: String, title: String, date: String, text: Vec<String> }
+        let b: Before = serde_json::from_value(json!(n[0])).unwrap();
+        assert_eq!((b.program.as_str(), format!("{} {}", b.date, b.title).as_str(), &b.text), ("0.4.0", "2026-12-31 Buoy 0.4.0", &n[0].text));
     }
 
     #[test]

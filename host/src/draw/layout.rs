@@ -5,7 +5,7 @@
 
 use super::canvas::{Fonts, Result, Words};
 pub use super::canvas::Spot;
-use super::skin::Skin;
+use super::skin::{Color, Skin};
 use crate::contract::Corner;
 use crate::overlay::{Own, Panel, Piece};
 use crate::picture;
@@ -18,6 +18,8 @@ pub enum Item {
     Text { at: Spot, text: Words, look: &'static str },
     Key { at: Spot },
     Icon { at: Spot, file: String },
+    /// A lamp of the player's, by its sign.
+    Lamp { at: Spot, sign: String },
     Photo { at: Spot, file: String },
     Arrow { at: Spot, turn: f32 },
     Line { at: Spot },
@@ -26,7 +28,8 @@ pub enum Item {
 
 /// `room`: the most it can take; `k`: pixels for 1 of the skin; `small`: how much smaller it is drawn than the skin says; `cut`: and still not all of it fits.
 pub struct Laid { pub plate: Option<Spot>, pub items: Vec<Item>, pub room: Spot, pub k: f32, /// How far the picture's edge has pushed it from where the player wants it.
-    pub pushed: (f32, f32), small: f32, cut: bool }
+    pub pushed: (f32, f32), /// It has no plate: `plate` only says how much room it takes.
+    pub free: bool, small: f32, cut: bool }
 
 impl Laid {
     /// For authors: what does not fit, each with a word for it.
@@ -45,7 +48,7 @@ impl Laid {
     /// Everything that is drawn lies in here.
     pub fn all(&self) -> Spot {
         let outline = self.items.iter().find_map(|i| match i { Item::Outline { at, .. } => Some(*at), _ => None });
-        outline.or(self.plate).or(self.items.first().map(|i| match i { Item::Photo { at, .. } | Item::Text { at, .. } | Item::Key { at } | Item::Icon { at, .. } | Item::Arrow { at, .. } | Item::Line { at } | Item::Outline { at, .. } => *at })).unwrap_or_default()
+        outline.or(self.plate).or(self.items.first().map(|i| match i { Item::Photo { at, .. } | Item::Text { at, .. } | Item::Key { at } | Item::Icon { at, .. } | Item::Lamp { at, .. } | Item::Arrow { at, .. } | Item::Line { at } | Item::Outline { at, .. } => *at })).unwrap_or_default()
     }
 }
 
@@ -63,7 +66,7 @@ fn tree<'a>(pieces: &mut std::slice::Iter<'a, Piece>, sizes: Sizes) -> Vec<Node<
             }
             Piece::Outline(_) => {}
             // Not there, or not yet.
-            Piece::Image(f, _) if sizes(f).is_none() => {}
+            Piece::Image(f, look) if *look != "lamp" && sizes(f).is_none() => {}
             p => all.push(Node::Piece(p)),
         }
     }
@@ -75,17 +78,19 @@ impl Node<'_> {
     fn wide(&self) -> bool { match self { Node::Piece(p) => matches!(p, Piece::Image(_, "photo")), Node::Box { row, look, kids } => (*row && *look == "apart") || kids.iter().any(|k| k.wide()) } }
     fn photo(&self) -> bool { matches!(self, Node::Piece(Piece::Image(_, "photo"))) }
     /// May be made narrower.
-    fn gives(&self) -> bool { !matches!(self, Node::Piece(Piece::Image(_, "icon") | Piece::Arrow(..) | Piece::Key(..))) }
+    fn gives(&self) -> bool { !matches!(self, Node::Piece(Piece::Image(_, "icon" | "lamp") | Piece::Arrow(..) | Piece::Key(..))) }
 }
 
 /// Width and height of a picture; None while it is not there.
 pub type Sizes<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 
-struct Work<'a> { fonts: &'a Fonts, skin: &'a Skin, k: f32, /// How much of their height photos get.
-    photo: f32, sizes: Sizes<'a>, items: Vec<Item>, /// What was measured at this scale, by node and width: every row asks twice, so what lies eight deep would be measured 256 times.
+struct Work<'a> { fonts: &'a Fonts, skin: &'a Skin, free: bool, k: f32, /// How much of their height photos get.
+    photo: f32, /// What lies behind an arrow.
+    disc: Color, sizes: Sizes<'a>, items: Vec<Item>, /// What was measured at this scale, by node and width: every row asks twice, so what lies eight deep would be measured 256 times.
     known: RefCell<HashMap<(*const (), u32), (f32, f32)>> }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
+    fn words(&self, look: &str) -> std::borrow::Cow<'a, crate::draw::skin::Text> { let s = self.skin; if self.free { std::borrow::Cow::Owned(s.bare(look)) } else { std::borrow::Cow::Borrowed(s.words(look)) } }
     fn scale(&mut self, k: f32, photo: f32) { (self.k, self.photo) = (k, photo); self.known.get_mut().clear(); }
     fn gap(&self) -> (f32, f32) { ((self.skin.plate.gap.0 * self.k).round(), (self.skin.plate.gap.1 * self.k).round()) }
     /// Between two pieces one below the other.
@@ -103,15 +108,15 @@ impl Work<'_> {
     fn measure(&self, n: &Node, most: f32) -> Result<(f32, f32)> {
         let (s, k) = (self.skin, self.k);
         Ok(match n {
-            Node::Piece(Piece::Text(t, look)) => { let (_, w, h) = self.fonts.text(s.words(look), t, k, most, *look == "text")?; (w, h) }
+            Node::Piece(Piece::Text(t, look)) => { let (_, w, h) = self.fonts.text(&self.words(look), t, k, most, *look == "text")?; (w, h) }
             Node::Piece(Piece::Key(_, t)) => { let (_, w, h) = self.fonts.text(&s.key.text, t, k, most, false)?; (w + (13.0 * k).round(), h + (4.0 * k).round()) }
             Node::Piece(Piece::Image(f, "photo")) => {
                 let (w, h) = (self.sizes)(f).unwrap_or((16, 9));
                 let wide = if most < 1e4 { most } else { (160.0 * k).round() };
                 (wide, (wide * h as f32 / w as f32 * self.photo).round())
             }
-            Node::Piece(Piece::Image(..)) => { let a = (s.icon.size * k).round(); (a, a) }
-            Node::Piece(Piece::Arrow(..)) => { let a = (s.arrow.size * k * if s.arrow.disc.0[3] > 0.0 { 1.4 } else { 1.0 }).round(); (a, a) }
+            Node::Piece(Piece::Image(_, look)) => { let a = (if *look == "lamp" { s.lamp.size } else { s.icon.size } * k).round(); (a, a) }
+            Node::Piece(Piece::Arrow(..)) => { let a = (s.arrow.size * k * if self.disc.0[3] > 0.0 { 1.4 } else { 1.0 }).round(); (a, a) }
             Node::Piece(_) => (0.0, 0.0),
             Node::Box { row: true, look, kids } => {
                 let all = self.along(kids, most)?;
@@ -147,13 +152,14 @@ impl Work<'_> {
         let whole = matches!(n, Node::Box { .. }) && n.wide();
         let own = if whole { Spot { h, ..at } } else { Spot { x: (at.x + (at.w - w) * side).round(), y: at.y, w, h } };
         match n {
-            Node::Piece(Piece::Text(t, look)) => { let mut text = self.fonts.text(self.skin.words(look), t, self.k, at.w, *look == "text")?.0; text.lean(side)?; self.items.push(Item::Text { at: own, text, look }) }
+            Node::Piece(Piece::Text(t, look)) => { let mut text = self.fonts.text(&self.words(look), t, self.k, at.w, *look == "text")?.0; text.lean(side)?; self.items.push(Item::Text { at: own, text, look }) }
             Node::Piece(Piece::Key(_, t)) => {
                 let (text, w, h) = self.fonts.text(&self.skin.key.text, t, self.k, at.w, false)?;
                 self.items.push(Item::Key { at: own });
                 self.items.push(Item::Text { at: Spot { x: own.x + ((own.w - w) / 2.0).round(), y: own.y + ((own.h - h) / 2.0).round(), w, h }, text, look: "key" });
             }
             Node::Piece(Piece::Image(f, "photo")) => self.items.push(Item::Photo { at: own, file: f.clone() }),
+            Node::Piece(Piece::Image(f, "lamp")) => self.items.push(Item::Lamp { at: own, sign: f.clone() }),
             Node::Piece(Piece::Image(f, _)) => self.items.push(Item::Icon { at: own, file: f.clone() }),
             Node::Piece(Piece::Arrow(t, _)) => self.items.push(Item::Arrow { at: own, turn: *t }),
             Node::Piece(_) => {}
@@ -197,7 +203,7 @@ pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Siz
     let r = picture::place(&p.at, size);
     let mut area = Spot { x: r.x as f32, y: r.y as f32, w: r.w as f32, h: r.h as f32 };
     // What points at something on the screen stays there.
-    let moved = *own != Own::default() && p.outline().is_none();
+    let moved = own.look() != Own::default() && p.outline().is_none();
     let own = if moved { *own } else { Own::default() };
     if moved {
         let (w, h, u) = ((area.w * own.size).round(), (area.h * own.size).round(), picture::unit(size));
@@ -206,9 +212,9 @@ pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Siz
     let mut room = area;
     let kids = tree(&mut p.pieces.iter(), sizes);
     let outline = p.outline().map(|look| Item::Outline { at: area, look });
-    let unit = picture::unit(size) / 1080.0 * own.size;
-    let mut w = Work { fonts, skin, k: unit, photo: 1.0, sizes, items: outline.into_iter().collect(), known: RefCell::default() };
-    if kids.is_empty() { return Ok(Laid { plate: None, items: w.items, room, k: unit, pushed: (0.0, 0.0), small: 1.0, cut: false }); }
+    let unit = picture::unit(size) / 1080.0 * own.size * if p.free() { skin.free.size } else { 1.0 };
+    let mut w = Work { fonts, skin, free: p.free(), k: unit, photo: 1.0, disc: if p.free() { skin.free.disc } else { skin.arrow.disc }, sizes, items: outline.into_iter().collect(), known: RefCell::default() };
+    if kids.is_empty() { return Ok(Laid { plate: None, items: w.items, room, k: unit, pushed: (0.0, 0.0), free: p.free(), small: 1.0, cut: false }); }
     let alone = w.items.is_empty() && kids.len() == 1 && kids[0].photo();
     // In an outline the pieces stand at its bottom, off the line.
     let area = if let Some(l) = p.outline() { area.less((skin.outline(l).width + 4.0) * unit) } else { area };
@@ -246,7 +252,7 @@ pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Siz
     // As wide as its area it reads like a page; a small one leans to its side.
     let side = if wide { 0.0 } else { side };
     w.pile(&kids, Spot { x: plate.x + pad.0, y: plate.y + pad.1, w: plate.w - 2.0 * pad.0, h: plate.h - 2.0 * pad.1 }, side)?;
-    Ok(Laid { plate: (!alone).then_some(plate), room, k: w.k, pushed, small: w.k / unit, cut, items: w.items })
+    Ok(Laid { plate: (!alone).then_some(plate), room, k: w.k, pushed, free: p.free(), small: w.k / unit, cut, items: w.items })
 }
 
 #[cfg(test)]
@@ -322,7 +328,7 @@ mod tests {
     fn as_the_player_wants_it() {
         let at = (Corner::TopRight, -0.5, 0.1, 0.4, 0.2);
         let with = |own| { let l = moved(at, vec![text("1.2 千米", "number")], own); inside(&l); l.plate.unwrap() };
-        let (a, b) = (with(Own::default()), with(Own { x: -0.1, y: 0.05, size: 1.5, shade: 1.0 }));
+        let (a, b) = (with(Own::default()), with(Own { x: -0.1, y: 0.05, size: 1.5, ..Own::default() }));
         assert_eq!((b.right(), b.y), (a.right() - 108.0, a.y + 54.0));
         assert!((b.h / a.h - 1.5).abs() < 0.05, "{a:?} {b:?}");
         // Too far away it stays at the edge.

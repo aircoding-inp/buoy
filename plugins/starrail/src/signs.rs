@@ -1,7 +1,7 @@
 //! What a skill of 大黑塔 has found shows on the opened map as a violet chest on a black square that stands on its corner: that one is not
 //! collected yet.
-use crate::StarRail;
-use minimap::buoy::{Cut, capture};
+use crate::{ON_PHONE, StarRail};
+use minimap::buoy::{Cut, capture, touch};
 use minimap::Shown;
 
 /// The chest is so large on a picture 1080 high.
@@ -17,13 +17,15 @@ pub struct Thing { pub id: String, pub x: f64, pub y: f64 }
 /// Those the opened map shows as not collected.
 pub fn left(game: &StarRail, shown: &Shown) -> Vec<String> {
     let Some(things) = game.open.get(shown.chart) else { return vec![] };
-    let size = ((shown.area.w * 1080.0) as u32, (shown.area.h * 1080.0) as u32);
+    // Read so that a sign is as large as on a PC.
+    let high = 1080.0 / if touch() { ON_PHONE } else { 1.0 };
+    let size = ((shown.area.w * high) as u32, (shown.area.h * high) as u32);
     let Some(frame) = capture::look(shown.area) else { return vec![] };
     let (w, h) = frame.size();
     let px = frame.read(Cut { x: 0, y: 0, w, h }, size, capture::Format::Rgba8);
     violet(&px, size.0 as usize).into_iter().filter_map(|(x, y)| {
         // Metres in a pixel are those of a picture 1440 high.
-        let at = |v: f32, all: u32| (v as f64 - all as f64 / 2.0) * shown.metres * 4.0 / 3.0;
+        let at = |v: f32, all: u32| (v as f64 - all as f64 / 2.0) * shown.metres * 1440.0 / high as f64;
         nearest(things, shown.x + at(x, size.0), shown.y + at(y, size.1))
     }).collect()
 }

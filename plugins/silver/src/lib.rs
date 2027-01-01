@@ -4,6 +4,8 @@
 //! All charts share one frame, metres from the top left of the city's map; the sewers lie in it where they lie below the
 //! streets. The map is a player's work: the host fetches it from its author, and what others want to know of it is made here.
 mod arrow;
+mod his;
+mod inside;
 mod known;
 mod map;
 mod places;
@@ -11,10 +13,14 @@ mod rim;
 mod signs;
 
 use arrow::Arrow;
+use who::{WAITS, Who};
+use his::His;
+use inside::{Inside, UNSURE_MS};
 use known::Known;
 use rim::Rim;
 use signs::Signs;
 use buoy::{Area, Corner, Cut, Event, Point, Settings, atlas, capture, facts, json, log, overlay, store, timer, touch};
+use std::collections::BTreeSet;
 
 const WALKING: &str = "silver:walking";
 const MAP: &str = "silver:map";
@@ -24,7 +30,7 @@ const PHOTOS: &str = "photos.txt";
 const SCRIPTS: [&str; 3] = ["map/data.js", "map/indoor-data.js", "map/surface-routes.js"];
 /// Kept: of which kinds the game is known to show signs.
 const SHOWN: &str = "shown";
-/// Kept: where there was no sign though there should have been one, and which ground was looked at.
+/// Kept for each account: where there was no sign though there should have been one, and which ground was looked at.
 const EMPTY: &str = "empty";
 const KNOWN: &str = "known";
 
@@ -34,6 +40,8 @@ const KNOWN: &str = "known";
 struct Minimap { x: f32, y: f32, size: f32 }
 const ON_PC: Minimap = Minimap { x: 125.0, y: 60.0, size: 1.0 };
 const ON_PHONE: Minimap = Minimap { x: 221.1, y: 74.5, size: 1.25 };
+/// Where the player's number stands, on a PC and on a phone.
+const WHO: &[Who] = &[Who { corner: Corner::BottomLeft, x: 36.0, y: 20.0, long: 10 }, Who { corner: Corner::BottomLeft, x: 98.0, y: 25.0, long: 10 }];
 impl Minimap {
     fn square(&self, inside: f32, side: f32) -> Area {
         let [x, y, w] = [self.x + inside * self.size, self.y + inside * self.size, side * self.size].map(|v| v / 1440.0);
@@ -144,7 +152,8 @@ const FAR_MS: u64 = 5000;
 fn way(now: u64, found: u64, moved: Option<u64>) -> f64 {
     SPEED * now.saturating_sub(found.max(moved.map_or(0, |m| m.saturating_sub(2 * EVERY as u64)))).min(FAR_MS) as f64 / 1000.0
 }
-const UNSURE_MS: u64 = 600;
+/// Who was seen in the street so close before the plan of a building came up has just walked through its door.
+const STEP: f64 = 4.0;
 /// A place counts from this score on, in the city and in the sewers. Measured: the right one has 0.63 and more in the city,
 /// a wrong one 0.4 at most; in a sewer 0.94 and more, a wrong one up to 0.77, as its corridors look alike.
 const ENOUGH: [f32; 2] = [0.5, 0.85];
@@ -180,6 +189,7 @@ struct Silver {
     open: bool,
     covered: bool,
     seeing: bool,
+    who: who::Reader,
     /// The search under way.
     busy: Busy,
     /// The minimap has changed since the last picture, and when that was first heard; and when first since he was found, 0 if it has not.
@@ -209,10 +219,21 @@ struct Silver {
     near: f32,
     read: String,
     tries: (u32, u32),
+    /// In a building the city's map does not show: how far he has gone since the door. `fresh`: the minimap has changed since the last step;
+    /// `settled`: he did not go down into a sewer either, and is not looked for as long as this goes on.
+    inside: Option<Inside>,
+    fresh: bool,
+    settled: bool,
+    /// Where he was last inside, how far he had gone there and since when, until he is found outside: for the log.
+    carried: Option<((f64, f64), f64, u64)>,
     /// Where he was, which way he looked, what pointed up in the minimap, and the other charts it may have been.
     told: Option<(Seen, f32, f32, Vec<usize>)>,
-    signs: Signs,
-    known: Known,
+    /// Whose record holds, and what the minimap has shown of him; what was said of that last.
+    account: String,
+    his: His,
+    said: String,
+    /// What the log has about the signs, and when that was looked at last.
+    told_signs: (u64, String),
     /// The minimap in colour as the search under way sees it; and when signs were looked at last.
     colours: Option<Vec<u8>>,
     looked: u64,
@@ -223,7 +244,15 @@ buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
     fn start(_: u64, _: Settings) -> Silver {
-        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, busy: Busy::No, stale: false, heard: 0, moved: 0, last: None, following: false, facing: 0.0, fixed: 0, kinds: 0..KINDS.len(), away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), told: None, signs: Signs::default(), known: Known::read(store::get(KNOWN)), colours: None, looked: 0, map: map::Map::default() };
+        let (account, sure) = buoy::playing();
+        let (mut empty, mut known) = (empty(&account), known(&account));
+        // What waited when the program ended is his as well once he is read, unless there are others.
+        if who::alone(&account) {
+            empty.extend(self::empty(WAITS));
+            known.add(&self::known(WAITS));
+        }
+        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, who: who::Reader::new(WHO), busy: Busy::No, stale: false, heard: 0, moved: 0, last: None, following: false, facing: 0.0, fixed: 0, kinds: 0..KINDS.len(), away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), inside: None, fresh: false, settled: false, carried: None, told: None, his: His::new(empty, known), account, said: String::new(), told_signs: (0, String::new()), colours: None, looked: 0, map: map::Map::default() };
+        if sure { s.is_his(); } else { s.his.hold(); s.put_by(); }
         // The page waits for the places, and nobody yet for the map.
         s.places();
         s.load();
@@ -240,7 +269,10 @@ impl buoy::Plugin for Silver {
                 ("changed", "map", _) => self.map.moved(),
                 ("changed", "map-rests", _) => self.map.rests(&self.sheets),
                 ("found", "map", _) => self.map.found(&self.sheets),
+                ("file", f, "here") => { if SCRIPTS.contains(&f) { self.places(); } self.load() }
                 ("timer", "again", _) => self.go(now),
+                ("timer", who::TIMER, _) => if self.who.look() { self.other_number() }
+                ("record", ..) => self.whose(),
                 ("timer", "blind", _) => { if self.told.is_some() { log(&format!("not seen: {}", self.read)); } self.unknown() }
                 ("found", "near", _) => self.near(now),
                 ("found", ..) => self.wide(now),
@@ -252,25 +284,35 @@ impl buoy::Plugin for Silver {
 
 impl Silver {
     fn load(&mut self) {
-        let open = |(_, charts): &(&str, std::ops::Range<usize>)| atlas::Sheets::open(&CHARTS[charts.clone()].iter().map(|c| c.file.to_string()).collect::<Vec<_>>());
-        match KINDS.iter().map(open).collect() { Ok(s) => self.sheets = s, Err(e) => log(&format!("sheets: {e}")) }
+        // The sewers come later, if their plans are not here yet. Until then nobody is looked for there.
+        for (_, charts) in &KINDS[self.sheets.len()..] {
+            match atlas::Sheets::open(&CHARTS[charts.clone()].iter().map(|c| c.file.to_string()).collect::<Vec<_>>()) {
+                Ok(s) => self.sheets.push(s),
+                Err(e) => return log(&format!("sheets: {e}")),
+            }
+        }
     }
 
     fn sight(&mut self, now: u64) {
         match (self.seeing, self.open && !self.covered) {
             (false, true) => {
                 self.seeing = true;
+                self.who.on(true);
+                self.unsure();
                 if let Err(e) = capture::watch("minimap", self.minimap.map(), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
                 // Under a menu he stood still, or went elsewhere by it.
                 (self.stale, self.wait, self.again, self.fails, self.following, self.away, self.lost, self.near, self.tries) = (false, 0, 0, 0, false, false, 0, 0.0, (0, 0));
+                (self.settled, self.carried) = (false, None);
                 self.changed(now);
                 self.go(now);
             }
             (true, false) => {
                 self.seeing = false;
+                self.who.on(false);
                 capture::unwatch("minimap");
                 timer::cancel("again");
                 self.busy = Busy::No;
+                if let Some(i) = &mut self.inside { i.rests(); }
                 self.unknown();
             }
             _ => {}
@@ -280,15 +322,22 @@ impl Silver {
     fn changed(&mut self, now: u64) {
         if !self.stale { self.heard = now }
         self.stale = true;
+        self.fresh = true;
+        if let Some(i) = &mut self.inside { i.moved(now); }
     }
 
     /// Starts the next search, unless one is under way or there is nothing new to see.
     fn go(&mut self, now: u64) {
-        if !self.seeing || !self.stale || self.busy != Busy::No || now < self.wait || self.sheets.is_empty() { return }
+        if !self.seeing || self.sheets.is_empty() { return }
+        let search = self.stale && self.busy == Busy::No && now >= self.wait && !self.settled;
+        if !search && !(self.fresh && self.inside.is_some()) { return }
         let Some(frame) = capture::look(self.minimap.around()) else { timer::after("again", 200); return };
-        self.stale = false;
-        // From now on he may be on his way, whatever comes of this picture.
-        if self.moved == 0 { self.moved = self.heard; }
+        self.fresh = false;
+        if search {
+            self.stale = false;
+            // From now on he may be on his way, whatever comes of this picture.
+            if self.moved == 0 { self.moved = self.heard; }
+        }
         // Without its arrow the minimap is covered or fading. Measured: 0.87 and more if it is there, 0.47 at most if not; of the
         // rim 0.77 and 0.42.
         let (facing, sure) = self.arrow.read(&frame);
@@ -302,12 +351,20 @@ impl Silver {
         self.facing = facing;
         capture::keep(&frame);
         let (what, coloured) = patch(&frame, up.turn);
-        self.kinds = kinds(coloured);
+        let seen = kinds(coloured);
+        let left = self.inside.is_some() && !self.walk(now, &what, up.turn, !seen.contains(&0));
+        if !search && !left { return }
+        (self.kinds, self.stale) = (seen.start..seen.end.min(self.sheets.len()), false);
+        if self.kinds.is_empty() { return self.unknown(); }
         if self.tries == (0, 0) { self.read = format!("arrow {sure:.2}, rim {:.2}, up {:.0}, {:.0} % coloured, {} % of the minimap read", up.sure, up.turn, coloured * 100.0, what.mask.iter().filter(|m| **m > 0).count() * 100 / what.mask.len()); }
         let turns = turns(&up, self.fails, self.fixed);
         self.colours = (now >= self.looked + signs::EVERY_MS).then(|| frame.read(inside(&frame), (signs::SIDE, signs::SIDE), capture::Format::Rgba8));
         // Through a door, or down the stairs: around the last place, on the other charts.
         if self.last.is_some_and(|l| self.following && !self.kinds.contains(&kind(l.chart))) { (self.following, self.near, self.lost) = (false, 0.0, now); }
+        // Not once more where it has just ended.
+        if let Some(l) = self.last.filter(|l| kind(l.chart) == 0 && !self.kinds.contains(&0) && self.lost > 0 && self.inside.is_none() && self.carried.is_none() && way(now, l.at, Some(self.moved)) < STEP) {
+            self.inside = Some(Inside::new((l.x, l.y), now, &what, up.turn));
+        }
         if let Some(l) = self.last.filter(|_| self.following) {
             let kind = kind(l.chart);
             self.locate("near", kind, &what, &turns, Some((l, way(now, l.at, Some(self.moved)) + SLACK)));
@@ -322,6 +379,32 @@ impl Silver {
             self.what = Some((what, turns));
             self.busy = Busy::Whole { at: now, kind };
         }
+    }
+
+    /// One step on inside the building. False: he has left it, or nobody knows any more where in it he is, and he can be looked for.
+    fn walk(&mut self, now: u64, what: &atlas::Patch, up: f32, grey: bool) -> bool {
+        let Some(i) = &mut self.inside else { return false };
+        let sure = i.step(now, what, up);
+        let ((x, y), long, begun) = (i.place(), i.long(), i.begun);
+        match sure {
+            Some(sure) => {
+                self.last = Some(Seen { chart: 0, x, y, at: now });
+                // No menu took him elsewhere.
+                if self.lost == 0 { self.lost = now; }
+                // Not before it was looked for in the sewers once: their plans are grey too.
+                if self.tries.0 > 0 { self.tell(Seen { chart: 0, x, y, at: now }, up, vec![], sure, CHARTS[1].sight); }
+                return true;
+            }
+            // Looked at again even if he stands still from now on: it is either sure soon, or over.
+            None if grey && !i.over(now) => { self.fresh = true; timer::after("again", EVERY); return true }
+            None => {}
+        }
+        if grey { log(&format!("no longer known where in the building, after {:.0} s and {long:.0} m", now.saturating_sub(begun) as f64 / 1000.0)); self.unknown(); }
+        // In colours again: he is outside, close to where he was last, unless a menu took him there.
+        (self.inside, self.settled, self.carried, self.following) = (None, false, Some(((x, y), long, begun)), !grey && self.lost > 0);
+        if self.lost > 0 { self.lost = now; }
+        (self.wait, self.again, self.moved, self.stale) = (0, 0, now, true);
+        self.busy != Busy::No
     }
 
     /// Only within so many metres of a place, or everywhere.
@@ -366,13 +449,15 @@ impl Silver {
                 let gone = at.saturating_sub(self.lost);
                 if self.tries == (0, 0) { log(&format!("not found: {:.2} close to the last place, {best:.2} around it; {}", self.near, self.read)); }
                 self.tries.0 += 1;
+                // Then he is in the building, and is told to be there, also while he stands still.
+                if self.inside.is_some() { (self.settled, self.fresh) = (gone >= PATIENT_MS, true); self.pause(now, AROUND_MS); return }
                 if gone >= UNSURE_MS { self.unknown(); }
                 if gone >= PATIENT_MS && now >= self.again { self.away = true; } else { self.pause(now, AROUND_MS << self.fails.min(2)); }
                 // Once all was searched, the same picture says no more.
                 if self.away || self.fails == 0 { self.changed(at); }
             }
             // In the same picture: a newer one would not have been searched for the kinds before.
-            None if let (Some((what, turns)), [_, ..]) = (&self.what, &KINDS[then..]) => {
+            None if then < self.sheets.len() && let Some((what, turns)) = &self.what => {
                 self.locate(KINDS[then].0, then, what, turns, None);
                 self.busy = Busy::Whole { at, kind: then };
             }
@@ -408,55 +493,122 @@ impl Silver {
 
     fn found(&mut self, h: &Hit, mut or: Vec<usize>, at: u64) {
         let (Hit { chart, x, y, turn: up, .. }, c) = (*h, &CHARTS[h.chart]);
-        let turn = (up + self.facing) % 360.0;
-        let here = Seen { chart, x, y, at };
         if let ((around, everywhere), Some(l)) = (std::mem::take(&mut self.tries), self.last) && around > 0 {
             log(&format!("found again after {:.1} s and {:.0} m, looked {around} times around and {everywhere} times everywhere", at.saturating_sub(l.at.max(self.lost)) as f64 / 1000.0, buoy::far(l.x - x, l.y - y)));
         }
-        (self.last, self.following, self.away, self.fails, self.again, self.wait, self.moved) = (Some(here), true, false, 0, 0, 0, 0);
+        if let Some(((a, b), long, begun)) = self.carried.take() { log(&format!("found {:.1} m beside where the way through the building ended, {long:.0} m and {:.0} s from its door", buoy::far(a - x, b - y), at.saturating_sub(begun) as f64 / 1000.0)); }
+        (self.inside, self.settled) = (None, false);
+        (self.last, self.following, self.away, self.fails, self.again, self.wait, self.moved) = (Some(Seen { chart, x, y, at }), true, false, 0, 0, 0, 0);
         self.fixed = if apart(up, 0.0) < 0.2 { self.fixed + 1 } else { 0 };
         if let Some(px) = self.colours.take().filter(|_| chart == 0) { self.looked = at; self.signs(at, (x, y), up, &px); }
         or.sort();
+        self.tell(Seen { chart, x, y, at }, up, or, h.score, c.sight);
+    }
+
+    /// Where he is, to all others. `sight`: metres in a pixel of the minimap now.
+    fn tell(&mut self, here: Seen, up: f32, or: Vec<usize>, sure: f32, sight: f64) {
+        let (Seen { chart, x, y, .. }, c) = (here, &CHARTS[here.chart]);
+        let turn = (up + self.facing) % 360.0;
         if self.told.as_ref().is_some_and(|(t, was, top, o)| t.chart == chart && *o == or && buoy::far(t.x - x, t.y - y) < 0.05 && apart(*was, turn) < 0.5 && apart(*top, up) < 0.2) { return }
         let round = |v: f64| (v * 100.0).round() / 100.0;
         let or_charts: Vec<&str> = or.iter().map(|i| CHARTS[*i].name).collect();
         self.told = Some((here, turn, up, or));
-        let fact = json::json!({ "chart": c.name, "floor": c.floor, "or": or_charts, "x": round(x), "y": round(y), "turn": round(turn as f64), "sure": round(h.score as f64) });
+        let fact = json::json!({ "chart": c.name, "floor": c.floor, "or": or_charts, "x": round(x), "y": round(y), "turn": round(turn as f64), "sure": round(sure as f64) });
         if let Err(e) = facts::publish("position@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
-        let (dx, dy) = c.aside(up);
-        overlay::view("minimap", c.name, self.minimap.disc(), true, Point { x: x - dx, y: y - dy }, c.sight * 1440.0 / self.minimap.size as f64, up);
+        let (dx, dy) = turned((ASIDE.0 * sight, ASIDE.1 * sight), up);
+        overlay::view("minimap", c.name, self.minimap.disc(), true, Point { x: x - dx, y: y - dy }, sight * 1440.0 / self.minimap.size as f64, up);
     }
 
     fn signs(&mut self, now: u64, at: (f64, f64), up: f32, px: &[u8]) {
-        let Some(new) = self.signs.look(now, at, (HALF + ASIDE.0, HALF + ASIDE.1), CHARTS[0].sight, up, px) else { return };
-        if self.known.look(now, at, CHARTS[0].sight, self.signs.sure()) {
-            if let Err(e) = store::set(KNOWN, Some(self.known.bits())) { log(&format!("{KNOWN}: {e}")); }
-            self.ground();
+        let Some((new, ground)) = self.his.look(now, at, (HALF + ASIDE.0, HALF + ASIDE.1), CHARTS[0].sight, up, px) else { return };
+        for l in self.his.signs.held.drain(..) { log(&l); }
+        if now >= self.told_signs.0 + 60_000 {
+            let text = self.his.signs.told();
+            if text != self.told_signs.1 { log(&text); }
+            self.told_signs = (now, text);
         }
-        if !new { return }
-        let empty = self.signs.empty().to_string();
-        if store::get(EMPTY).as_deref() != Some(empty.as_bytes()) && let Err(e) = store::set(EMPTY, Some(empty.as_bytes())) { log(&format!("{EMPTY}: {e}")); }
-        let shown = self.signs.shown().to_string();
-        if store::get(SHOWN).as_deref() != Some(shown.as_bytes()) && let Err(e) = store::set(SHOWN, Some(shown.as_bytes())) { log(&format!("{SHOWN}: {e}")); }
-        if let Err(e) = facts::publish("taken@1", Some(&self.signs.fact().to_string()), false) { log(&format!("publish: {e}")); }
+        if ground { self.ground(); }
+        if !new && !ground { return }
+        if self.his.open() { self.put_by(); } else { self.is_his(); }
+        put(SHOWN, Some(self.his.signs.shown().to_string().as_bytes()));
+        self.taken();
     }
 
-    fn ground(&self) { if let Err(e) = facts::publish("known@1", Some(&self.known.fact(CHARTS[0].name, &self.signs.kinds()).to_string()), false) { log(&format!("publish: {e}")); } }
+    /// The world was entered. Where no number was ever read there is only one who can play.
+    fn unsure(&mut self) {
+        if buoy::playing().1 { return }
+        // Nobody was read since the last time: he may be another one than now, but not where there was never another. Even then it is kept as
+        // that one's only once he is read.
+        self.his.enters(who::alone(&self.account) && !self.who.other());
+        self.put_by();
+        // No news about him who plays now.
+        if !self.said.is_empty() && self.his.fact().to_string() != self.said { self.take_back(); self.ground(); }
+        self.taken();
+    }
+    /// The number is another one than before: from now on another may play, or he has since the world was entered.
+    fn other_number(&mut self) {
+        if buoy::playing().1 { return }
+        if !self.his.open() { self.his.hold(); }
+        self.put_by();
+    }
+    /// His number was read, or he has changed something in the window.
+    fn whose(&mut self) {
+        let (account, sure) = buoy::playing();
+        if account == self.account { if sure && self.his.open() { self.settle(None); } return }
+        who::several();
+        let other = (empty(&account), known(&account));
+        self.account = account;
+        self.settle(Some(other));
+        // Entered again before this was heard.
+        if !sure { self.unsure(); }
+    }
+    fn settle(&mut self, other: Option<(BTreeSet<String>, Known)>) {
+        let another = other.is_some();
+        self.his.settle(other);
+        self.is_his();
+        if another {
+            self.take_back();
+            self.ground();
+        }
+        self.taken();
+    }
+
+    /// What was seen is certainly his.
+    fn is_his(&self) {
+        let (empty, known) = self.his.kept(false);
+        keep(&self.account, Some((&empty, known)));
+        keep(WAITS, None);
+    }
+    fn put_by(&self) {
+        let (empty, known) = self.his.kept(self.who.other());
+        keep(WAITS, Some((&empty, known)));
+    }
+    /// Whoever goes by it hears that what is said next is about somebody else.
+    fn take_back(&mut self) { say("taken@1", None); self.said.clear(); }
+    fn taken(&mut self) {
+        let new = self.his.fact().to_string();
+        if new != self.said { say("taken@1", Some(&new)); self.said = new; }
+    }
+    fn ground(&self) { say("known@1", Some(&self.his.known.fact(CHARTS[0].name, &self.his.signs.kinds()).to_string())); }
 
     /// The list itself is a file; the fact changes with it.
     fn places(&mut self) {
         let scripts: Vec<_> = SCRIPTS.iter().map(|f| store::file(f)).collect();
-        let made = scripts.into_iter().collect::<Result<Vec<_>, _>>().and_then(|s| { let s = [&s[0], &s[1], &s[2]].map(|b| String::from_utf8_lossy(b)); places::make(&s[0], &s[1], &s[2], touch()) });
+        let made = scripts.into_iter().collect::<Result<Vec<_>, _>>().and_then(|s| {
+            let s = [&s[0], &s[1], &s[2]].map(|b| String::from_utf8_lossy(b));
+            places::make(&s[0], &s[1], &s[2], touch()).inspect_err(|_| for (f, bad) in SCRIPTS.iter().zip(places::broken(&s[0], &s[1], &s[2])) { if bad { store::spoilt(f); } })
+        });
         let made = match made { Ok(m) => m, Err(e) => return log(&format!("{PLACES}: {e}")) };
+        for l in &made.left { log(l); }
         for (name, of) in [(PHOTOS, &made.photos), (PLACES, &made.places)] { if let Err(e) = store::set(name, Some(of.as_bytes())) { return log(&format!("{name}: {e}")) } }
         let list = made.places.into_bytes();
         let version = list.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
         let fact = json::json!({ "file": PLACES, "version": format!("{version:016x}") });
+        let shown = store::get(SHOWN).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
+        // Before the places, on which others begin: what is said here is what was known before, not what he does now.
+        match json::from_slice(&list) { Ok(all) => { self.his.places(|empty| Signs::read(&all, &shown, &json::json!(empty))); self.taken(); self.ground(); } Err(e) => log(&format!("{PLACES}: {e}")) }
         if let Err(e) = facts::publish("photos@1", (!made.photos.is_empty()).then_some("{}"), false) { log(&format!("publish: {e}")); }
         if let Err(e) = facts::publish("places@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
-        let shown = store::get(SHOWN).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
-        let empty = store::get(EMPTY).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
-        match json::from_slice(&list) { Ok(all) => { self.signs = Signs::read(&all, &shown, &empty); self.ground(); } Err(e) => log(&format!("{PLACES}: {e}")) }
     }
 
     fn unknown(&mut self) {
@@ -466,6 +618,16 @@ impl Silver {
         if let Err(e) = facts::publish("position@1", None, false) { log(&format!("publish: {e}")); }
         overlay::end_view("minimap");
     }
+}
+
+fn say(name: &str, fact: Option<&str>) { if let Err(e) = facts::publish(name, fact, false) { log(&format!("publish: {e}")); } }
+fn put(name: &str, v: Option<&[u8]>) { if let Err(e) = store::set(name, v) { log(&format!("{name}: {e}")); } }
+/// What is kept of an account: the places without a sign, and the ground.
+fn empty(account: &str) -> BTreeSet<String> { store::get(&who::own(EMPTY, account)).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default() }
+fn known(account: &str) -> Known { Known::read(store::get(&who::own(KNOWN, account))) }
+fn keep(account: &str, of: Option<(&json::Value, &[u8])>) {
+    put(&who::own(EMPTY, account), of.map(|o| o.0.to_string()).as_deref().map(str::as_bytes));
+    put(&who::own(KNOWN, account), of.map(|o| o.1));
 }
 
 fn places(id: &str, kind: usize) -> Vec<Hit> {

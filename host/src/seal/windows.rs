@@ -36,6 +36,14 @@ pub fn sign(who: &Secret, text: &[u8]) -> Result<Vec<u8>, String> {
     if n == 64 { Ok(seal) } else { Err(format!("a seal of {n} bytes")) }
 }
 
+/// Numbers that nobody can guess.
+pub fn random() -> Result<[u8; 32], String> {
+    let mut b = [0; 32];
+    // SAFETY: a plain call.
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().map_err(|e| e.message())?;
+    Ok(b)
+}
+
 pub fn new() -> Result<Secret, String> {
     let (mut k, mut blob, mut n) = (BCRYPT_KEY_HANDLE::default(), [0u8; 104], 0);
     // SAFETY: plain calls; the key is destroyed by its owner below.

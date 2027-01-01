@@ -1,14 +1,15 @@
 id = "every"
 name = "全部"
 version = "0.1.0"
-interface = "0.3.12"
+interface = "0.3.15"
 author = "buoy"
 home = "https://example.org"
 about = "全部用一遍"
 tags = ["tool"]
 
 needs = ["position@1"]
-gives = ["items@1"]
+uses = ["route@1"]
+gives = ["items@1", "collected@1"]
 awake-on = ["*:walking", "city:sign"]
 
 [[key]]

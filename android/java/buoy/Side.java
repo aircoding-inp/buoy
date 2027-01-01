@@ -60,7 +60,6 @@ public final class Side {
     static native void finger(int how, float x, float y);
     /** Calls `close` while nobody reads a picture. */
     static native void unread();
-    static native byte[] mark(int side);
 
     static synchronized void start(Context c) {
         if (app != null) return;
@@ -116,7 +115,9 @@ public final class Side {
                     int is = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
                     if (is == PackageInstaller.STATUS_PENDING_USER_ACTION) { Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT); if (ask != null) app.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; }
                     app.unregisterReceiver(this);
-                    if (is != PackageInstaller.STATUS_SUCCESS && is != PackageInstaller.STATUS_FAILURE_ABORTED) Main.say(new Exception("安装失败：" + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+                    if (is == PackageInstaller.STATUS_SUCCESS || is == PackageInstaller.STATUS_FAILURE_ABORTED) return;
+                    // Android's own words go into the log.
+                    try { heard(new org.json.JSONObject().put("do", "say").put("text", "没装上，重新点「更新」").put("why", "not installed, status " + is + ": " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); }
                 }
             };
             if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(told, new IntentFilter(done), Context.RECEIVER_NOT_EXPORTED); else app.registerReceiver(told, new IntentFilter(done));
@@ -124,6 +125,9 @@ public final class Side {
             s.commit(PendingIntent.getBroadcast(app, 0, new Intent(done).setPackage(app.getPackageName()), PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0)).getIntentSender());
         }
     }
+
+    /** Whether each byte costs something here, or there is an end to them. */
+    static boolean costly() { return ((android.net.ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE)).isActiveNetworkMetered(); }
 
     /** ECDSA on P-256 over SHA-256. The key is x and y, the seal r and s, each of 32 bytes. */
     static boolean holds(byte[] who, byte[] text, byte[] seal) throws Exception {
@@ -155,10 +159,19 @@ public final class Side {
         a.c.setRequestProperty("User-Agent", "");
         return a;
     }
-    /** With a POST also when there is nothing to send along. Android asks for it packed by itself, and then tells no length. */
-    static Object ask(String url, boolean post, String body, String name, int silent) throws Exception {
+    private static void say(Asked a, String body) throws Exception {
+        if (body.isEmpty()) return;
+        byte[] all = body.getBytes(StandardCharsets.UTF_8);
+        a.c.setDoOutput(true);
+        a.c.setRequestProperty("Content-Type", "application/json");
+        a.c.setFixedLengthStreamingMode(all.length);
+        try (OutputStream o = a.c.getOutputStream()) { o.write(all); }
+    }
+    /** With a POST also when there is nothing to send along; `from` is where the rest of the file begins. Android asks for it packed by itself, and then tells no length, but never for a rest. */
+    static Object ask(String url, boolean post, String body, String name, long from, int silent) throws Exception {
         Asked a = to(url, silent);
         if (!name.isEmpty()) a.c.setRequestProperty("User-Agent", name);
+        if (from > 0) a.c.setRequestProperty("Range", "bytes=" + from + "-");
         if (post) {
             a.c.setRequestMethod("POST");
             a.c.setDoOutput(true);
@@ -166,12 +179,15 @@ public final class Side {
             try (OutputStream o = a.c.getOutputStream()) { o.write(body.getBytes(StandardCharsets.UTF_8)); }
         }
         int code = a.c.getResponseCode();
-        if (code != HttpURLConnection.HTTP_OK) { a.c.disconnect(); throw new Exception("the server answers " + code); }
+        if (code != HttpURLConnection.HTTP_OK && !(from > 0 && code == HttpURLConnection.HTTP_PARTIAL)) { a.c.disconnect(); throw new Exception("the server answers " + code); }
         String kind = a.c.getContentType();
         if (kind != null && kind.trim().toLowerCase().startsWith("text/html")) { a.c.disconnect(); throw new Exception("the server answers with a web page"); }
         a.from = a.c.getInputStream();
         return a;
     }
+    /** Asks for this; `answer` gives the status, whatever it is, `sent_on` where to it sends us, and `more` what it says. */
+    static Object open(String url, String body, int silent) throws Exception { Asked a = to(url, silent); say(a, body); return a; }
+    static String sent_on(Object o) { String to = ((Asked) o).c.getHeaderField("Location"); return to == null ? "" : to; }
     /** Hands over a zip of this length, by `put`, and gives the status and the answer, whatever it is. */
     static Object give(String url, String ticket, int length, int silent, int answer) throws Exception {
         Asked a = to(url, silent);
@@ -186,12 +202,14 @@ public final class Side {
     static void put(Object o, byte[] part) throws Exception { OutputStream i = ((Asked) o).into; i.write(part); i.flush(); }
     static int answer(Object o) throws Exception {
         Asked a = (Asked) o;
-        a.into.close();
+        if (a.into != null) a.into.close();
         int code = a.c.getResponseCode();
         a.from = code < 400 ? a.c.getInputStream() : a.c.getErrorStream();
         if (a.from == null) a.from = new java.io.ByteArrayInputStream(new byte[0]);
         return code;
     }
+    /** Which part of the file this is; empty if it is all of it. */
+    static String range(Object o) throws Exception { HttpsURLConnection c = ((Asked) o).c; String r = c.getHeaderField("Content-Range"); return c.getResponseCode() == HttpURLConnection.HTTP_PARTIAL ? r == null ? "none" : r : ""; }
     static String long_(Object o) { long n = ((Asked) o).c.getContentLengthLong(); return n < 0 ? "" : Long.toString(n); }
     static byte[] more(Object o) throws Exception { Asked a = (Asked) o; int n = a.from.read(a.part); return n <= 0 ? new byte[0] : Arrays.copyOf(a.part, n); }
     static void leave(Object o) { ((Asked) o).c.disconnect(); }

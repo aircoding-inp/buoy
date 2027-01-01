@@ -25,6 +25,8 @@ impl<'de> Deserialize<'de> for Ordered {
 pub struct File {
     pub format: String, pub map: Value, pub entities: Value, pub entity_extra: Value, pub ref_sets: Value, pub spots: Ordered, pub assets: Vec<Value>,
     pub explore_areas: Value, pub explore_sections: Value, pub explore_items: Value, pub explore_points: Value, i18n: Texts,
+    /// `layers`: what does not lie on the ground, by its number among all spots. `terrain`: how high that is, by scene. `places`: names on the map.
+    #[serde(default)] pub layers: Value, #[serde(default)] pub terrain: Value, #[serde(default)] pub places: Value, #[serde(default)] pub categories: Value,
 }
 #[derive(serde::Deserialize)]
 struct Texts { text: Value }
@@ -67,8 +69,17 @@ impl File {
         of(s).unwrap_or_else(|| s.to_string())
     }
     pub fn family(&self, s: &crate::Spot) -> &str { &self.spots.0[s.family].0 }
-    /// Whether that area has a name of its own.
-    pub fn named(&self, id: u64) -> bool { self.map["areas"].as_array().into_iter().flatten().any(|a| a["id"] == id && !self.text(&a["name"]).is_empty()) }
+    /// What an area is called; nothing if it has no name of its own.
+    pub fn area(&self, id: u64) -> String { self.map["areas"].as_array().into_iter().flatten().find(|a| a["id"] == id).map_or(String::new(), |a| self.text(&a["name"])) }
+    fn category(&self, family: &str) -> Option<&Value> { self.categories.as_array()?.iter().find(|c| c["key"] == family) }
+    /// What the site calls a family of spots, or a part of it that has a name of its own.
+    pub fn called(&self, family: &str, part: &str) -> String {
+        let c = self.category(family);
+        let own = c.and_then(|c| c["subs"].as_array()?.iter().find(|s| s["key"] == part)).or(c).map_or(String::new(), |c| self.text(&c["name"]));
+        if own.is_empty() { family.into() } else { own }
+    }
+    /// Whether each of them is there only once.
+    pub fn once(&self, family: &str) -> bool { self.category(family).is_some_and(|c| c["once"].as_u64().is_some_and(|n| n > 0) || c["once"] == true) }
     /// The address of a picture below that of the icons, from its name in the game: the site has left out what all have in common.
     pub fn icon(&self, n: &Value) -> Option<String> {
         let path = self.assets.get(n.as_u64()? as usize)?.as_str()?;

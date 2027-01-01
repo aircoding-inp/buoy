@@ -84,7 +84,7 @@ public final class Guide extends Service {
         // A game that is only just starting is not seen at once either.
         if (t - other < 6000) return;
         said = true;
-        MAIN.post(() -> Toast.makeText(this, "共享的不是游戏，请结束后重新开始", Toast.LENGTH_LONG).show());
+        MAIN.post(() -> Toast.makeText(this, "共享的不是游戏，回到 Buoy 重新点「开始指引」", Toast.LENGTH_LONG).show());
     }
     /** Android does not tell what the player chose. Our button is always there while the game is in front: a picture without it is of the game alone. */
     private void look(ByteBuffer b, int row, int w, int h) {

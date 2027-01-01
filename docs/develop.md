@@ -10,7 +10,7 @@
 | [plugins/](../plugins/) | 各个游戏、全收集指引、写插件用的库、样板、例子 |
 | [interface/](../interface/) | 插件接口、名字表、插件清单、外观 |
 | [android/](../android/) | 安卓版，和电脑版共用 `host/` |
-| [shop/games.toml](../shop/games.toml) | 插件广场里列出的游戏 |
+| [shop/games.toml](../shop/games.toml) | 能下载的游戏和它们的插件 |
 | [tools/framecheck/](../tools/framecheck/) | 测叠加层和截图会不会让游戏变卡 |
 
 [plan.md](plan.md) 是方案和性能实测，[interface-notes.md](interface-notes.md) 是写主程序时要顾到的。

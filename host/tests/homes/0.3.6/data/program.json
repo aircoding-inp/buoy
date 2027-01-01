@@ -1,0 +1,41 @@
+{
+  "game": "silver",
+  "games": {
+    "silver": {
+      "off": [
+        "every"
+      ],
+      "fetch": {},
+      "last": 0,
+      "home": [
+        [
+          "全收集指引",
+          5.0,
+          "未收集"
+        ]
+      ],
+      "ground": "art"
+    },
+    "wuwa": {
+      "off": [],
+      "fetch": {},
+      "last": 0,
+      "home": [
+        [
+          "全收集指引",
+          4.0,
+          "未收集"
+        ],
+        [
+          "全部",
+          1.0,
+          "n"
+        ]
+      ],
+      "ground": "none"
+    }
+  },
+  "quiet": true,
+  "looked": 0,
+  "read": []
+}

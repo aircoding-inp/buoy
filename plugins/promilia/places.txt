@@ -1,1 +1,1 @@
-map.json	data/map.json?plain
+map.json	data/map.json?buoy=1

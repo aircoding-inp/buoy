@@ -28,6 +28,13 @@ pub fn load() -> (u64, u64) {
     (time_of(libc::CLOCK_PROCESS_CPUTIME_ID) / 1_000_000, pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64)
 }
 
+/// How many bytes can still be written where this folder lies.
+pub fn free(at: &Path) -> Option<u64> {
+    let at = std::ffi::CString::new(at.to_str()?).ok()?;
+    // SAFETY: a name that ends, and a place to write to.
+    unsafe { let mut s = std::mem::zeroed::<libc::statvfs>(); (libc::statvfs(at.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64) }
+}
+
 /// A fault that is not Rust's belongs to Java's own handlers; Android says at the next start why the last run ended, see `about`.
 pub fn on_crash(_: &'static AtomicIsize) {}
 
@@ -47,3 +54,6 @@ pub fn append(at: &Path) -> std::io::Result<File> { let f = OpenOptions::new().a
 /// Whether it is being written now.
 pub fn appended(at: &Path) -> bool { OpenOptions::new().append(true).open(at).is_ok_and(|f| f.try_lock().is_err()) }
 pub fn number_of(f: &File) -> isize { std::os::fd::AsRawFd::as_raw_fd(f) as isize }
+/// Android lets no other program into this one's folder, and makes no copy of it elsewhere (`allowBackup`).
+pub fn lock(b: &[u8]) -> Result<Vec<u8>, String> { Ok(b.to_vec()) }
+pub fn unlock(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }

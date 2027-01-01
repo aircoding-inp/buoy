@@ -1,7 +1,7 @@
 id = "nte"
 name = "异环"
-version = "0.1.1"
-interface = "0.3.11"
+version = "0.1.3"
+interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
 
@@ -78,8 +78,8 @@ from = [
 ]
 list = "photos.txt"
 
-# What the map above does not have yet: 泊暮区 and the island in the east. From the same authors, but THIS REPOSITORY HAS NO LICENCE: not to be
-# published before the owner has decided. To leave it out take away these two sources and `NEW` in src/ground.rs.
+# What the map above does not have yet: 泊暮区, the hills at its side of the city and the island in the east. From the same authors, but THIS
+# REPOSITORY HAS NO LICENCE: not to be published before the owner has decided. To leave it out take away these two sources and `NEW` in src/ground.rs.
 [[data]]
 id = "new-small"
 name = "地图"
@@ -102,3 +102,52 @@ from = [
     "https://raw.githubusercontent.com/Maa-NTE/MapSource/a079e2848e08523d25189f7fa040515d101db8d2/tiles",
 ]
 list = "new-large.txt"
+
+# 沃伦大陆: its six maps, their places and icons, from MaaNTE-999 (https://github.com/Maa-NTE/MaaNTE-999, AGPL-3.0) by the same authors, who took
+# the places out of the game's own tables. The plugin makes all four lists; they are empty with `OPEN` in src/warren.rs set to false.
+[[data]]
+id = "warren"
+name = "点位"
+from = [
+    "https://cdn.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+]
+list = "warren.txt"
+
+[[data]]
+id = "warren-small"
+name = "地图"
+from = [
+    "https://cdn.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+]
+list = "warren-small.txt"
+
+[[data]]
+id = "warren-large"
+name = "地图"
+from = [
+    "https://cdn.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+]
+list = "warren-large.txt"
+
+[[data]]
+id = "warren-icons"
+name = "图标"
+from = [
+    "https://cdn.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+]
+list = "warren-icons.txt"
+
+[lines]
+taken = "谕石"

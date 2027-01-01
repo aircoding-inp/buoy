@@ -1,7 +1,7 @@
 id = "nikki"
 name = "无限暖暖"
-version = "0.1.4"
-interface = "0.3.11"
+version = "0.1.6"
+interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1", "count@1"]
 
@@ -26,6 +26,13 @@ from = "https://myl-api.nuanpaper.com/v1/strategy/map"
 list = "places.txt"
 whole = true
 live = true
+
+# The same for maps that came into the game after places.txt was written. The plugin makes the list.
+[[data]]
+id = "more"
+name = "地图"
+from = "https://myl-api.nuanpaper.com/v1/strategy/map"
+list = "more.txt"
 
 [[data]]
 id = "small"
@@ -58,3 +65,6 @@ id = "photos"
 name = "实景照片"
 from = "https://material.papegames.com"
 list = "photos.txt"
+
+[lines]
+taken = "奇想星、灵感露珠、宝箱"

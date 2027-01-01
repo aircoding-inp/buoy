@@ -1,0 +1,57 @@
+id = "every"
+name = "全部"
+version = "0.1.0"
+interface = "0.3.14"
+author = "buoy"
+home = "https://example.org"
+about = "全部用一遍"
+tags = ["tool"]
+
+needs = ["position@1"]
+uses = ["route@1"]
+gives = ["items@1"]
+awake-on = ["*:walking", "city:sign"]
+
+[[key]]
+id = "go"
+name = "go"
+default = "F8"
+
+[[key]]
+id = "there"
+name = "there"
+default = "F7"
+with = "position@1"
+
+[[setting]]
+id = "word"
+name = "word"
+default = "a"
+
+[[panel]]
+id = "p"
+name = "panel"
+
+[[screen]]
+id = "sign"
+looks = [{ at = ["top-left", 0.1, 0.1, 0.2, 0.2], file = "sign.png", score = 0.8 }]
+
+[[screen]]
+id = "listed"
+fact = "items@1"
+
+[[data]]
+id = "d"
+from = "https://example.org/d"
+list = "files.txt"
+
+[[data]]
+id = "e"
+from = "https://example.org/e"
+list = "files.txt"
+live = true
+when = ["word", "c"]
+
+[game]
+id = "city"
+window = { class = "City", title = ["City"] }
