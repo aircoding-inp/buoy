@@ -1,0 +1,63 @@
+id = "collect"
+name = "全收集指引"
+version = "0.2.19"
+interface = "0.3.16"
+
+needs = ["position@1", "places@1"]
+uses = ["taken@1", "known@1", "count@1", "map@1", "route@1", "ways@1", "loading@1"]
+gives = ["collected@1", "led@1", "collect.leads@1"]
+awake-on = ["*:walking", "*:map"]
+
+[[key]]
+id = "collect"
+name = "标为已收集"
+default = "Alt+C"
+
+[[key]]
+id = "later"
+name = "稍后再去"
+default = "Alt+X"
+
+[[key]]
+id = "undo"
+name = "撤销上次操作"
+default = "Alt+B"
+
+[[key]]
+id = "next"
+name = "下一步走法"
+default = "Alt+K"
+with = "ways@1"
+
+[[key]]
+id = "lock"
+name = "锁定路线"
+default = "Alt+T"
+
+[[key]]
+id = "guide"
+name = "开始指引"
+default = "Alt+G"
+while = ["collect.leads@1", "暂停指引"]
+
+[[key]]
+id = "veil"
+name = "显示迷雾"
+default = "Alt+N"
+with = "known@1"
+
+[[panel]]
+id = "guide"
+name = "指引"
+
+[[panel]]
+id = "photo"
+name = "提示"
+
+[[setting]]
+id = "taken"
+name = "自动标为已收集"
+line = "能认出{says}，没标上的按 {key:collect}"
+line-phone = "能认出{says}，没标上的点「标为已收集」"
+default = true
+
