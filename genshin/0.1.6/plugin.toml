@@ -1,0 +1,122 @@
+id = "genshin"
+name = "原神"
+version = "0.1.6"
+interface = "0.3.15"
+
+gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1"]
+
+[game]
+id = "genshin"
+skin = "skin.toml"
+window = { class = "UnityWndClass", title = ["原神", "Genshin Impact"], apps = ["com.miHoYo.Yuanshen", "com.miHoYo.GenshinImpact"] }
+# Narrower than elsewhere: beside the team's pictures stands the player's own name, up to 14 letters to the left.
+photo = ["middle", -0.42, -0.31, 0.82, 0.62]
+
+[[screen]]
+id = "walking"
+fact = "walking@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Its places change without notice; its pictures have a version in their address.
+[[data]]
+id = "places"
+name = "地图"
+from = ["https://waf-api-takumi.mihoyo.com/common/map_user/ys_obc", "https://sg-public-api-static.hoyolab.com/common/map_user/ys_obc"]
+list = "places.txt"
+whole = true
+live = true
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://act-webstatic.mihoyo.com/ys-map-op/map"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://act-webstatic.mihoyo.com/ys-map-op/map"
+list = "large.txt"
+
+# The halls and caves, on two servers of the makers.
+[[data]]
+id = "floors"
+name = "地图"
+from = "https://act-upload.mihoyo.com"
+list = "floors.txt"
+whole = true
+
+[[data]]
+id = "floors-old"
+name = "地图"
+from = "https://uploadstatic.mihoyo.com"
+list = "floors-old.txt"
+whole = true
+
+[[data]]
+id = "floors-large"
+name = "地图"
+from = "https://act-upload.mihoyo.com"
+list = "floors-large.txt"
+
+[[data]]
+id = "floors-large-old"
+name = "地图"
+from = "https://uploadstatic.mihoyo.com"
+list = "floors-large-old.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://uploadstatic.mihoyo.com"
+list = "icons.txt"
+
+[[data]]
+id = "icons-new"
+name = "图标"
+from = "https://act-upload.mihoyo.com"
+list = "icons-new.txt"
+
+# Each when it is first needed; the plugin makes the lists. One server for all of them, under three names.
+[[data]]
+id = "photos"
+name = "实景照片"
+from = "https://uploadstatic.mihoyo.com"
+list = "photos.txt"
+
+[[data]]
+id = "photos-new"
+name = "实景照片"
+from = "https://act-upload.mihoyo.com"
+list = "photos-new.txt"
+
+[[data]]
+id = "photos-old"
+name = "实景照片"
+from = "https://webstatic.mihoyo.com"
+list = "photos-old.txt"
+
+# What the official map says about each place: it gives that for one place at a time only, and kxxoling has put it together
+# (https://github.com/kxxoling/genshin-map-data, MIT; the words are miHoYo's). Each player fetches it from there, always the same version.
+[[data]]
+id = "said"
+name = "点位说明"
+from = [
+    "https://cdn.jsdelivr.net/gh/kxxoling/genshin-map-data@39b5d9313b177fc7ba65f02fcf124e64082755f6",
+    "https://gcore.jsdelivr.net/gh/kxxoling/genshin-map-data@39b5d9313b177fc7ba65f02fcf124e64082755f6",
+    "https://fastly.jsdelivr.net/gh/kxxoling/genshin-map-data@39b5d9313b177fc7ba65f02fcf124e64082755f6",
+    "https://raw.githubusercontent.com/kxxoling/genshin-map-data/39b5d9313b177fc7ba65f02fcf124e64082755f6",
+]
+list = "said.txt"
+whole = true
+spare = true
+
+[lines]
+taken = "神瞳"
+
+[lines-phone]
+taken = ""

@@ -6,6 +6,8 @@ The licence in LICENSE.md covers this repository. It does not cover what is not 
 
 ## Work of others
 
+The page of the window carries parts of the fonts Noto Sans SC and Noto Serif SC, Copyright Adobe, under the SIL Open Font License 1.1 in `host/ui/fonts/OFL.txt`.
+
 Where the minimap of 无限暖暖 stands and how many metres it shows are two measurements taken from [Whimbox](https://github.com/nikkigallery/Whimbox).
 
 The tables in `plugins/silver/src/tables` are facts about the game, worded anew and checked on 2026-12-23 against [SilverPalace_Data](https://github.com/alt3ri/SilverPalace_Data), [silverpalace.gg](https://silverpalace.gg/map/), [spcompanion.com](https://spcompanion.com/map/), [sp.encore.moe](https://sp.encore.moe/map), [gmtreks.com](https://gmtreks.com/silver-palace/map/silver-palace), [silvernia.dev](https://silvernia.dev/map/), [Byeolji](https://github.com/juan-hong/Byeolji) and [svinoponos](https://github.com/gtkdmg/svinoponos). These keep their rights to their own data and text.

@@ -1,0 +1,5 @@
+id = "endfield-collect"
+name = "全收集指引"
+version = "0.4.0"
+interface = "0.3.15"
+parts = ["endfield", "collect"]

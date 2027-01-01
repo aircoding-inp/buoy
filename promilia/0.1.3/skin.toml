@@ -1,0 +1,35 @@
+# Like the game's own windows: deep blue green, round, cream letters, and the gold of its stars.
+[plate]
+fill = "#16303ae0"
+corner = 12
+[text]
+color = "#f1ead6"
+[title]
+font = ["Noto Sans SC", "Microsoft YaHei UI"]
+weight = 700
+color = "#fff8e4"
+[note]
+color = "#bccac4"
+[number]
+color = "#f6c766"
+weight = 700
+[arrow]
+color = "#f6c766"
+[pick]
+color = "#ffe6a6"
+[path]
+color = "#ffe6a6"
+[next]
+fill = "#16303ae8"
+color = "#ffe6a6"
+[way]
+fill = "#16303ae8"
+color = "#7fe0d8"
+
+[window]
+title = ["Noto Serif SC", "STZhongsong", "SimSun"]
+color = "#fff8e4"
+accent = "#ff9fd2"
+shade = "#1c1244"
+sky = "#3f7f86"
+ground = "#1f3f45"
