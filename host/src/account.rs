@@ -16,6 +16,8 @@ const ROUNDS: u32 = 600_000;
 const LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 /// The shortest password.
 pub const SHORT: usize = 8;
+/// What he asks for himself is said three times before he hears that nothing answers: so long it waits before the second and the third, in milliseconds.
+const AGAIN_MS: [u64; 2] = [1000, 3000];
 /// A record opened is no larger than this.
 const LARGE: u64 = 64 << 20;
 
@@ -94,8 +96,23 @@ fn locks(me: &str, vault: &str, word: &str) -> Result<(Value, String), String> {
 /// One order, and why it was not taken.
 pub fn one(net: &dyn Net, to: &str, me: &str, key: &str, what: &str, mut o: Value) -> Result<Value, String> {
     o["do"] = json!(what);
-    let a = write(net, to, me, key, &[o]).map_err(|_| "away".to_string())?.pop().ok_or("away")?;
+    heard(write(net, to, me, key, &[o]))
+}
+fn heard(a: Result<Vec<Value>, String>) -> Result<Value, String> {
+    let a = a.map_err(|_| "away".to_string())?.pop().ok_or("away")?;
     if a["ok"] == 1 { Ok(a) } else { Err(a["why"].as_str().unwrap_or("?").into()) }
+}
+/// An order that he stands waiting for, said again where nothing answered or the service stumbled; not where it said no. Whether it was said
+/// more than once: then an earlier one may have arrived with only its answer lost.
+fn waited(net: &dyn Net, to: &str, me: &str, key: &str, what: &str, mut o: Value) -> (Result<Value, String>, bool) {
+    o["do"] = json!(what);
+    for (n, ms) in AGAIN_MS.iter().enumerate() {
+        match write(net, to, me, key, std::slice::from_ref(&o)) {
+            Err(e) if !e.starts_with("the server answers 4") => std::thread::sleep(std::time::Duration::from_millis(*ms)),
+            a => return (heard(a), n > 0),
+        }
+    }
+    (heard(write(net, to, me, key, &[o])), true)
 }
 fn text(v: &Value, k: &str) -> Result<String, String> { v[k].as_str().filter(|t| t.len() == 64).map(String::from).ok_or("away".into()) }
 
@@ -104,28 +121,37 @@ pub fn join(net: &dyn Net, to: &str, me: &str, user: &str, name: &str, word: &st
     let (vault, name) = (hex(&random()?), plain(name, 20));
     let (mut o, spare) = locks(me, &vault, word)?;
     (o["user"], o["name"]) = (json!(user), json!(name));
-    let a = one(net, to, me, "", "join", o)?;
+    let a = match waited(net, to, me, "", "join", o) {
+        // An earlier one arrived: he is registered, by this very password, and the words made here are those that lie there. The service then
+        // asks this number for the key that the lost answer had.
+        (Err(e), true) if e == "key" || e == "has" => return enter(net, to, user, word, false).ok().filter(|i| i.me == me && i.vault == vault).map(|i| (i, spare)).ok_or(e),
+        (a, _) => a?,
+    };
     Ok((In { me: me.into(), key: text(&a, "key")?, vault, user: user.into(), name, until: a["until"].as_u64().unwrap_or(0) }, spare))
 }
 /// He signs in, by his password or by the words for who forgot it.
 pub fn enter(net: &dyn Net, to: &str, user: &str, word: &str, spare: bool) -> Result<In, String> {
     // Whoever asks is nobody yet.
     let me = hex(&random()?);
-    let salt = one(net, to, &me, "", "enter", json!({ "user": user }))?["salt"].as_str().ok_or("away")?.to_string();
+    let salt = waited(net, to, &me, "", "enter", json!({ "user": user })).0?["salt"].as_str().ok_or("away")?.to_string();
     let (proof, key) = halves(&if spare { bare(word) } else { word.into() }, &salt);
-    let a = one(net, to, &me, "", "enter", json!({ "user": user, if spare { "spare" } else { "proof" }: proof }))?;
+    let a = waited(net, to, &me, "", "enter", json!({ "user": user, if spare { "spare" } else { "proof" }: proof })).0?;
     let both = a["box"].as_str().and_then(unhex).and_then(|b| opened(&key, &b)).filter(|b| b.len() == 64).ok_or("word")?;
     Ok(In { me: hex(&both[..32]), key: text(&a, "key")?, vault: hex(&both[32..]), user: user.into(), name: plain(a["name"].as_str().unwrap_or_default(), 20), until: a["until"].as_u64().unwrap_or(0) })
 }
 /// Another password: every other device has to sign in again. What this one is known by from now on, and the new words.
 pub fn lock(net: &dyn Net, to: &str, of: &In, word: &str) -> Result<(String, String), String> {
     let (o, spare) = locks(&of.me, &of.vault, word)?;
-    Ok((text(&one(net, to, &of.me, &of.key, "lock", o)?, "key")?, spare))
+    match waited(net, to, &of.me, &of.key, "lock", o) {
+        // An earlier one arrived: the key of before went with the password of before, and the new one lets him in.
+        (Err(e), true) if e == "key" => Ok((enter(net, to, &of.user, word, false).map_err(|_| e)?.key, spare)),
+        (a, _) => Ok((text(&a?, "key")?, spare)),
+    }
 }
 /// He signs in by another name, or the others see another.
 pub fn call(net: &dyn Net, to: &str, of: &In, user: &str, name: &str) -> Result<In, String> {
     let name = plain(name, 20);
-    let a = one(net, to, &of.me, &of.key, "name", json!({ "user": user, "name": name }))?;
+    let a = waited(net, to, &of.me, &of.key, "name", json!({ "user": user, "name": name })).0?;
     Ok(In { user: user.into(), name, until: a["until"].as_u64().unwrap_or(0), ..of.clone() })
 }
 /// This device is his no more. Where the service cannot be reached it is so here all the same.

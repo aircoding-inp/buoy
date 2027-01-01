@@ -38,7 +38,8 @@ fn counting() -> String { CITY.replace("gives = [", "gives = [\"count@1\", ") }
 struct Player { x: f64, y: f64, turn: f64, below: bool }
 impl Player { fn chart(&self) -> &'static str { if self.below { "tower-sewer" } else { "surface" } } }
 
-struct Life { b: Bench, at: Player, arrow: Vec<f64>, metres_bad: u32, unled: u32, _city: Folder, _collect: Folder }
+struct Life { b: Bench, at: Player, arrow: Vec<f64>, metres_bad: u32, unled: u32, /// Beside each place that he came to: whether the map's photo of it was shown.
+    photo: Vec<bool>, _city: Folder, _collect: Folder }
 
 fn life(state: &Folder, at: Player) -> Life { life_of(CITY, state, at, BEGIN) }
 fn life_in(game: &str, state: &Folder, at: Player) -> Life { life_of(game, state, at, BEGIN) }
@@ -73,7 +74,7 @@ fn life_not_led(game: &str, state: &Folder, at: Player, begin: u64) -> Life {
     b.host.add(&collect.0).unwrap();
     b.open("silver:walking", true);
     b.host.step(1000);
-    Life { b, at, arrow: vec![], metres_bad: 0, unled: 0, _city: city, _collect: collect }
+    Life { b, at, arrow: vec![], metres_bad: 0, unled: 0, photo: vec![], _city: city, _collect: collect }
 }
 
 fn name(id: u16) -> String { format!("P{id:03}") }
@@ -124,6 +125,7 @@ impl Life {
             }
         }
         assert_eq!(self.b.calls("collect", "overlay.marks"), marks, "marks are sent only when they change");
+        if let Some(id) = self.next() { let f = format!("photos/{id:03}.jpg"); let there = self.b.panels().iter().any(|p| p.images().any(|i| i == f)); self.photo.push(there); }
     }
     /// The world is entered, and his number is read again and again.
     fn enters(&mut self, who: &str, times: usize) { self.b.host.hub().plays(""); for _ in 0..times { self.b.host.hub().plays(who); self.b.host.step(11_000); } }
@@ -218,8 +220,10 @@ fn collecting() {
     let good = l.arrow.iter().filter(|e| **e <= 10.0).count();
     assert!(l.arrow.len() > 100 && l.unled == 0 && good * 100 >= l.arrow.len() * 97, "the arrow is right in {good} of {} moments, missing in {}", l.arrow.len(), l.unled);
     assert!(l.metres_bad as usize * 100 <= l.arrow.len() * 3, "the distance is wrong in {} of {} moments", l.metres_bad, l.arrow.len());
-    // Over the game it shows no pictures any more: nothing is fetched for that.
-    assert!(l.b.web.0.lock().unwrap().is_empty());
+    // Beside a place he sees the map's photo of it, and only those of the places ahead were fetched.
+    assert!(l.photo.len() >= 5 && l.photo.iter().filter(|p| !**p).count() <= 1, "{:?}", l.photo);
+    let asked = l.b.web.0.lock().unwrap().clone();
+    assert!(asked[0].ends_with("files.txt") && asked.len() < 20 && asked.iter().filter(|u| u.ends_with("files.txt")).count() == 1, "{asked:?}");
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
     println!("{}", l.b.host.summary());
     drop(l);
@@ -291,10 +295,15 @@ fn he_starts_and_pauses_it() {
     l.tell();
     l.b.host.step(400);
     assert_eq!((says(&l), leading(&l)), (vec!["开始指引".to_string()], json!(false)));
+    // The key is called by what the next press does: on a phone it is a button with that name.
+    let key = |l: &Life| l.b.host.hub().key_name("collect", "guide").map(String::from);
+    assert_eq!(key(&l).as_deref(), Some("开始指引"));
     l.b.key("collect", "guide");
     assert!(l.led() && !l.marked().is_empty() && leading(&l) == true && l.b.read("led@1").is_some());
+    assert_eq!(key(&l).as_deref(), Some("暂停指引"));
     l.b.key("collect", "guide");
     assert!(l.b.panels().is_empty() && l.marked().is_empty() && leading(&l) == false && l.b.read("led@1").is_none());
+    assert_eq!(key(&l).as_deref(), Some("开始指引"));
     l.b.host.hub().page("collect", "lead", r#"{"on":true}"#).unwrap();
     l.b.host.step(400);
     assert!(l.led());
@@ -1168,23 +1177,24 @@ fn free_ground_to_go_to() {
     assert_eq!(goal(&begin()), (Value::Null, false));
 }
 
-/// Over the game he can neither write nor choose. On a PC the key for a mark and the one for what is said around him call the window instead, and tell
-/// it where he stood; a phone has no window over the game, and there the mark lies at once.
+/// On a PC the key for a mark and the one for what is said where he is call the window, and tell it where he stood; without a place there is
+/// nothing to call it for. A phone has no window over the game, and there the mark lies at once.
 #[test]
 fn a_key_calls_the_window_to_where_he_stands() {
     let mut l = life(&Folder::new("state-calls"), Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
     (l.at.x, l.at.y) = (60.0, 60.0); l.tell(); l.b.host.step(400);
-    let called = |l: &mut Life, key: &str| { l.b.host.hub().own_key(key); l.b.host.hub().wish().map(|w| (w.put, w.spot.map(|s| (s["chart"].clone(), s["x"].clone(), s["y"].clone())))) };
-    let here = Some((json!("surface"), json!(60.0), json!(60.0)));
+    let called = |l: &mut Life, key: &str| { l.b.host.hub().own_key(key); l.b.host.hub().wish().map(|w| (w.put, (w.spot["chart"].clone(), w.spot["x"].clone(), w.spot["y"].clone()))) };
+    let here = (json!("surface"), json!(60.0), json!(60.0));
     assert_eq!(called(&mut l, "near"), Some((false, here.clone())));
     assert!(l.b.host.hub().wish().is_none(), "the window is called once for a press");
     assert_eq!(called(&mut l, "mark"), Some((true, here)));
     assert!(l.b.host.hub().maps.marks().is_empty(), "what it is and what it says he chooses in the window");
-    // Nobody knows where he is: what is said around him can still be read, a mark has no place.
+    // Nobody knows where he is: neither has a place, and he is told so over the game.
     l.b.host.hub().publish("city", "position@1", None, false).unwrap();
     l.b.host.step(7000);
-    assert_eq!(called(&mut l, "near"), Some((false, None)));
-    assert_eq!(called(&mut l, "mark"), None);
+    assert_eq!((called(&mut l, "near"), called(&mut l, "mark")), (None, None));
+    let said: Vec<String> = l.b.host.hub().scene().panels.iter().filter(|p| p.0.is_empty() && p.1.id == "noted").flat_map(|p| p.1.texts().map(String::from).collect::<Vec<_>>()).collect();
+    assert_eq!(said, ["正在定位，稍后再试"]);
     (l.at.x, l.at.y) = (60.0, 60.0); l.tell(); l.b.host.step(400);
     l.b.host.hub().options.phone = true;
     assert_eq!(called(&mut l, "mark"), None);
@@ -1762,6 +1772,30 @@ fn a_way_of_others_leads_and_can_be_put_off() {
     // His own way there goes before those of others.
     l.b.host.hub().map(&json!({ "what": "set", "id": "", "of": [["ways", "0123456789abcdef", { "to": to, "at": 1, "spots": [{ "chart": "surface", "x": x + 9.0, "y": y }] }]] })).unwrap();
     assert_eq!(l.b.host.hub().maps.ways().ways.len(), 1, "what others walked is not among his");
+}
+
+/// The first minutes with a new game, on a slow server: the map is still being fetched, and he may stand on the part that is not here. He reads
+/// that, and not that he is being looked for, until the last of it has come.
+#[test]
+fn not_found_while_the_map_still_comes() {
+    let game = format!("{CITY}[[data]]\nid = \"map\"\nfrom = \"https://example.org/missing\"\nlist = \"map.txt\"\nwhole = true\n");
+    let mut l = life_in(&game, &Folder::new("state-loading"), Player { x: 60.0, y: 60.0, turn: 0.0, below: false });
+    l.tell();
+    l.b.host.step(800);
+    let texts = |l: &Life| -> Vec<String> { l.b.panels().iter().flat_map(|p| p.texts().map(String::from).collect::<Vec<_>>()).collect() };
+    let has = |l: &Life, t: &str| texts(l).iter().any(|s| s.contains(t));
+    let list = |l: &Life, files: &[u8]| { let mut h = l.b.host.hub(); h.slots.get_mut("city").unwrap().store.set("map.txt", Some(files)).unwrap(); h.made("city", "map.txt"); };
+    list(&l, b"1.png\tm/1.png\n2.png\tm/2.png\n");
+    l.b.fact("city", "position@1", None);
+    for _ in 0..40 { l.b.host.step(100); }
+    assert!(has(&l, "正在下载地图") && !has(&l, "正在定位") && !has(&l, "%"), "{:?}", texts(&l));
+    // Where somebody has measured the map, he reads how much of it is here, as on the program's page: half of it, if it is twice what has come.
+    { let mut h = l.b.host.hub(); let here = h.got("city"); assert!(here > 0); h.map_weighs(Some(here * 2)); }
+    for _ in 0..20 { l.b.host.step(100); }
+    assert!(has(&l, "正在下载地图 50%"), "{:?}", texts(&l));
+    l.b.web.1.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..90 { l.b.host.step(1000); }
+    assert!(has(&l, "正在定位") && !has(&l, "正在下载地图"), "{:?}", texts(&l));
 }
 
 /// Where nobody sees him any more, in a house, he is told what comes next on that way, and says himself when he has done it.

@@ -11,14 +11,40 @@ mod watch;
 
 use crate::journal::Journal;
 use crate::picture::Rect;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 /// A window's number: `HWND` itself may not go from thread to thread.
 pub type Number = isize;
 pub fn hwnd(n: Number) -> HWND { HWND(n as _) }
+
+/// The window of ours that lies on the game and takes what he types there, and where the game is on the screen, for that window to find it.
+static ON_GAME: AtomicIsize = AtomicIsize::new(0);
+static GAME_AT: Mutex<Option<Rect>> = Mutex::new(None);
+/// Our window lies on the game from now on, or with None no longer. It is left out of every picture.
+pub fn lie_on_game(window: Option<Number>) {
+    let old = ON_GAME.swap(window.unwrap_or(0), Relaxed);
+    // SAFETY: windows of this process; for one that is gone the call fails and changes nothing.
+    unsafe {
+        if old != 0 { let _ = SetWindowDisplayAffinity(hwnd(old), WDA_NONE); }
+        if let Some(w) = window { let _ = SetWindowDisplayAffinity(hwnd(w), WDA_EXCLUDEFROMCAPTURE); }
+    }
+}
+/// Whether he writes into our window on the game: what he types there is no key of a plugin.
+/// The window that lies on the game goes above all else again.
+fn keep_on_game() {
+    let ours = ON_GAME.load(Relaxed);
+    // SAFETY: a plain call; a window that is gone is refused.
+    if ours != 0 { unsafe { let _ = SetWindowPos(hwnd(ours), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
+}
+pub fn writes_on_game() -> bool { let ours = ON_GAME.load(Relaxed); ours != 0 && unsafe { GetForegroundWindow() } == hwnd(ours) }
+/// Whether he is at this game: it is in front, or our window on it is.
+pub fn at_game(game: HWND) -> bool { let front = unsafe { GetForegroundWindow() }; front == game || writes_on_game() }
+/// Where the game is seen now, if it is.
+pub fn game_at() -> Option<Rect> { *GAME_AT.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// Where the game is and what our own windows cover. Places are those of the whole screen.
 #[derive(Default)]
@@ -44,7 +70,7 @@ impl Sight {
     fn covers(&self) -> MutexGuard<'_, Vec<Cover>> { self.covers.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn game(&self) -> Option<(Number, Rect)> { *self.game.lock().unwrap_or_else(|e| e.into_inner()) }
     /// None: it cannot be seen now.
-    pub fn set_game(&self, to: Option<(Number, Rect)>) { *self.game.lock().unwrap_or_else(|e| e.into_inner()) = to; }
+    pub fn set_game(&self, to: Option<(Number, Rect)>) { *self.game.lock().unwrap_or_else(|e| e.into_inner()) = to; *GAME_AT.lock().unwrap_or_else(|e| e.into_inner()) = to.map(|t| t.1); }
 
     /// One of our windows is about to draw here, or, with None, no longer anywhere.
     pub fn cover(&self, of: Number, at: Option<Rect>) {

@@ -425,6 +425,21 @@ fn list(b: &[u8]) -> List {
 /// Names of files that Windows does not take.
 fn local(name: &str) -> String { name.replace(['?', '*', '"', '<', '>', '|'], "_") }
 
+/// Of all files in a folder, with as much as has come of those on their way.
+pub fn weight(at: PathBuf, coming: &BTreeMap<PathBuf, u64>) -> u64 {
+    let (mut sum, mut left, mut folders) = (0, coming.clone(), vec![at]);
+    while let Some(d) = folders.pop() {
+        for (p, m) in std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| Some((f.path(), f.metadata().ok()?))) {
+            if m.is_dir() { folders.push(p); continue }
+            // What is being written, and what lies half here of one that is counted as it comes.
+            let kind = p.extension().unwrap_or_default();
+            if kind == "part" || kind == "some" && coming.contains_key(&p.with_extension("")) { continue }
+            left.remove(&p);
+            sum += m.len();
+        }
+    }
+    sum + left.values().sum::<u64>()
+}
 /// A name below a folder, not a way out of it.
 pub fn plain(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('/') && !name.contains([':', '\\', '\0']) && !name.split('/').any(|p| p == ".." || p == "." || p.is_empty())

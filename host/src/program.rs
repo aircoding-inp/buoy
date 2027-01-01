@@ -117,8 +117,9 @@ pub struct World {
     pub overlay: bool,
     /// The page's JSON.
     pub out: Box<dyn Fn(String) + Send>,
-    /// The window comes before all else: he has called it with a key while he played.
-    pub show: Box<dyn Fn() + Send>,
+    /// He has called the window with a key while he played. True: it comes before all else; false: only the page has to be there, which
+    /// says itself whether the window is to lie on the game.
+    pub show: Box<dyn Fn(bool) + Send>,
     pub shelf: Shelf,
     /// Where what happens is written down, and how a file is shown to the player in its folder.
     pub journal: Journal,
@@ -701,6 +702,7 @@ impl Program {
         let options = Options { who: For::Player, state: self.state(id), every_ms: EVERY_MS, agreed, chosen: BTreeMap::new(), game: Some(o.game.clone()), phone: self.world.phone, ours };
         let mut host = Host::beside(id, options, &o.common, (self.world.net)()?.into())?;
         host.log(self.world.journal.clone());
+        host.hub().map_weighs(self.known().game(&o.game).and_then(|g| g.map.as_ref()).map(|m| m.size));
         let seen = panels(&std::fs::read(self.state(id).join("panels.json")).unwrap_or_default());
         let mut s = Seat { host, faults: BTreeMap::new(), seen, samples: samples(&w, &self.plugins[id].folder, self.world.phone), drawn: 0, joins: self.joins(id), land: ours && w.gives("places@1") };
         for m in w.manifests() { self.add(&mut s, id, &m.id); }
@@ -875,7 +877,9 @@ impl Program {
         }).collect();
         let all: Vec<Value> = actions.iter().filter(|(p, id, _)| logs || !p.is_empty() || id != "note").map(|(p, id, like)| {
             let (part, key) = id.split_once('/').unwrap_or((p, id));
-            let name = self.whole(p).and_then(|w| w.part(part)).and_then(|m| m.key.iter().find(|k| k.id == key)).map_or("", |k| &k.name);
+            // By what the next press does, where the plugin runs and that is known.
+            let now = open.and_then(|o| o.seats.get(p)).and_then(|s| s.host.hub().key_name(part, key).map(String::from));
+            let name = now.or_else(|| self.whole(p).and_then(|w| w.part(part)).and_then(|m| m.key.iter().find(|k| k.id == key)).map(|k| k.name.clone())).unwrap_or_default();
             let press = given.press(p, id, like).unwrap_or_default();
             let taken = open.is_some_and(|o| o.seats.iter().any(|(i, s)| (p.is_empty() || i == p) && s.host.hub().held_by_others(part, key)));
             json!({ "plugin": p, "id": id, "name": name, "press": press, "text": crate::keys::shown(&press), "buttons": given.buttons(p, id), "taken": taken })
@@ -959,8 +963,7 @@ impl Program {
                 let (all, missing, why) = h.hub().whole(part);
                 let live = self.data_state(id, m);
                 // Lists are made of what has come, so nobody knows the number of files beforehand; how many bytes are there never goes back.
-                let coming = h.hub().coming_of(part);
-                let got = (missing > 0 || stage == "starts").then(|| weight(self.state(id).join(part).join("data"), &coming));
+                let got = (missing > 0 || stage == "starts").then(|| h.hub().got(part));
                 // What lies here of it, the sources of one name together: `all` and `here` files, `failed` that did not come; `busy` while all of it comes because he said so.
                 let parts: Vec<Value> = h.hub().data(part).into_iter().map(|d| json!({ "name": if d.name.is_empty() { &m.name } else { &d.name }, "whole": d.whole, "all": d.all, "here": d.here, "bytes": d.bytes, "failed": d.failed, "busy": d.busy })).collect();
                 // Agreed to for all sources of a plugin at once.
@@ -1073,6 +1076,13 @@ impl Program {
             "healed" => { if t("text") == me::says(&self.mended) { self.mended.clear(); } return Ok(()) }
             "enter" => return self.enter(open, t("game")),
             "shots" => return self.shots_order(v),
+            // Only where the program is tried out: one of its own keys, as if he had pressed it in the game.
+            "own-key" if cfg!(debug_assertions) => { if let Some(o) = open { if let Some(s) = o.seats.values().next() { s.host.hub().own_key(t("id")); } o.common.wake(); } return Ok(()) }
+            // The window lies on the game with what is said at one place, or no longer; `none`: nothing is said where he is, and he hears so there.
+            "zone" => {
+                if v["none"] == true && let Some(s) = open.iter().flat_map(|o| o.seats.values()).next() { s.host.hub().nothing_near(); }
+                return Ok(());
+            }
             // `why`: what went wrong, for the log alone.
             "say" => {
                 let (log, why): (_, String) = (journal::unquoted(t("text")), journal::unquoted(t("why")).chars().take(400).map(|c| if c.is_control() { ' ' } else { c }).collect());
@@ -1295,21 +1305,6 @@ fn shape(png: &Path) -> Option<(u32, u32)> {
     let n = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
     let (w, h) = (n(16), n(20));
     (head.starts_with(b"\x89PNG") && w > 0 && h > 0).then(|| ((w as f32 / PART.2 / (h as f32 / PART.3) * 1440.0).round().clamp(720.0, 7680.0) as u32, 1440))
-}
-/// Of all files in a folder, with as much as has come of those on their way.
-fn weight(at: PathBuf, coming: &BTreeMap<PathBuf, u64>) -> u64 {
-    let (mut sum, mut left, mut folders) = (0, coming.clone(), vec![at]);
-    while let Some(d) = folders.pop() {
-        for (p, m) in std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| Some((f.path(), f.metadata().ok()?))) {
-            if m.is_dir() { folders.push(p); continue }
-            // What is being written, and what lies half here of one that is counted as it comes.
-            let kind = p.extension().unwrap_or_default();
-            if kind == "part" || kind == "some" && coming.contains_key(&p.with_extension("")) { continue }
-            left.remove(&p);
-            sum += m.len();
-        }
-    }
-    sum + left.values().sum::<u64>()
 }
 /// A panel says more at one time than at another; the fullest stays.
 fn notice(hub: &Hub, seen: &mut BTreeMap<(String, String), Arc<Panel>>) {

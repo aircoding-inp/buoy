@@ -23,6 +23,8 @@ default = "Alt+C"                    # Ctrl, Alt, Shift and one of A to Z, 0 to 
                                      # while the plugin is awake the game does not get it; Alt+Shift+C is another key
 # with = "taken@1"                   # only while this fact is there, one of `needs` or `uses`: without it the game gets the key and the player
 #                                    # is not shown it. A setting and a panel can have this too (0.3.8)
+# while = ["taken@1", "改成已收集"]   # 0.3.16: a fact of `needs`, `uses` or `gives`, and what the key is called while that is there. For a key that
+#                                    # undoes what it did: 开始指引 is 暂停指引 while the plugin gives a fact of its own that says it leads
 
 [[setting]]
 id = "hint"

@@ -147,7 +147,7 @@ fn wait(common: &Common, most: u32, reader: &mut Reader, pad: &Pad, game: Game, 
         let mut other = false;
         // SAFETY: plain calls; the bell lives as long as `common`.
         unsafe {
-            let first = MsgWaitForMultipleObjectsEx(Some(&[common.show().handle()]), rest.min(reader.rest(here)).min(watch.rest(game == Game::Front)), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let first = MsgWaitForMultipleObjectsEx(Some(&[common.show().handle()]), rest.min(reader.rest(here)).min(watch.rest(game == Game::Front && !super::writes_on_game())), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             other |= first == WAIT_OBJECT_0;
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -166,7 +166,8 @@ fn wait(common: &Common, most: u32, reader: &mut Reader, pad: &Pad, game: Game, 
             let (before, now) = reader.pressed(here);
             buttons.extend(pad.iter().filter(|k| new(before, now, k.0)).map(|k| k.1.clone()));
         }
-        let looked = watch.pressed(game == Game::Front);
+        // What he types into our window on the game is no key.
+        let looked = watch.pressed(game == Game::Front && !super::writes_on_game());
         // A controller says hundreds of times a second how it is: nothing else is done for that.
         if other || !pressed.is_empty() || !buttons.is_empty() || !looked.is_empty() || most != u32::MAX && begun.elapsed().as_millis() as u32 >= most { return (pressed, looked, buttons); }
     }

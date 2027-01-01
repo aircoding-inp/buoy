@@ -859,6 +859,44 @@ fn servers_that_say_nothing() {
     assert_eq!(h.whole("silver"), (2, 1, Some("no network".into())));
 }
 
+/// The first minutes with a new game: its plugin runs on the part of the map that is here, and the player may stand on the part that still
+/// comes. Then nobody is looking for him in vain: the host says that the map is being fetched, until the last of it is here or will not come.
+#[test]
+fn the_map_by_which_he_is_found_still_comes() {
+    let mut s = set("loading");
+    let me = s.puppet("silver", &format!("gives = [\"position@1\"]\n{SOURCE}whole = true\n"));
+    let other = s.puppet("other", &format!("{SOURCE}whole = true\n"));
+    let says = |s: &Set| { let mut h = s.b.host.hub(); let now = h.now; h.advance(now); h.facts.get("loading@1").map(|f| f.payload.clone()) };
+    assert_eq!(says(&s), None, "nothing is asked for yet");
+    make(&s.b.host, &other, "files.txt", Some(b"9.jpg\tp/9.jpg\n"));
+    assert_eq!(says(&s), None, "what another plugin fetches keeps nobody from being found");
+    make(&s.b.host, &me, "files.txt", Some(b"1.jpg\tp/1.jpg\n2.jpg\tp/2.jpg\n"));
+    assert_eq!(says(&s).as_deref(), Some("{}"));
+    let mut h = s.b.host.hub();
+    let all: Vec<_> = std::iter::from_fn(|| h.fetch()).collect();
+    let mine: Vec<_> = all.into_iter().filter(|f| !f.to.ends_with("9.jpg")).collect();
+    assert_eq!(mine.len(), 2);
+    // Where the size of the map is known he is told how much of it is here: by bytes, as the program's page says it.
+    // Of a hundred bytes each is a hundredth; the list lies there already and counts, as on the page.
+    let here = h.got("silver");
+    assert!(here > 0 && here < 90);
+    h.map_weighs(Some(100));
+    let mut later = |h: &mut buoy::hub::Hub| { h.now += 1000; let now = h.now; h.advance(now); h.facts.get("loading@1").map(|f| f.payload.clone()) };
+    assert_eq!(later(&mut h), Some(format!(r#"{{"percent":{here}}}"#)));
+    buoy::files::put(&mine[0].to, b"x").unwrap();
+    h.fetched(&mine[0], Ok(()));
+    assert_eq!(later(&mut h), Some(format!(r#"{{"percent":{}}}"#, here + 1)), "one of two");
+    assert_eq!((buoy::hub::hundredths(3, 4), buoy::hub::hundredths(9, 4)), (75, 99), "the size is only about right: never all of it before it is here");
+    h.fetched(&mine[1], Err("404".into()));
+    h.now += 60_000;
+    let now = h.now;
+    h.advance(now);
+    assert!(h.facts.contains_key("loading@1"), "it is tried again");
+    buoy::files::put(&mine[1].to, b"x").unwrap();
+    h.fetched(&mine[1], Ok(()));
+    assert!(!h.facts.contains_key("loading@1"));
+}
+
 /// A player wants all photos of a map before he goes where his network is bad: they come after what the game needs just now, he sees which
 /// did not come and tries them again at once, and what he takes away is fetched again for whoever shows it.
 #[test]

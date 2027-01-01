@@ -25,6 +25,14 @@ fn stock() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
+/// Which place's words the key opens over the game: the one he is led to while he is near it, else what is beside him, and nothing from afar.
+#[test]
+fn zone() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/page");
+    let Ok(o) = Command::new("node").arg("zone.mjs").current_dir(folder).output() else { return eprintln!("no node") };
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// A slip in one file leaves the whole window empty.
 #[test]
 fn every_file_can_be_read() {

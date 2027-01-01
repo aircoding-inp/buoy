@@ -5,7 +5,6 @@ corner = 14
 [text]
 color = "#f7eee9"
 [title]
-font = ["Noto Serif SC", "STZhongsong", "SimSun"]
 weight = 700
 color = "#fff4ee"
 [note]

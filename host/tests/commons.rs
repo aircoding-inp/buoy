@@ -112,11 +112,18 @@ impl Drop for Service {
 }
 /// The network of a program: only what is asked of the service gets anywhere, and all that is said there is remembered.
 #[derive(Clone)]
-struct Way { port: u16, shop: Arc<Vec<u8>>, said: Arc<Mutex<Vec<String>>>, asked: Arc<Mutex<Vec<String>>> }
+struct Way { port: u16, shop: Arc<Vec<u8>>, said: Arc<Mutex<Vec<String>>>, asked: Arc<Mutex<Vec<String>>>, /// Orders that the line loses, each once: on the way there, or (`true`) the answer on the way back.
+    lose: Arc<Mutex<Vec<(&'static str, bool)>>> }
 impl Way { fn at(&self, url: &str) -> Option<String> { Some(format!("http://127.0.0.1:{}/commons{}", self.port, url.strip_prefix(COMMONS)?)) } }
 impl Net for Way {
     fn get(&self, url: &str, so_far: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> { if url == "https://shop.test/index" { return Ok(self.shop.to_vec()); } let at = self.at(url).ok_or("404")?; self.asked.lock().unwrap().push(url.into()); Https::here()?.get(&at, so_far) }
-    fn tell(&self, url: &str, body: &str) -> Result<Answer, String> { self.said.lock().unwrap().push(format!("{} {body}", url.rsplit('/').next().unwrap())); Https::here()?.tell(&self.at(url).ok_or("404")?, body) }
+    fn tell(&self, url: &str, body: &str) -> Result<Answer, String> {
+        self.said.lock().unwrap().push(format!("{} {body}", url.rsplit('/').next().unwrap()));
+        let lost = { let mut l = self.lose.lock().unwrap(); l.iter().position(|(w, _)| body.contains(&format!("\"do\":\"{w}\""))).map(|i| l.remove(i).1) };
+        if lost == Some(false) { return Err("the line broke".into()); }
+        let a = Https::here()?.tell(&self.at(url).ok_or("404")?, body);
+        if lost == Some(true) { Err("the line broke".into()) } else { a }
+    }
 }
 
 struct Player { line: Line, news: Receiver<String>, last: Value, shelf: Shelf, way: Way, thread: Option<std::thread::JoinHandle<()>> }
@@ -158,12 +165,12 @@ impl Player {
         }
         let key = seal::new().unwrap();
         let list = shop::Index::sealed(&if there { json!({ "serial": 1, "commons": COMMONS, "commons_key": seals }) } else { json!({ "serial": 1 }) }, &key).unwrap();
-        let way = Way { port, shop: Arc::new(list), said: Default::default(), asked: Default::default() };
+        let way = Way { port, shop: Arc::new(list), said: Default::default(), asked: Default::default(), lose: Default::default() };
         let ((out, news), (send, line), shelf) = (channel(), channel(), Shelf::default());
         let (plugins, data, shelf_too, net) = (home.0.join("plugins"), home.0.join("data"), shelf.clone(), way.clone());
         let thread = std::thread::spawn(move || {
             let (p, l) = Program::new(Around {
-                plugins, data, shelf: shelf_too, guides: Arc::new(AtomicBool::new(false)), overlay: false, journal: Journal::default(), show: Box::new(|| ()), reveal: Box::new(|_| ()),
+                plugins, data, shelf: shelf_too, guides: Arc::new(AtomicBool::new(false)), overlay: false, journal: Journal::default(), show: Box::new(|_| ()), reveal: Box::new(|_| ()),
                 // He looks at the window; the game is not running.
                 source: Box::new(|_, _| { let s = Screen::new((1920, 1080), Box::new(|_, _| [90; 3])); s.game(buoy::hub::Game::Gone); Box::new(s) }),
                 there: Box::new(|all| vec![false; all.len()]), front: Box::new(|_| None), pad: Box::new(|| None),
@@ -1089,6 +1096,48 @@ fn who_wants_nothing_there_has_nothing_there() {
     let now = me(&one);
     assert!(first["me"] != now["me"] && now["me"] == "" && first["way"] != now["way"], "nobody finds out that it is the same player");
     assert_eq!(file(&one, OURS)["places"].as_object().unwrap().len(), 2, "what he has here stays here");
+}
+
+/// Over a line that loses what he says or what the service answers he registers, gets another password and signs in all the same, and the words that
+/// he is shown are those that open his account; only where nothing answers three times he is told so.
+#[test]
+fn a_line_that_loses_things_keeps_him_not_out() {
+    let Some(s) = Service::new(quick()) else { return };
+    let (one, two) = (Folder::new("online-line"), Folder::new("online-liner"));
+    let mut a = Player::by(&one, s.port, &s.key(), None, true);
+    a.until("the service is known", |_, c| c["on"] == true);
+    // He is registered there, and does not hear of it.
+    *a.way.lose.lock().unwrap() = vec![("join", true)];
+    a.joins(&one);
+    let words = a.last["commons"]["account"]["spare"].as_str().expect("the words").to_string();
+    a.tell(json!({ "do": "sign", "what": "seen" }));
+    a.until("he has them", |_, c| c["account"]["spare"].is_null());
+    // The same with another password: the key of before is gone there, and he stays in.
+    *a.way.lose.lock().unwrap() = vec![("lock", true)];
+    a.tell(json!({ "do": "sign", "what": "lock", "word": "another one now" }));
+    a.until("it is another", |_, c| c["account"]["spare"].is_string() && c["account"]["in"] == true);
+    let new = a.last["commons"]["account"]["spare"].as_str().unwrap().to_string();
+    assert_ne!(new, words);
+    a.tell(json!({ "do": "sign", "what": "seen" }));
+    a.put_down(A, eye(3.0));
+    a.say("publish", json!({ "id": MA }));
+    a.until("he is known there by the new key", |_, c| state(c, MA) == "lit");
+
+    // Three times nothing: he is told. Once nothing: he is in, and the words of the first password open nothing any more.
+    let mut b = Player::by(&two, s.port, &s.key(), None, true);
+    b.until("the service is known", |_, c| c["on"] == true);
+    let enter = |p: &Player, what: &str, word: &str| p.tell(json!({ "do": "sign", "what": what, "user": "onlineline", "word": word, "new": "and one more" }));
+    *b.way.lose.lock().unwrap() = vec![("enter", false); 3];
+    enter(&b, "enter", "another one now");
+    b.until("nothing answers", |_, c| c["account"]["why"] == "away" && c["account"]["busy"] == false);
+    enter(&b, "spare", &words);
+    b.until("those words are of before", |_, c| c["account"]["why"] == "word");
+    *b.way.lose.lock().unwrap() = vec![("enter", false)];
+    enter(&b, "spare", &new);
+    b.until("he is in", |_, c| c["account"]["in"] == true && c["account"]["spare"].is_string());
+    assert_eq!(me(&two)["me"], me(&one)["me"]);
+    a.end();
+    b.end();
 }
 
 /// Without an account he sees what others put down, and nothing of his goes there; the ways that he shares make no number either.

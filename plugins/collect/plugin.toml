@@ -1,11 +1,11 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.18"
-interface = "0.3.15"
+version = "0.2.19"
+interface = "0.3.16"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1", "known@1", "count@1", "map@1", "route@1", "ways@1"]
-gives = ["collected@1", "led@1"]
+uses = ["taken@1", "known@1", "count@1", "map@1", "route@1", "ways@1", "loading@1"]
+gives = ["collected@1", "led@1", "collect.leads@1"]
 awake-on = ["*:walking", "*:map"]
 
 [[key]]
@@ -20,12 +20,12 @@ default = "Alt+X"
 
 [[key]]
 id = "undo"
-name = "撤回"
+name = "撤销上次操作"
 default = "Alt+B"
 
 [[key]]
 id = "next"
-name = "下一步"
+name = "下一步走法"
 default = "Alt+K"
 with = "ways@1"
 
@@ -36,8 +36,9 @@ default = "Alt+T"
 
 [[key]]
 id = "guide"
-name = "开始 / 暂停指引"
+name = "开始指引"
 default = "Alt+G"
+while = ["collect.leads@1", "暂停指引"]
 
 [[key]]
 id = "veil"

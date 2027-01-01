@@ -8,11 +8,11 @@ pub const IMAGES: &[&str] = &["icon", "photo"];
 pub const ARROWS: &[&str] = &["arrow"];
 pub const OUTLINES: &[&str] = &["pick", "drop"];
 pub const MARKS: &[&str] = &["stop", "next", "way", "maybe"];
-pub const FACTS: &[&str] = &["position@1", "doing@1", "got@1", "places@1", "taken@1", "known@1", "count@1", "items@1", "map@1", "walking@1", "photos@1", "route@1", "ways@1", "collected@1", "led@1"];
+pub const FACTS: &[&str] = &["position@1", "doing@1", "got@1", "places@1", "taken@1", "known@1", "count@1", "items@1", "map@1", "walking@1", "photos@1", "route@1", "ways@1", "collected@1", "led@1", "loading@1"];
 /// What the player may be doing; a word that is new counts as being on the move.
 pub const DOINGS: &[&str] = &["stand", "walk", "run", "climb", "fall", "glide", "swim", "ride", "lift"];
 /// The host itself says these.
-pub const OF_THE_HOST: &[&str] = &["route@1", "ways@1"];
+pub const OF_THE_HOST: &[&str] = &["route@1", "ways@1", "loading@1"];
 /// What a plugin is for: the player chooses by these in the plaza, where app.js has their Chinese names.
 pub const TAGS: &[&str] = &["collect", "fight", "puzzle", "build", "timer", "count", "tool"];
 /// What became of a place, and by whose word: `keeping.mark`.
@@ -79,6 +79,7 @@ pub fn fact(name: &str, payload: &str) -> Result<(), String> {
         "route@1" => { form(&v, name, "id:t name:t loop:b stops:l")?; each(&v, name, "stops", "id:t? kind:t? chart:t grid:n? x:n y:n z:n? how:t?") }
         "led@1" => form(&v, name, "to:t locked:b lamps:l way:t?"),
         "walking@1" | "photos@1" => form(&v, name, ""),
+        "loading@1" => form(&v, name, "percent:n?"),
         _ => Ok(()),
     }
 }
@@ -151,7 +152,8 @@ mod tests {
         let text = include_str!("../../interface/names.md");
         for w in [TEXTS, BOXES, IMAGES, ARROWS, OUTLINES, MARKS, DOINGS].concat() { assert!(text.contains(&format!("`{w}`")), "{w}"); }
         for w in [FACTS, FORMS].concat() { assert!(text.contains(&format!("\n`{w}`")), "{w}"); }
-        for w in OF_THE_HOST { assert!(text.contains(&format!("\n`{w}` (0.3.15), by the host")), "{w}"); }
+        for w in OF_THE_HOST { assert!(text.lines().any(|l| l.starts_with(&format!("`{w}` (0.3.1")) && l.contains("), by the host")), "{w}"); }
+        assert!(fact("loading@1", "{}").is_ok() && fact("loading@1", r#"{"percent":42}"#).is_ok() && fact("loading@1", r#"{"share":1}"#).is_err());
         for w in crate::maps::HOWS { assert!(text.contains(&format!("`{w}`")), "{w}"); }
         // and its examples pass the checks made here
         let example = |name: &str| {

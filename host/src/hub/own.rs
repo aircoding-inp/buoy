@@ -61,8 +61,8 @@ struct Mark { id: String, chart: String, at: [f64; 2], z: Option<f64>, sign: Str
 pub(super) struct Pictured { map: String, id: String, since: u64, picture: Option<Vec<u8>> }
 /// A picture that he made with the key: when, where he stood, if that is known, and the picture.
 pub struct Kept { pub at: u64, pub spot: Option<Value>, pub picture: Arc<[u8]> }
-/// `put`: he wants to put something down where he stands, else to see what is said around him.
-pub struct Wish { pub put: bool, pub spot: Option<Value> }
+/// `put`: he wants to put something down where he stands, else to read and write what is said at the place that he is at.
+pub struct Wish { pub put: bool, pub spot: Value }
 
 /// All marks, read when they are needed first; the one that he stands at, and when that was last sure; and what he has put down with the key.
 #[derive(Default)]
@@ -77,6 +77,11 @@ struct Put { at: u64, spot: Value, all: Vec<What>, n: usize, id: Option<String> 
 /// What the key can put down: a mark with this sign, or something to collect of this kind, which has a name.
 #[derive(Clone)]
 enum What { Sign(usize), Target(String, String) }
+
+/// How often what is here of a map is weighed while it comes.
+const WEIGH_MS: u64 = 1000;
+/// Of `all` bytes so many hundredths are here; never all of them, since `all` is only about right. As `come` and `percent` in ui/base.js.
+pub fn hundredths(got: u64, all: u64) -> u64 { ((got as f64 / all as f64).min(0.99) * 100.0).floor() as u64 }
 
 impl Hub {
     /// What there is to collect, as the map in use has it. If that cannot be had it is the game's own: better than nothing.
@@ -185,6 +190,23 @@ impl Hub {
             if let Err(e) = self.publish("", "route@1", new, false) { self.report("", &e); }
         }
         self.reach("route@1");
+    }
+    /// While the map by which the player is found is not all here, he may stand on the part that still comes: whoever would say that he is
+    /// being looked for says that it is being fetched.
+    /// How much of it is here he reads as on the program's own page: the same bytes of the same size.
+    pub(super) fn give_loading(&mut self) {
+        let giver = self.giver("position@1").filter(|p| self.slots.get(*p).is_some_and(|s| s.lacks || !s.made.1.is_empty())).map(String::from);
+        let was = self.facts.get("loading@1").map(|f| f.payload.clone());
+        // A map is thousands of files: they are weighed once a second.
+        if giver.is_some() && was.is_some() && self.map_bytes.is_some() && self.now < self.weighed + WEIGH_MS { return }
+        let new = giver.map(|p| match self.map_bytes {
+            Some(all) => { self.weighed = self.now; json!({ "percent": hundredths(self.got(&p), all) }).to_string() }
+            None => "{}".into(),
+        });
+        if new == was { return }
+        if new.is_some() != was.is_some() { self.note("", || format!("the map by which he is found {}", if new.is_some() { "is still coming" } else { "is all here" })); }
+        if let Err(e) = self.publish("", "loading@1", new, false) { self.report("", &e); }
+        self.reach("loading@1");
     }
     /// The marks on the map in use, and the ways.
     pub(super) fn give_ways(&mut self) {
@@ -516,13 +538,15 @@ impl Hub {
         if at["z"].is_number() { e["z"] = at["z"].clone(); }
         Some(e)
     }
-    /// The window comes before the game, and what he saw a moment ago lies among his pictures.
+    /// He calls the window. For a new mark it comes before the game, and what he saw a moment ago lies among his pictures; for what is said
+    /// where he is it lies on the game, and a picture is what he makes with its own key.
     fn calls(&mut self, put: bool) {
-        let spot = self.feet();
-        if put && spot.is_none() { return self.say("正在定位，稍后再试".into()); }
-        if let Some((at, picture)) = self.view.2.take().filter(|v| self.now < v.0 + VIEW_NOW_MS) { self.shots.push(Kept { at, spot: spot.clone(), picture }); }
+        let Some(spot) = self.feet() else { return self.say("正在定位，稍后再试".into()) };
+        if put && let Some((at, picture)) = self.view.2.take().filter(|v| self.now < v.0 + VIEW_NOW_MS) { self.shots.push(Kept { at, spot: Some(spot.clone()), picture }); }
         self.wish = Some(Wish { put, spot });
     }
+    /// Nothing is said where he is: the window stays away.
+    pub fn nothing_near(&mut self) { self.say("附近没有点位".into()); }
     /// The pictures that he has made since this was asked last, and whether he has called the window.
     pub fn shots(&mut self) -> Vec<Kept> { std::mem::take(&mut self.shots) }
     pub fn wish(&mut self) -> Option<Wish> { self.wish.take() }

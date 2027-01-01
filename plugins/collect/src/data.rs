@@ -35,7 +35,7 @@ pub struct Kind { pub id: String, pub name: String, pub group: String, pub image
 pub struct Area { pub id: String, pub name: String, pub within: String, pub was: Vec<String>, pub shape: Vec<(f64, f64)>, chart: Option<usize>, used: bool }
 /// A spot to pass on the way; one in a house of which nobody has a map has none.
 #[derive(Clone, Default)]
-pub struct Lamp { pub id: String, pub at: Option<Spot>, pub sign: String, pub words: String, pub tip: String }
+pub struct Lamp { pub id: String, pub at: Option<Spot>, pub sign: String, pub words: String, pub tip: String, pub photo: String }
 /// One gets from here to there, and unless it is only `one` way back again. `to` may be an area: on which of its floors one comes out,
 /// and where, nobody says; or a chart: one comes out on that one.
 #[derive(Clone)]
@@ -44,7 +44,8 @@ pub struct Place {
     pub id: String, pub kind: usize, pub area: usize, pub name: Rc<str>, pub at: Spot,
     /// The place in words, how to get there, how it is done here, how its like are done.
     pub words: String, pub way: String, pub tip: String, pub skill: String, /// A file with a word on it.
-    pub told: String,
+    pub told: String, /// A file with a picture of it, as the map has it.
+    pub photo: String,
     pub code: Vec<String>,
     /// How many things it is, and ids that single ones of them once had: all of those collected mean this one is.
     pub count: u32, pub of: Vec<String>,
@@ -96,7 +97,8 @@ impl Spot {
 #[derive(Default)]
 pub struct Data { /// How many metres a length is was only guessed.
     pub rough: bool, /// Where in the file of a place's `told` that stands, as a JSON pointer.
-    pub told: String, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub lamps: Vec<Lamp>, pub links: Vec<Link>, pub places: Vec<Place>, pub progress: Progress }
+    pub told: String, /// Whose map it is, by its name.
+    pub by: String, pub charts: Vec<Chart>, pub kinds: Vec<Kind>, pub areas: Vec<Area>, pub skills: BTreeMap<String, String>, pub lamps: Vec<Lamp>, pub links: Vec<Link>, pub places: Vec<Place>, pub progress: Progress }
 
 /// A file with the player's progress, as the map writes it that the places are from: `{"S7":true,"C3":false}`.
 /// `head`: what else has to be in it. `same`: ids of that map that mean one of these places.
@@ -106,7 +108,7 @@ pub struct Progress { pub head: json::Map<String, Value>, same: BTreeMap<String,
 
 /// The places are looked at one by one: all at once some ten thousand take many times what is kept of them.
 #[derive(serde::Deserialize)]
-struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(default)] lamps: Value, #[serde(default)] links: Value, #[serde(default)] progress: Progress, #[serde(default)] told: String, #[serde(borrow)] places: Vec<&'a RawValue> }
+struct Parts<'a> { charts: Value, kinds: Value, areas: Value, #[serde(default)] rough: Value, #[serde(default)] skills: Value, #[serde(default)] entrances: Value, #[serde(default)] lamps: Value, #[serde(default)] links: Value, #[serde(default)] progress: Progress, #[serde(default)] told: String, #[serde(default)] map: Value, #[serde(borrow)] places: Vec<&'a RawValue> }
 #[derive(serde::Deserialize)]
 struct Named { id: String }
 
@@ -167,9 +169,9 @@ impl Data {
     }
     pub fn read(b: &[u8]) -> Result<Data, String> {
         let e = |e: json::Error| e.to_string();
-        let Parts { rough, charts, kinds, areas, skills, entrances, lamps, links, progress, told, places: all } = json::from_slice(b).map_err(e)?;
+        let Parts { rough, charts, kinds, areas, skills, entrances, lamps, links, progress, told, map, places: all } = json::from_slice(b).map_err(e)?;
         let v = &json!({ "rough": rough, "charts": charts, "kinds": kinds, "areas": areas, "skills": skills });
-        let mut d = Data { progress, told, ..Data::default() };
+        let mut d = Data { progress, told, by: text(&map, "name"), ..Data::default() };
         let ids = |key: &str| -> HashMap<String, usize> { list(v, key).iter().enumerate().map(|(i, o)| (text(o, "id"), i)).collect() };
         let (charts, kinds, areas) = (ids("charts"), ids("kinds"), ids("areas"));
         let places = all.iter().enumerate().map(|(i, p)| Ok((json::from_str::<Named>(p.get()).map_err(e)?.id, i))).collect::<Result<HashMap<_, _>, String>>()?;
@@ -198,7 +200,7 @@ impl Data {
         // As it was before 0.3.14: an entrance is a lamp with a link into an area, and `by` of a place a link to that.
         for e in list(&json!({ "l": entrances }), "l").iter().filter(|_| old) {
             find(&areas, e, "to").or_else(|_| find(&charts, e, "to"))?;
-            d.lamps.push(Lamp { id: text(e, "id"), at: Some(d.at(e, |c| charts.get(c).copied())?), sign: "door".into(), words: text(e, "way"), tip: text(e, "tip") });
+            d.lamps.push(Lamp { id: text(e, "id"), at: Some(d.at(e, |c| charts.get(c).copied())?), sign: "door".into(), words: text(e, "way"), tip: text(e, "tip"), photo: text(e, "photo") });
             d.links.push(Link { from: text(e, "id"), to: text(e, "to"), how: "door".into(), one: false });
         }
         // As they grow, a list this long would be there twice; and most are called what their kind is.
@@ -219,7 +221,7 @@ impl Data {
             d.areas[area].used = true;
             d.places.push(Place {
                 id: text(p, "id"), kind, area, name, at, words: text(p, "at"), way: text(p, "way"), tip: text(p, "tip"), skill: text(p, "skill"), told: text(p, "told"),
-                code: texts(p, "code"), count: p["count"].as_u64().unwrap_or(1).max(1) as u32, of: texts(p, "of"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), maybe: p["maybe"] == true, gone: p["gone"] == true, lies, high, opened_by: None, opens,
+                code: texts(p, "code"), photo: text(p, "photo"), count: p["count"].as_u64().unwrap_or(1).max(1) as u32, of: texts(p, "of"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), maybe: p["maybe"] == true, gone: p["gone"] == true, lies, high, opened_by: None, opens,
             });
         }
         if places.len() != d.places.len() { return Err("two places have the same id".into()); }
@@ -291,7 +293,7 @@ impl Data {
     /// Lamps and links as they stand in a file. One on a chart that is not here is none.
     pub fn ways(&mut self, lamps: &Value, links: &Value) { let (l, k) = self.joins(lamps, links); self.lamps.extend(l); self.links.extend(k); }
     pub fn joins(&self, lamps: &Value, links: &Value) -> (Vec<Lamp>, Vec<Link>) {
-        (entries(lamps).into_iter().filter(|(_, o)| o["chart"].is_null() || self.locate(o).is_some()).map(|(id, o)| Lamp { id, at: self.locate(o), sign: text(o, "sign"), words: text(o, "words"), tip: text(o, "tip") }).collect(),
+        (entries(lamps).into_iter().filter(|(_, o)| o["chart"].is_null() || self.locate(o).is_some()).map(|(id, o)| Lamp { id, at: self.locate(o), sign: text(o, "sign"), words: text(o, "words"), tip: text(o, "tip"), photo: text(o, "photo") }).collect(),
             entries(links).into_iter().map(|(_, o)| Link { from: text(o, "from"), to: text(o, "to"), how: text(o, "how"), one: o["one"] == true }).collect())
     }
 

@@ -3,7 +3,7 @@
 use crate::program::Shelf;
 use std::path::Path;
 
-const PAGE: [(&str, &str, &[u8]); 55] = [
+const PAGE: [(&str, &str, &[u8]); 57] = [
     ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("style.css", "text/css; charset=utf-8", include_bytes!("../ui/style.css")),
     ("fonts/sans.ttf", "font/ttf", include_bytes!("../ui/fonts/sans.ttf")),
@@ -37,6 +37,8 @@ const PAGE: [(&str, &str, &[u8]); 55] = [
     ("caps.css", "text/css; charset=utf-8", include_bytes!("../ui/caps.css")),
     ("quick.css", "text/css; charset=utf-8", include_bytes!("../ui/quick.css")),
     ("lead.css", "text/css; charset=utf-8", include_bytes!("../ui/lead.css")),
+
+    ("zone.css", "text/css; charset=utf-8", include_bytes!("../ui/zone.css")),
     ("space.js", "text/javascript; charset=utf-8", include_bytes!("../ui/space.js")),
     ("news.js", "text/javascript; charset=utf-8", include_bytes!("../ui/news.js")),
     ("own.js", "text/javascript; charset=utf-8", include_bytes!("../ui/own.js")),
@@ -52,6 +54,8 @@ const PAGE: [(&str, &str, &[u8]); 55] = [
     ("caps.js", "text/javascript; charset=utf-8", include_bytes!("../ui/caps.js")),
     ("quick.js", "text/javascript; charset=utf-8", include_bytes!("../ui/quick.js")),
     ("lead.js", "text/javascript; charset=utf-8", include_bytes!("../ui/lead.js")),
+
+    ("zone.js", "text/javascript; charset=utf-8", include_bytes!("../ui/zone.js")),
     ("runs.js", "text/javascript; charset=utf-8", include_bytes!("../ui/runs.js")),
     ("screen.js", "text/javascript; charset=utf-8", include_bytes!("../ui/screen.js")),
     ("backdrop.js", "text/javascript; charset=utf-8", include_bytes!("../ui/backdrop.js")),

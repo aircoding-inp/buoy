@@ -100,7 +100,8 @@ impl Painter {
             match i {
                 Item::Text { at, text, look } => {
                     let c = if *look == "key" { &s.key.text.color } else { &s.words(look).color };
-                    if l.free { self.glow(to, text, at, k * s.words(look).size / s.title.size)?; }
+                    // A key's letters stand on their cap, not on the game.
+                    if l.free && *look != "key" { self.glow(to, text, at, k * s.words(look).size / s.title.size)?; }
                     // On a faded plate letters need an edge of their own.
                     if shade < 0.5 && *look != "key" {
                         let dark = Color([0.0, 0.0, 0.0, 0.35]);

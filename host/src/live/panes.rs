@@ -127,6 +127,8 @@ impl Panes {
     pub fn raise(&self) {
         // SAFETY: see above.
         for p in self.all.values() { unsafe { let _ = SetWindowPos(p.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); } }
+        // What he reads and writes on the game lies above what is drawn there.
+        super::keep_on_game();
     }
     /// Whether all of them lie above this window: a game may have put itself on top since.
     pub fn above(&self, game: Number) -> bool {

@@ -97,7 +97,7 @@ pub unsafe extern "system" fn Java_buoy_Side_begin(e: *mut JNIEnv, _: jclass, ho
             source: Box::new(|w, sight| { let _ = side::<()>("game", &[Arg::Ss(&w.apps)]); Box::new(Screen::new(sight)) }), there: Box::new(live::there), front: Box::new(|_| None), pad: Box::new(|| None), net: Box::new(net),
             out: Box::new(|news| { *NEWS.lock().unwrap_or_else(|e| e.into_inner()) = news.clone(); let _ = side::<()>("news", &[Arg::S(&news)]); }),
             reveal: Box::new(buoy::machine::reveal),
-            show: Box::new(|| ()),
+            show: Box::new(|_| ()),
         };
         let (p, line) = Program::new(world);
         let _ = send.send(line);

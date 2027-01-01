@@ -41,11 +41,9 @@ color = "#6ee7b7"
 [warn]
 color = "#fbbf24"
 
-[key]                                    # what the player presses
-size = 13.5
+[key]                                    # what the player presses: a cap as light as the letters of [text], with letters as dark as the plate,
+size = 13.5                              # unless `fill` and `color` say another
 weight = 600
-color = "#06281c"
-fill = "#34d399"
 corner = 5
 
 [line]                                   # above a row or column with the look `line`

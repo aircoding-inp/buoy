@@ -18,6 +18,7 @@ import * as letter from './letter.js';
 import * as pad from './pad.js';
 import * as edit from './edit.js';
 import * as mark from './mark.js';
+import * as zone from './zone.js';
 import * as route from './route.js';
 import * as routes from './routes.js';
 import * as people from './people.js';
@@ -26,7 +27,7 @@ import { land, onland } from './land.js';
 import { onown } from './own.js';
 import { oncommons, wish } from './commons.js';
 
-const PAGES = { home, games, deck, map: city, maps, edit, mark, route, routes, people, quick, screen: panels, backdrop, store, ring, sign: sign_, buoy }, win = $('#win'), view = $('#view'), tools = $('#tools'), over = $('#over'), top_ = $('#top'), wipe = $('#wipe');
+const PAGES = { home, games, deck, map: city, maps, edit, mark, route, routes, people, quick, screen: panels, backdrop, store, ring, sign: sign_, buoy, zone }, win = $('#win'), view = $('#view'), tools = $('#tools'), over = $('#over'), top_ = $('#top'), wipe = $('#wipe');
 
 /* ---- what is seen ---- */
 /** Every page but the first is light all over, with one thing of its own on it: see stage.css. */
@@ -92,6 +93,17 @@ function to(v) {
   wipe.className = ''; void wipe.offsetWidth; wipe.className = 'on'; clearTimeout(to.timer); to.timer = setTimeout(go, 260);
 }
 
+/** What is said where he is lies on the game: the window is small and shows nothing else. A phone has no window there, and shows it as a page. */
+const ZONE = 450, zoned = () => S.view === 'zone' && !phone;
+/** There with it, or back at the page that he left; `whole`: as the whole window, in front. */
+function lays(on, was, whole = false) {
+  PAGES[S.view]?.gone?.(); tip(); S.view = on ? 'zone' : PAGES[was] && was !== 'zone' ? was : 'home'; if (!on && S.view !== 'home') PAGES[S.view].begin?.();
+  document.documentElement.classList.toggle('zoned', zoned());
+  if (!phone) tell({ do: 'zone', on, ...whole && { whole } });
+  tell({ do: 'at', page: S.view }); draw(); size();
+}
+const unlaid = () => zone.leave(lays);
+zone.onwhole(then => { zone.leave((on, was) => lays(on, was, true)); if (sign_.need(then)) then(); above(); });
 /** Android's keyboard takes its place from the window. What is laid out stays as it is and moves up as far as the field needs to be seen. */
 function lift() {
   const e = document.activeElement, low = phone && size.of && innerWidth === size.of[0] && innerHeight < size.of[1] - 90 && !!e?.matches('input,textarea,select'); win.style.transform = ''; win.style.height = low ? `${S.H}px` : '';
@@ -101,10 +113,12 @@ function lift() {
 function size() {
   const { innerWidth, innerHeight: h } = window, [l, r] = size.cut || [0, 0], w = innerWidth - l - r; if (!innerWidth || !h || lift()) return;
   size.of = [innerWidth, h];
-  S.tall = w < h * .9;
+  // On the game the window is small, and all of it is one plate as wide as it.
+  const small = zoned();
+  S.tall = !small && w < h * .9;
   // A phone that lies has little height: there the pages are lower, or the words would be too small to read.
-  const k = S.tall ? Math.min(w / 400, h / 720) : Math.min(w / 1180, h / (h < 500 ? 560 : 760), 2);
-  S.W = Math.round(w / k); S.H = Math.round(h / k); win.style.zoom = k; size.zoom = k; win.classList.toggle('tall', S.tall); win.classList.toggle('lies', !S.tall && h < 500);
+  const k = small ? w / ZONE : S.tall ? Math.min(w / 400, h / 720) : Math.min(w / 1180, h / (h < 500 ? 560 : 760), 2);
+  S.W = Math.round(w / k); S.H = Math.round(h / k); win.style.zoom = k; size.zoom = k; win.classList.toggle('tall', S.tall); win.classList.toggle('lies', !small && !S.tall && h < 500);
   win.style.setProperty('--W', `${S.W}px`); win.style.setProperty('--H', `${S.H}px`);
   S.cut = [l / k, r / k]; win.style.setProperty('--cl', `${l / k}px`); win.style.setProperty('--cr', `${r / k}px`);
   if (S.view && (S.view !== 'home' || game())) draw();
@@ -126,10 +140,18 @@ function take(m) {
   const was = S.game; if (m.open && !asked && m.open.game !== S.game && !(first && m.ordered && !runs)) S.game = m.open.game;
   // Who has never been to one chooses himself, unless one of them runs; his favourite is for the start, not for the moment in which he names it.
   if (!game()) { const last = m.games.find(g => g.id === m.last), g = last?.there ? last : m.games.find(g => g.there) || (bare && m.ordered ? m.games[0] : last); g ? choose(g.id) : S.game = ''; }
-  if (first) { to(S.game ? 'home' : 'games'); if (S.game && !m.notes.quiet && letter.notes().length) { letter.open('news', true); above(); } return; }
+  // He has called the window with a key in the game: for what is said where he is, or for a new mark where he stands.
+  const c = m.open?.shots?.come?.n !== called.n ? m.open?.shots?.come : null, near = c && !c.put;
+  // A page that was made for the key alone has nothing else to show first.
+  if (first) { to(S.game ? 'home' : 'games'); if (!near) { if (S.game && !m.notes.quiet && letter.notes().length) { letter.open('news', true); above(); } return; } }
   maps.laid();
-  // He has called the window with a key in the game: the map around him, or a new mark where he stands.
-  const c = m.open?.shots?.come; if (c && c.n !== called.n) { called.n = c.n; tell({ do: 'shots', what: 'came' }); if (c.game === S.game && city.has() && !letter.seen() && !S.sure) { if (sets() && came.at) { S.of = came.at[1]; came.at = null; } if (c.put) mark.open(c.spot, true); else if (c.spot) city.near(c.spot); return to(c.put ? 'mark' : 'map'); } }
+  if (c) {
+    called.n = c.n; tell({ do: 'shots', what: 'came' });
+    if (near) { const none = () => phone ? note('附近没有点位') : tell({ do: 'zone', on: false, none: true }); return c.game === S.game || zone.on() ? zone.call(c.spot, lays, none) : none(); }
+    unlaid();
+    if (c.game === S.game && city.has() && !letter.seen() && !S.sure) { if (sets() && came.at) { S.of = came.at[1]; came.at = null; } mark.open(c.spot, true); return to('mark'); }
+  }
+  if (S.view === 'zone') { if (zone.fits()) update(); else unlaid(); return; }
   if (!S.game && ['home', 'deck', 'map', 'maps', 'edit', 'mark', 'route', 'routes', 'people', 'quick', 'screen'].includes(S.view)) return to('games');
   if (S.view === 'games' && !was && S.game || S.view === 'deck' && deck.came()) { update(); return to('home'); }
   if (['map', 'edit', 'mark', 'route', 'routes'].includes(S.view) && !city.has()) return to('maps');
@@ -142,7 +164,8 @@ function take(m) {
   if (S.view === 'maps' && maps.came()) return to(maps.came.edit ? 'edit' : 'map');
   update();
 }
-chrome.webview.addEventListener('message', e => take(e.data));
+// The host alone says that the window has left the game: he has asked for all of it there.
+chrome.webview.addEventListener('message', e => e.data.zone === false ? unlaid() : take(e.data));
 
 /* ---- from the player ---- */
 const DO = {
@@ -153,7 +176,7 @@ const DO = {
   first: () => { if (letter.seen()) return; if (sets() && came.at) { S.of = came.at[1]; came.at = null; } to('games'); },
   set: () => { if (letter.seen() || sets()) return; came(); to(renews() || !S.game ? 'buoy' : beside()[0][0]); }, buoy: () => { if (!sets()) came(); to('buoy'); }, store: () => { if (!sets()) came(); to('store'); }, page: d => to(d.to),
   tellus: () => { if (M.crashed) DO.calm(); letter.open('words'); }, calm: () => { M.crashed = false; tell({ do: 'calm' }); above(); },
-  min: () => tell({ do: 'minimize' }), close: () => tell({ do: 'close' }),
+  min: () => tell({ do: 'minimize' }), close: () => tell({ do: 'close' }), zone_off: unlaid,
   tick: () => { S.sure.tick.on = !S.sure.tick.on; above(); $('.dlg .swt', over).focus(); },
   answer: d => {
     const s = S.sure; S.sure = null; const run = () => { if (s.tell) tell(s.tick ? { ...s.tell, [s.tick.as]: !!s.tick.on } : s.tell); s.done?.(); PAGES[S.view].update?.(); };
@@ -172,6 +195,7 @@ function leave() {
   if (letter.shut()) { above(); return true; }
   if (S.view === 'home') return false;
   if (PAGES[S.view].shut?.()) { bar(); return true; }
+  if (S.view === 'zone') { unlaid(); return true; }
   if (S.view === 'edit') { to(edit.came() && city.has() ? 'map' : 'maps'); return true; }
   if (S.view === 'routes' && S.from === 'quick') { to('quick'); return true; }
   if (['maps', 'mark', 'route', 'routes', 'people'].includes(S.view) && city.has()) { to('map'); return true; }
@@ -244,7 +268,7 @@ document.addEventListener('visibilitychange', wake);
 addEventListener('resize', size); document.addEventListener('focusin', () => { if (lift.on) lift(); });
 // The ground has moved, or something of it has come.
 land.signs({ draw: mark.quiet, over: mark.sought, touch: id => { mark.open(id.replace('@', '')); to('mark'); } }); mark.onleft(id => { if (id) city.shows(id); if (S.view === 'mark') to('map'); });
-const moved = () => { if (!to.next && ['map', 'maps', 'edit', 'mark', 'route', 'routes', 'quick'].includes(S.view)) { bar(); PAGES[S.view].update(); } };
+const moved = () => { if (!to.next && ['map', 'maps', 'edit', 'mark', 'route', 'routes', 'quick', 'zone'].includes(S.view)) { bar(); PAGES[S.view].update(); } };
 onland(moved); onown(moved); oncommons(() => { land.redraw(); moved(); });
 onshape(() => { if (S.view) update(); });
 pad.walk({

@@ -33,6 +33,6 @@ const BACK = `<button class="ic" data-act="leave" title="返回" aria-label="返
 const NAMES = { maps: '地图', people: '账号', games: '游戏', deck: '插件' };
 export const nav = on => `<div class="nav">${BACK}<h1>${NAMES[on]}</h1><div class="by"></div></div>`;
 /** Pages that belong together have one plate with all their names instead of a heading. `S.of`: those of a plugin, or 设置. */
-const SETS = { plugin: [['quick', '快速开始', () => S.kit], ['screen', '面板'], ['ring', '快捷键', () => !phone]], set: [['backdrop', '背景', () => M.games.length > 0], ['sign', '账号', () => !!M.commons?.account && M.commons.on], ['store', '存储', () => M.games.length > 0], ['buoy', '关于']] };
+const SETS = { plugin: [['quick', '快速开始', () => S.kit], ['screen', '悬浮框'], ['ring', '快捷键', () => !phone]], set: [['backdrop', '背景', () => M.games.length > 0], ['sign', '账号', () => !!M.commons?.account && M.commons.on], ['store', '存储', () => M.games.length > 0], ['buoy', '关于']] };
 export const beside = () => SETS[S.of].filter(p => !p[2] || p[2]()).map(p => p.slice(0, 2));
 export const set = on => `<div class="nav">${BACK}${oneof('page', beside(), on, 'large')}</div>`;

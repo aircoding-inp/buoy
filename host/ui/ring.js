@@ -6,7 +6,7 @@ import { said } from './pad.js';
 import { above, hull, path } from './space.js';
 
 /** Those of the program itself. */
-const OWN = { note: '标记问题', walk: '录制路线', mark: '放标记', near: '看留言', shot: '截图' };
+const OWN = { note: '标记问题', walk: '录制路线', mark: '放标记', near: '实景提示', shot: '截图' };
 const HOLDS = [['ctrlKey', 'Ctrl'], ['altKey', 'Alt'], ['shiftKey', 'Shift']];
 /** As keys.rs names them. */
 const CODES = { Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', NumpadEnter: 'Enter' };

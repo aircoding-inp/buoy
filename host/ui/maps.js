@@ -540,13 +540,13 @@ export const DO = {
   only: d => { of_ = d.of; at = 0; key_ = ''; update(); }, look: () => $('.find', root).focus(),
   ...net.DO, bad: (d, e, go) => net.DO.bad(d, '这张地图', go),
   /** Off: only what is in our edition, and his own. */
-  alone: () => { const c = net.online(); c.alone = !c.alone; tell({ do: 'commons', what: 'alone', on: c.alone }); update(); tip('[data-act=alone]', c.alone ? '' : '显示其他玩家的标记、路线和留言'); },
+  alone: () => { const c = net.online(); c.alone = !c.alone; tell({ do: 'commons', what: 'alone', on: c.alone }); update(); tip('[data-act=alone]', c.alone ? '' : '显示其他玩家的标记、路线和实景提示'); },
   walks: () => {
     const c = net.online(), turn = on => { c.share = on; tell({ do: 'commons', what: 'share', on }); update(); };
     if (!c.share) { turn(true); return tip('[data-act=walks]', '匿名上传路线与识别数据，用于改进路线和定位'); } if (!c.ways) return turn(false);
     const tick = { word: '同时删除已上传的', as: 'back' }; S.sure = { text: '关闭「一起完善地图」？', word: '关闭', tell: { do: 'commons', what: 'share', on: false }, tick, done: () => { c.share = false; if (tick.on) tell({ do: 'commons', what: 'unwalk' }); } };
   },
-  see: () => { const c = net.online(); S.sure = { text: `恢复显示 ${c.unseen} 个已屏蔽的玩家？`, small: '重新看到他们的标记、路线和留言', word: '恢复', tell: { do: 'commons', what: 'see' }, done: () => { c.unseen = 0; } }; },
+  see: () => { const c = net.online(); S.sure = { text: `恢复显示 ${c.unseen} 个已屏蔽的玩家？`, small: '重新看到他们的标记、路线和实景提示', word: '恢复', tell: { do: 'commons', what: 'see' }, done: () => { c.unseen = 0; } }; },
   fetch_: d => { const c = about(d); came.edit = false; wants = { from: there().maps?.now || '' }; net.take('map', c.o.id); update(); },
   like: () => { net.like(here()[1]); update(); },
   /** To all, or in a file to a friend. */

@@ -190,6 +190,11 @@ The file is JSON. Lengths in metres, z upwards, as in `position@1`. Whatever is 
 {"id":"0a1b2c3d4e5f6071","name":"屋顶一圈","loop":false,"stops":[{"id":"S7","kind":"chest","chart":"tower-b1","grid":1,"x":1010.5,"y":980.2,"z":12.0},{"chart":"surface","grid":1,"x":990.0,"y":1002.0,"how":"up"}]}
 ```
 
+`loading@1` (0.3.16), by the host, while files are still on their way that the giver of `position@1` fetches as a whole, its map: the player may stand on the part that is not here yet. Whoever would say that he is being looked for says that the map is being fetched. `percent`*: so many hundredths of it are here, by its bytes, 0 to 99; only for a map whose size somebody has measured.
+```json
+{ "percent": 42 }
+```
+
 `ways@1` (0.3.15), by the host, while the player has any: the marks to read that lie on the map in use, called lamps here, and to a place no more than one way, which the host has chosen. The ways belong to the game, whatever map is in use. A file, as in `places@1`.
 ```json
 {"file":"my/given.json","version":"17"}

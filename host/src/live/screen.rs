@@ -193,7 +193,7 @@ impl Source for Screen {
         self.sight.set_game(at.map(|at| (w, at)));
         let Some(at) = at else { return (Game::Covered, self.size) };
         self.size = (at.w, at.h);
-        let front = self.always || unsafe { GetForegroundWindow() } == hwnd(w);
+        let front = self.always || super::at_game(hwnd(w));
         // Nothing is looked at then.
         if !front { self.lens = None; }
         (if front { Game::Front } else { Game::Covered }, self.size)
@@ -202,7 +202,7 @@ impl Source for Screen {
     fn alone(&self, at: &Rect) -> bool {
         let Some((w, game)) = self.sight.game() else { return false };
         // SAFETY: a plain call.
-        let front = self.always || unsafe { GetForegroundWindow() } == hwnd(w);
+        let front = self.always || super::at_game(hwnd(w));
         // Read alone, it has nothing of others on it. Without the card it may have to be read from the screen again.
         let own = !self.whole && self.alone == (Some(w), Alone::Good) && self.card.is_some();
         front && client(hwnd(w)) == Some(game) && (own || !covered(hwnd(w), &Rect { x: at.x + game.x, y: at.y + game.y, ..*at }))

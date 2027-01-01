@@ -6,6 +6,22 @@
 # with what it is `of`. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.4.1"
+title = "Buoy 0.4.1"
+date = "2027-01-02"
+new = [
+    { of = "实景提示", text = "游戏里按 Alt+V，这个地方大家写的话和图片直接出现在游戏画面上，滚轮翻看" },
+    { of = "实景提示", text = "当场就能写一条，Alt+S 截的图直接附上，选只给自己看还是给所有人" },
+    { of = "实景提示", text = "走近目标，它的照片和拿法自己出现在旁边" },
+]
+better = [
+    { of = "指引", text = "地图还在下载时会写「正在下载地图」和百分比" },
+    { of = "指引", text = "按键提示换成每个游戏自己的颜色，字更清楚" },
+    { of = "名字", text = "「面板」改叫「悬浮框」；按键叫「开始指引」（指引中是「暂停指引」）「撤销上次操作」「下一步走法」" },
+    { of = "账号", text = "注册和登录连不上时会自己再试" },
+]
+
+[[note]]
 program = "0.4.0"
 title = "Buoy 0.4.0"
 date = "2027-01-01"

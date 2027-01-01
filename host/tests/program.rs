@@ -98,7 +98,7 @@ fn open_later(home: &Folder, store: &Store, again: &Again, phone: bool, journal:
     let (shelf_too, guides_too, there_too) = (shelf.clone(), guides.clone(), there.clone());
     let thread = std::thread::spawn(move || {
         let (p, l) = Program::new(Around {
-            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, show: Box::new(|| ()), reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
+            plugins, data, shelf: shelf_too, guides: guides_too, overlay: false, journal, show: Box::new(|_| ()), reveal: Box::new(move |f| { let _ = shown.send(f.into()); }),
             source: Box::new(move |_, _| Box::new(s.clone())),
             there: Box::new(move |all| all.iter().map(|w| there_too.lock().unwrap().iter().any(|t| w.title.contains(t))).collect()),
             front: Box::new(move |all| all.iter().position(|w| faced_too.lock().unwrap().as_ref().is_some_and(|t| w.title.contains(t)))), pad: Box::new(|| Some("playstation")),

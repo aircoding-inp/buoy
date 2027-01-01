@@ -144,7 +144,7 @@ impl Page {
         let thread = std::thread::spawn(move || {
             let screen = Screen::new((1920, 1080), Box::new(|_, _| [90; 3]));
             let (p, l) = Program::new(Around {
-                plugins, data, shelf: Shelf::default(), guides: Default::default(), overlay: false, journal, show: Box::new(|| ()), reveal: Box::new(|_| {}), source: Box::new(move |_, _| Box::new(screen.clone())), there: Box::new(|all| vec![false; all.len()]), front: Box::new(|_| None), pad: Box::new(|| None),
+                plugins, data, shelf: Shelf::default(), guides: Default::default(), overlay: false, journal, show: Box::new(|_| ()), reveal: Box::new(|_| {}), source: Box::new(move |_, _| Box::new(screen.clone())), there: Box::new(|all| vec![false; all.len()]), front: Box::new(|_| None), pad: Box::new(|| None),
                 shop: buoy::shop::ours(), community: None, program: None, phone: false, again: Box::new(|| Ok(())), net: Box::new(|| Ok(Box::new(NoNet))), out: Box::new(move |t| { let _ = out.send(t); }),
             });
             send.send(l).unwrap();

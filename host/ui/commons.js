@@ -90,7 +90,13 @@ export const talks = () => reached() && !!online().ours;
     `ready`: the sentences that lie open to be taken. */
 let now = null, open = '', ready = false, flips = false, /** The pictures that go along, by their files: three at most; '' is what he saw last. */ picks = [];
 /** So many pictures one comment has at most. */
-const MOST_PICS = 3, ROW = 12;
+export const MOST_PICS = 3; const ROW = 12;
+export { MOST };
+/** Who made the map in use, for what it says itself. */
+export const source = () => { const m = there()?.maps, l = m?.maps || []; return (l.find(o => o.id === m.now && o.id !== 'ours') || l.find(o => !o.id))?.name || '地图'; };
+/** The pictures that go along, by their files; and which are to. */
+export const picked = () => chosen().slice();
+export const pick = files => { picks = files.slice(0, MOST_PICS); };
 /** The pictures of the game that he has made with the key, the newest first; where he has none, what the program saw last. */
 export const shots = () => { const l = M.open?.shots?.all || []; return l.length ? l : online().view ? [{ file: '', src: online().view }] : []; };
 const chosen = () => { const l = shots(); return picks = picks.filter(f => l.some(s => s.file === f)); };
@@ -116,6 +122,21 @@ function seenby() {
   const on = aloud(), name = online().name, turns = flips; flips = false;
   return `<button class="coin ${on ? 'on' : ''} ${turns ? 'turn' : ''}" data-act="aloud" data-to="${on ? '' : '1'}" role="switch" aria-checked="${on}" title="${on ? '改成仅自己看' : '改成给所有人看'}"><i>${on ? BOTH : ONE}</i>${on ? '所有人' : '仅自己'}</button>${on && name ? `<span class="nmd">${esc(name)}</span>` : ''}`;
 }
+/** Away from a board: all that is said here, one after the other, as what it is. What only he reads first, then the others', then what he has said to all.
+    `drop`: the sign that takes one of his away; `can`: he may say that it is of use. */
+export function entries({ of, to, loud }) {
+  const own = loud ? his().says.filter(s => s.of === of) : [], ids = new Set(own.map(s => s.id)), l = loud ? (about(of)?.says || []).filter(s => !ids.has(s.id)) : [], may = loud && (of[0] === '@' || about(of)?.been || about(of)?.mine);
+  const pics = s => !s.photo ? [] : [s.id, ...Array.from({ length: s.id ? s.more?.length ?? (s.more || 0) : 0 }, (_, i) => `${s.id}+${i + 1}`)].map(id => ({ id, src: photo(id) }));
+  return [...notes(to).map(([id, n]) => ({ id, mine: true, by: '仅自己', words: [n.text], pics: pics({ id, photo: n.photo, more: n.more }), drop: 'unnote' })),
+    ...l.map(s => ({ id: s.id, by: s.by || '玩家', who: s.who, words: [s.words], pics: pics(s), can: !!may, up: !!voice(s.id).up })),
+    ...own.map(s => ({ id: s.id, mine: true, by: online().name || '我', note: waits(s).replace(/<[^>]+>/g, ''), words: [s.words], pics: pics(s), drop: 'unsay' }))];
+}
+/** What is written next is about this; whether others read it. */
+export function spoken(at_) { const loud = at_.loud = at_.loud && talks(); if (now?.of !== at_.of) { plain(); open = ''; } now = at_; return loud; }
+/** He has written it: for all, or for himself. */
+export const send = t => { now?.loud && aloud() ? said('say', t) : noted(t); };
+export { seenby as forwhom };
+
 /** Where he writes, the same everywhere: the picture, the words, ready ones to fill in, for whom it is, and the button `act` that says `word` if it is the
     main thing there. `src`: a picture that is there already; `loud`: whether others can read it. */
 export function writing({ act = 'send', word = '发送', most = MOST, hint, text = '', loud, src = '', says = READY }) {
@@ -151,10 +172,10 @@ export const plea = a => a.answers ? '有人回答了' : a.due && online().away 
 /** What was said, who cannot find it, and where he writes himself. `at`: where it lies; `to`: the place or mark on his map, of which `kind`; `loud`: whether
     others can read and write here. */
 export function board(at_, few = 0) {
-  const loud = at_.loud = at_.loud && talks(); if (now?.of !== at_.of) { plain(); open = ''; } now = at_; const { of } = now;
+  const loud = spoken(at_), { of } = now;
   const a = loud && his().asks[of], lost = loud && about(of)?.lost || 0;
   const who = few ? '' : a ? `<b>${plea(a)}</b><button class="qt" data-act="found">找到了</button>` : lost ? `<b><span class="num">${lost}</span> 人找不到</b>` : '';
-  return `<div class="cms"><div class="ls">${lines(now, few)}</div>${who ? `<div class="wh0">${who}</div>` : ''}${writing({ hint: loud ? '留言' : '留言，只有自己看得到', loud })}</div>`;
+  return `<div class="cms"><div class="ls">${lines(now, few)}</div>${who ? `<div class="wh0">${who}</div>` : ''}${writing({ hint: loud ? '实景提示' : '实景提示，只有自己看得到', loud })}</div>`;
 }
 /** Puts it into its place and leaves alone what he is writing there, as long as it is about the same `of`. */
 export function lay(e, html, of = '') {
@@ -259,7 +280,7 @@ export const BOARD = {
   /** The file is deleted. */
   toss: d => { const all = M.open?.shots?.all || []; M.open.shots.all = all.filter(s => s.file !== d.file); tell({ do: 'shots', what: 'drop', game: M.open.game, files: [d.file] }); heard(); },
   unsay: d => { const h = his(); h.says = h.says.filter(s => s.id !== d.id); tell({ do: 'commons', what: 'unsay', id: d.id }); heard(); },
-  send: () => { const t = text(); now?.loud && aloud() ? said('say', t) : noted(t); },
+  send: () => send(text()),
   ready: () => { ready = !ready; heard(); },
   /** A ready sentence takes the place of another one, and follows what he has written himself; then the others are gone. */
   fill: d => { ready = false; const i = $('.wr input'), t = i.value.trim(), had = !t || [...i.closest('.wr').querySelectorAll('.rds button')].some(b => b.dataset.to === t); i.value = (had ? d.to : `${t}，${d.to}`).slice(0, i.maxLength); i.dispatchEvent(new Event('input', { bubbles: true })); ready = false; heard(); const n = $('.wr input'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); },
@@ -274,6 +295,6 @@ export const BOARD = {
     // The program does all of it or nothing: what it has done comes back with his map.
     tell({ do: 'map', what: 'hush', id: there().maps.now, say: s.id, note: id, files, entry: { to, kind, chart, x, y, text: s.words, at: Date.now(), ...files[0] && { photo: files[0] }, ...files[1] && { more: files.slice(1) } } });
   },
-  unnote: d => { const n = mine().notes[d.id], put = e => { set([['notes', d.id, e]]); heard(); }; if (n) { put(null); undone('留言已删除', () => put(n)); } },
+  unnote: d => { const n = mine().notes[d.id], put = e => { set([['notes', d.id, e]]); heard(); }; if (n) { put(null); undone('已删除', () => put(n)); } },
   found: () => { if (!now) return; delete his().asks[now.of]; tell({ do: 'commons', what: 'found', id: now.of }); heard(); },
 };

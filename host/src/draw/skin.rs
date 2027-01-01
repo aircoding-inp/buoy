@@ -83,12 +83,15 @@ impl Skin {
             let Value::Table(lines) = lines else { return Err(format!("`{part}` has to be a part: [{part}]")) };
             for (name, v) in lines {
                 let text = part == "text" || TEXTS.contains(&part.as_str());
-                if !to.contains_key(&name) && !(text && matches!(name.as_str(), "font" | "size" | "weight" | "color")) {
+                if !to.contains_key(&name) && !(text && matches!(name.as_str(), "font" | "size" | "weight" | "color")) && (part.as_str(), name.as_str()) != ("key", "fill") {
                     return Err(format!("[{part}]: {}", crate::words::unknown("line", &name, &to.keys().map(String::as_str).collect::<Vec<_>>())));
                 }
                 to.insert(name, v);
             }
         }
+        // A key is a cap in the look's own two colours: so it belongs to every game without a line of its skin.
+        let cap = [("fill", all["text"]["color"].clone()), ("color", Value::String(all["plate"]["fill"].as_str().unwrap_or_default().chars().take(7).collect()))];
+        if let Some(key) = all.get_mut("key").and_then(Value::as_table_mut) { for (name, v) in cap { key.entry(name).or_insert(v); } }
         let text = all["text"].as_table().cloned().unwrap_or_default();
         for t in TEXTS { if let Some(to) = all.get_mut(t).and_then(Value::as_table_mut) { for (k, v) in &text { if !to.contains_key(k) { to.insert(k.clone(), v.clone()); } } } }
         let s: Skin = Value::Table(all).try_into().map_err(|e: toml::de::Error| e.to_string())?;
@@ -127,6 +130,11 @@ mod tests {
         assert_eq!((s.title.font[0].as_str(), s.title.size, s.title.color), ("Noto Serif SC", 16.0, Color([1.0, 217.0 / 255.0, 140.0 / 255.0, 128.0 / 255.0])));
         assert_eq!((s.window.color.to_string(), s.title.color.to_string()), ("#ffffffff".into(), "#ffd98c80".into()));
         assert_eq!((s.key.text.font[0].as_str(), s.plate.shape, s.plate.corner), ("Noto Serif SC", Shape::Hollow, 10.0));
+        // A key wears the look's own colours, until the skin gives it others.
+        let s = Skin::read("[text]\ncolor = \"#ece5d8\"\n[plate]\nfill = \"#2b3240e0\"").unwrap();
+        assert_eq!((s.key.fill.to_string(), s.key.text.color.to_string()), ("#ece5d8ff".into(), "#2b3240ff".into()));
+        let s = Skin::read("[text]\ncolor = \"#ece5d8\"\n[key]\nfill = \"#454b50\"\ncolor = \"#f6f3ea\"").unwrap();
+        assert_eq!((s.key.fill.to_string(), s.key.text.color.to_string()), ("#454b50ff".into(), "#f6f3eaff".into()));
     }
     #[test]
     fn mistakes_are_named() {

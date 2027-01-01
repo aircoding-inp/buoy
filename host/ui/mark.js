@@ -129,6 +129,13 @@ const disc = (n, r, color) => picture(`${n} ${color}`, r * 2 + 12, (g, m) => {
 });
 /** All marks of a chart as the map shows them: his own, those of others as he has them, and theirs. */
 function on(c) { const l = marks().filter(([id, o]) => o.chart === c && mark(id)), m = all(); for (const o of net.on(c)) if (m[o.id] === undefined) l.push(['@' + o.id, look(o)]); return l; }
+/** Away from this page: where those of a chart lie; and of one what it is called, what its maker says and shows, and where what is said to it belongs. One
+    that gives something away is none of them. */
+export const around = c => on(c).filter(([, l]) => !hides(l)).map(([id, l]) => ({ id, ...stands(l) }));
+export function told(id) {
+  const l = mark(id); if (!l || hides(l)) return null; const far = theirs(id), his = !far && !foreign(id), of = far ? id.slice(1) : net.known(id);
+  return { name: SIGNS[l.sign]?.name || '标记', words: l.words, by: his ? '' : l.by || '玩家', src: far ? l.photo && net.photo(l.id) : foreign(id) ? '' : net.beside(l.photo), at: { of, to: far ? id.slice(1) : id, kind: `sign.${l.sign}`, ...stands(l), loud: of[0] !== '@' && (!his || net.out(`mark/${id}`)) } };
+}
 /** Only those that somebody cannot find, if he wants that. */
 let some = null; export const only = s => { some = s; };
 /** On the map: small, one for each spot that has room, and the rest as dots. From `afar`, where only numbers stand, they would lie over those. */

@@ -2,7 +2,7 @@
 //! Nothing here waits, reads the screen or calls a plugin; host.rs does.
 
 mod own;
-pub use own::{Kept, Wish};
+pub use own::{Kept, Wish, hundredths};
 pub mod told;
 mod tracks;
 
@@ -379,6 +379,9 @@ pub struct Hub {
     pub mended: Vec<Mended>,
     serial: u64,
     pub drawn: u64,
+    /// About how many bytes the game's map takes until the guide can begin, where that was measured; and when what is here of it was weighed last.
+    map_bytes: Option<u64>,
+    weighed: u64,
     /// Where the pictures on the overlay were found. It is kept while something shows them: a fact's publisher can be silent for a while.
     pictures: Arc<Pictures>,
     plain: Arc<Skin>,
@@ -438,14 +441,14 @@ impl Hub {
         // Before anything of it is opened: what a new program makes of the files begins with the first `open`.
         let backed = me.back_up(now.saturating_add_signed(crate::machine::ahead_of_utc_ms()));
         let places = me.mend("places.bin", true, |b| store::good(b).then_some(()))?.1;
-        let mended = places.map(|h| ("面板位置", h)).into_iter().collect();
+        let mended = places.map(|h| ("悬浮框位置", h)).into_iter().collect();
         let (places, told_too) = Store::open(options.state.join("places.bin"))?;
         let (maps, told_of_maps) = Maps::open(me.clone(), options.state.join("made"), now)?;
         let (records, told_of_records) = Records::open(me)?;
         let mut hub = Hub {
             maps, records, tracks: Default::default(), gaps: Default::default(), told: Default::default(), ground: None, lay_at: None, going: None, marks: Default::default(), now, live: false, falls: BTreeMap::new(), game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
             jobs: VecDeque::new(), fetches: VecDeque::new(), later: BTreeMap::new(), wished: BTreeMap::new(), bulk: BTreeSet::new(), fetching: BTreeSet::new(), coming: BTreeMap::new(), failed: BTreeMap::new(), spoilt: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), plays: None, keys: Given::default(), journal: Journal::default(), photo: None, view: Default::default(), shots: vec![], shot_at: None, wish: None, moments: Moments::default(), trail: Trail::default(), visits: None, whole: false, moment: None, sign: None, said: BTreeMap::new(), came: 0,
-            unwritten: None, strays: vec![], mended, serial: 0, drawn: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
+            unwritten: None, strays: vec![], mended, serial: 0, drawn: 0, map_bytes: None, weighed: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
         for t in [told, told_too].into_iter().flatten().chain(told_of_maps).chain(told_of_records) { hub.report("", &t); }
         hub.backed(backed);
@@ -772,6 +775,7 @@ impl Hub {
             match &*n { "position@1" => { self.track_gone(); self.gap_at(None, false); } "doing@1" => self.track_doing(None), "got@1" => self.track_got(None), _ => {} }
             self.serial += 1;
             self.note_fact(&n, None);
+            if self.renames(&n) { self.drawn += 1; }
             self.lost.insert(n, self.serial);
         }
         self.follow_facts();
@@ -1048,10 +1052,14 @@ impl Hub {
             if let Some(b) = self.plays.and_then(|k| keys::on(k, self.keys.buttons(plugin, id))) { return Some(b); }
             return self.press(plugin, id).map(|p| keys::shown(&p));
         }
-        self.slots.get(plugin)?.manifest.key.iter().find(|k| k.id == id).map(|k| k.name.clone())
+        self.key_name(plugin, id).map(String::from)
     }
+    /// What a key does now, in the player's words: one that undoes what it did before has another name `while` that lasts.
+    pub fn key_name(&self, plugin: &str, id: &str) -> Option<&str> { self.slots.get(plugin)?.manifest.key.iter().find(|k| k.id == id).map(|k| k.called(|f| self.facts.contains_key(f))) }
+    /// Whether a key is called otherwise while this fact is there: where its name stands, it is written anew.
+    fn renames(&self, fact: &str) -> bool { self.slots.values().any(|s| s.manifest.key.iter().any(|k| k.whilst.as_ref().is_some_and(|w| w.0 == fact))) }
     /// The keys of the plugins that are awake, by plugin and id, with their names: on a phone they are buttons.
-    pub fn touches(&self) -> Vec<(String, String, String)> { self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).map(|k| (s.me.id.to_string(), k.id.clone(), k.name.clone()))).collect() }
+    pub fn touches(&self) -> Vec<(String, String, String)> { self.slots.values().filter(|s| s.awake).flat_map(|s| s.manifest.key.iter().filter(|k| self.has(&k.with)).map(|k| (s.me.id.to_string(), k.id.clone(), k.called(|f| self.facts.contains_key(f)).to_string()))).collect() }
     /// Whether there is a use for a key, a setting or a panel that goes `with` this fact.
     pub fn has(&self, with: &Option<String>) -> bool { with.as_ref().is_none_or(|f| self.facts.contains_key(f)) }
     /// What the player presses for which key of which plugin, of those that are awake: the others leave it to the game.
@@ -1108,7 +1116,11 @@ impl Hub {
         if payload.is_some() || name == "led@1" { self.note_fact(name, payload.as_deref()); }
         match payload {
             // Files may lie with whoever publishes it from now on.
-            Some(payload) => if self.facts.insert(name.into(), Fact { payload, at: self.now, by: by.into(), keep, serial: self.serial }).is_none_or(|f| f.by != by) { self.look_anew(); },
+            Some(payload) => {
+                let (new, names) = (!self.facts.contains_key(name), self.renames(name));
+                if self.facts.insert(name.into(), Fact { payload, at: self.now, by: by.into(), keep, serial: self.serial }).is_none_or(|f| f.by != by) { self.look_anew(); }
+                if new && names { self.drawn += 1; }
+            }
             None => self.lose(vec![name.into()]),
         }
         self.told_fact(name);
@@ -1139,6 +1151,7 @@ impl Hub {
         self.leave_mark();
         if self.lay_at.is_some_and(|t| t <= now) { self.lay_again(); }
         if self.again.take_if(|t| *t <= now).is_some() { self.ask_again(None); self.find_pictures(false); }
+        self.give_loading();
     }
     /// When something is due next that is known now.
     pub fn due(&self) -> Option<u64> {
@@ -1426,6 +1439,10 @@ impl Hub {
         let silent = || self.coming.get(to).and_then(|c| c.since).filter(|at| self.now >= came.max(*at) + SILENT_MS).map(|_| "the servers say nothing".to_string());
         failed.map(|f| f.why.clone()).or_else(silent)
     }
+    /// How many bytes of a plugin's data are here, with what has come of the files on their way: it never goes back.
+    pub fn got(&self, plugin: &str) -> u64 { crate::files::weight(self.options.state.join(plugin).join("data"), &self.coming_of(plugin)) }
+    /// About how many bytes the game's map takes until the guide can begin, where somebody has measured that.
+    pub fn map_weighs(&mut self, bytes: Option<u64>) { self.map_bytes = bytes.filter(|b| *b > 0); }
     /// What has come of the plugin's files that are not there yet.
     pub fn coming_of(&self, plugin: &str) -> BTreeMap<PathBuf, u64> {
         let own = self.options.state.join(plugin);
@@ -1555,6 +1572,7 @@ impl Hub {
         self.begin();
         self.ask_again(Some(&far.to));
         self.find_pictures(false);
+        self.give_loading();
     }
 
     // ---- what the player does with the data

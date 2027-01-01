@@ -44,6 +44,12 @@ const ICON: u32 = WM_APP + 3;
 const ASK: u32 = WM_APP + 4;
 /// The program has begun anew, and this one is to go.
 const LEAVE: u32 = WM_APP + 5;
+/// He has pressed the key for what is said where he is: the page has to be there, and says whether the window is to lie on the game.
+const CALL: u32 = WM_APP + 6;
+/// On the game the window takes so much of its width and height, and lies so far from its right and its upper edge; it is never narrower
+/// than this, in units of 1/96 inch, as long as that is less than half of the game.
+const ON_GAME: (f64, f64, f64, f64) = (0.28, 0.58, 0.03, 0.14);
+const NARROWEST: i32 = 400;
 /// Clocks: each minute, and once when the page should have been there for long.
 const MINUTE: usize = 1;
 const EMPTY: usize = 2;
@@ -65,14 +71,20 @@ impl Desk {
         // SAFETY: a plain call; without a window it fails.
         if !tray.is_invalid() { let _ = unsafe { PostMessageW(Some(tray), NEWS, WPARAM(0), LPARAM(0)) }; }
     }
-    /// The window comes before the game: he has pressed a key for it there.
-    fn show(&self) {
+    /// He has pressed a key for the window in the game: all of it comes before the game, or only the page is to be there.
+    fn show(&self, whole: bool) {
         let tray = HWND(*lock(&self.tray) as _);
         // SAFETY: a plain call; without a window it fails.
-        if !tray.is_invalid() { let _ = unsafe { PostMessageW(Some(tray), SHOW, WPARAM(0), LPARAM(0)) }; }
+        if !tray.is_invalid() { let _ = unsafe { PostMessageW(Some(tray), if whole { SHOW } else { CALL }, WPARAM(0), LPARAM(0)) }; }
     }
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// How the window was before it lay on the game: not there, put away, or there, with where.
+enum Before { Absent, Away(WINDOWPLACEMENT), There(WINDOWPLACEMENT) }
+/// The window as a small one on the game, with what is said at one place. `on`: it lies there; before that the page is only asked whether
+/// there is such a place.
+struct OnGame { before: Before, on: bool }
 
 struct App {
     line: Line,
@@ -87,6 +99,7 @@ struct App {
     /// It can be seen, as the program was told.
     seen: Cell<bool>,
     view: RefCell<Option<(ICoreWebView2Controller, ICoreWebView2)>>,
+    on_game: RefCell<Option<OnGame>>,
     asked: RefCell<Option<Value>>,
     failed: Cell<Option<Instant>>,
     /// Minutes since it began, and how busy the program and each process of its page had been when that was written down last.
@@ -153,7 +166,7 @@ pub fn start(home: impl Into<Home>, program: Option<PathBuf>, shop: Option<shop:
     let log = journal.clone();
     let program = std::thread::spawn(move || {
         let (shelf, guides, shown) = (d.shelf.clone(), d.guides.clone(), d.clone());
-        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), front: Box::new(front), pad: Box::new(live::pad::there), net: Box::new(net), shop: shop.unwrap_or_else(shop::ours), community, journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)), show: Box::new(move || shown.show()) });
+        let (p, line) = Program::new(World { plugins: at.0, data: at.1, shelf, guides, overlay, source: Box::new(source), there: Box::new(there), front: Box::new(front), pad: Box::new(live::pad::there), net: Box::new(net), shop: shop.unwrap_or_else(shop::ours), community, journal: log, reveal: Box::new(reveal), program, phone: false, again: Box::new(again), out: Box::new(move |t| d.post(t)), show: Box::new(move |whole| shown.show(whole)) });
         let _ = send.send(line);
         p.run();
     });
@@ -186,7 +199,7 @@ fn run(line: Line, journal: Journal, desk: Desk, data: PathBuf) -> Result<()> {
         RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: large, hIconSm: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, TRAY, &HSTRING::from(data.as_path()), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
         *lock(&desk.tray) = h.0 as isize;
-        let a = App { line, journal, desk, data, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), seen: Cell::new(true), view: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None), minutes: Cell::new(0), worked: RefCell::default() };
+        let a = App { line, journal, desk, data, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), seen: Cell::new(true), view: RefCell::new(None), on_game: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None), minutes: Cell::new(0), worked: RefCell::default() };
         SetTimer(Some(h), MINUTE, 60_000, None);
         APP.with(|s| *s.borrow_mut() = Some(Rc::new(a)));
         if let Some(a) = app() { a.show_icon(NIM_ADD); a.open()?; }
@@ -250,6 +263,8 @@ impl App {
 
     fn open(self: &Rc<Self>) -> Result<()> {
         let h = self.window.get();
+        // He wants all of it: what lay on the game is the whole window again.
+        if self.on_game.borrow().is_some() { self.lift(true); self.tell_page(r#"{"zone":false}"#); return Ok(()); }
         // SAFETY: plain calls.
         unsafe {
             if !h.is_invalid() {
@@ -257,6 +272,13 @@ impl App {
                 let _ = SetForegroundWindow(h);
                 return Ok(());
             }
+        }
+        self.make(true)
+    }
+    /// The window and its browser. Not `seen`: nobody sees it until the page has said that it is to lie on the game.
+    fn make(self: &Rc<Self>, seen: bool) -> Result<()> {
+        // SAFETY: plain calls.
+        unsafe {
             let inst = HINSTANCE(GetModuleHandleW(None)?.0);
             // Where the mouse is: the player has just started it there.
             let mut p = POINT::default();
@@ -274,14 +296,133 @@ impl App {
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             // Only when it is tried out: beside the screen, and nothing loses its focus.
-            if std::env::var_os("BUOY_ASIDE").is_some() { let _ = SetWindowPos(h, None, -20000, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); }
-            else { let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); }
+            if std::env::var_os("BUOY_ASIDE").is_some() { let _ = SetWindowPos(h, None, -20000, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); if seen { let _ = ShowWindow(h, SW_SHOWNOACTIVATE); } }
+            else if seen { let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); }
         }
         self.seen.set(true);
-        self.journal.say(|| "the window opens".into());
+        self.journal.say(|| if seen { "the window opens" } else { "the page is made, for what is said where he is" }.into());
         self.line.tell(Msg::Window(true));
         self.browse()
     }
+    // ---- on the game
+
+    /// He has pressed the key for what is said where he is. The page hears of it from the program and answers; pressed again while the
+    /// window lies there, the page takes it away.
+    fn call(self: &Rc<Self>) -> Result<()> {
+        if self.on_game.borrow().is_some() { return Ok(()); }
+        let before = self.before();
+        let (absent, away) = (matches!(before, Before::Absent), matches!(before, Before::Away(_)));
+        *self.on_game.borrow_mut() = Some(OnGame { before, on: false });
+        if absent { return self.make(false); }
+        // For a window that is put away the program makes nothing.
+        if away { self.line.tell(Msg::Window(true)); }
+        Ok(())
+    }
+    fn before(&self) -> Before {
+        let h = self.window.get();
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: plain calls.
+        unsafe { if h.is_invalid() { Before::Absent } else { let _ = GetWindowPlacement(h, &mut p); if IsIconic(h).as_bool() { Before::Away(p) } else { Before::There(p) } } }
+    }
+    /// Where it lies on the game; without one, on the screen where the mouse is.
+    fn beside_game(&self) -> RECT {
+        let g = live::game_at().map(|g| RECT { left: g.x, top: g.y, right: g.x + g.w as i32, bottom: g.y + g.h as i32 }).unwrap_or_else(|| {
+            let (mut p, mut i) = (POINT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+            // SAFETY: plain calls with places to write to.
+            unsafe { let _ = GetCursorPos(&mut p); let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &mut i); }
+            i.rcWork
+        });
+        let (gw, gh, (wide, high, right, top)) = (g.right - g.left, g.bottom - g.top, ON_GAME);
+        // SAFETY: a plain call.
+        let least = scaled((NARROWEST, 0), unsafe { GetDpiForWindow(self.window.get()) }).0.min(gw / 2);
+        let (w, h) = (((gw as f64 * wide) as i32).max(least), (gh as f64 * high) as i32);
+        let (x, y) = (g.right - (gw as f64 * right) as i32 - w, g.top + (gh as f64 * top) as i32);
+        RECT { left: x, top: y, right: x + w, bottom: y + h }
+    }
+    fn dress(&self, on_game: bool) {
+        let h = self.window.get();
+        let (style, more, ground) = if on_game { (WS_POPUP | WS_CLIPCHILDREN, WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, 0) } else { (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, WS_EX_NOREDIRECTIONBITMAP, 255) };
+        // SAFETY: plain calls.
+        unsafe {
+            SetWindowLongPtrW(h, GWL_STYLE, style.0 as isize);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, more.0 as isize);
+            // On the game only the plate of the page is seen, and the game around its corners and through it.
+            let (r, g, b) = GROUND;
+            if let Some(c) = self.view.borrow().as_ref().and_then(|v| v.0.cast::<ICoreWebView2Controller2>().ok()) { let _ = c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: ground, R: r, G: g, B: b }); }
+        }
+    }
+    /// Nobody sees the window while it changes its shape.
+    fn cloak(&self, on: bool) { let on = BOOL(on as i32); let _ = unsafe { DwmSetWindowAttribute(self.window.get(), DWMWA_CLOAK, &on as *const _ as _, 4) }; }
+    /// The page has found a place: the window lies on the game and takes what he types, and the game goes on being read.
+    fn lay(&self) {
+        let h = self.window.get();
+        if h.is_invalid() { return; }
+        // The page may also come here by itself, with the window open.
+        let before = self.before();
+        if std::mem::replace(&mut self.on_game.borrow_mut().get_or_insert(OnGame { before, on: false }).on, true) { return; }
+        let (r, aside) = (self.beside_game(), std::env::var_os("BUOY_ASIDE").is_some());
+        self.cloak(true);
+        // SAFETY: plain calls.
+        unsafe {
+            if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_SHOWNOACTIVATE); }
+            self.dress(true);
+            let x = if aside { -20000 } else { r.left };
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            self.cloak(false);
+            live::lie_on_game(Some(h.0 as isize));
+            if !aside { let _ = SetForegroundWindow(h); }
+        }
+        self.journal.say(|| format!("the window lies on the game at {}, {}, {} x {}", r.left, r.top, r.right - r.left, r.bottom - r.top));
+    }
+    /// It leaves the game and is as it was before, or with `whole` there as a window in front.
+    fn lift(&self, whole: bool) {
+        let Some(z) = self.on_game.borrow_mut().take() else { return };
+        let h = self.window.get();
+        if h.is_invalid() { return; }
+        live::lie_on_game(None);
+        self.journal.say(|| if whole { "the window leaves the game and is whole" } else { "the window leaves the game" }.into());
+        // SAFETY: plain calls.
+        unsafe {
+            let seen = IsWindowVisible(h).as_bool();
+            if matches!(z.before, Before::Absent) && !whole { return PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap_or(()); }
+            // It never lay there, and is put away as before.
+            if !z.on { if !whole && matches!(z.before, Before::Away(_)) { self.line.tell(Msg::Window(false)); } if !whole { return; } }
+            self.cloak(true);
+            // The game is in front again before the window is back where it was.
+            if z.on && !whole { let _ = ShowWindow(h, SW_HIDE); }
+            self.dress(false);
+            let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            match z.before {
+                Before::Absent => {
+                    let (mut r, mut dpi, mut other) = (RECT::default(), 96, 96);
+                    let on = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
+                    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(on, &mut i);
+                    let _ = GetDpiForMonitor(on, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
+                    std::mem::swap(&mut r, &mut i.rcWork);
+                    let (w, hi) = scaled(SIZE, dpi);
+                    let (w, hi) = (w.min(r.right - r.left), hi.min(r.bottom - r.top));
+                    let _ = SetWindowPos(h, None, (r.left + r.right - w) / 2, (r.top + r.bottom - hi) / 2, w, hi, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                Before::Away(mut p) | Before::There(mut p) => {
+                    let away = p.showCmd == SW_SHOWMINIMIZED.0 as u32;
+                    p.showCmd = (if whole { if away { SW_RESTORE } else { SW_SHOWNORMAL } } else if away { SW_SHOWMINNOACTIVE } else if seen || z.on { SW_SHOWNOACTIVATE } else { SW_HIDE }).0 as u32;
+                    let _ = SetWindowPlacement(h, &p);
+                    // Below the game, as it was while he played.
+                    let front = GetForegroundWindow();
+                    if !whole && !away && !front.is_invalid() && front != h { let _ = SetWindowPos(h, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+                }
+            }
+            self.cloak(false);
+            if whole { let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); }
+        }
+    }
+    fn tell_page(&self, json: &str) {
+        let Some((_, v)) = self.view.borrow().clone() else { return };
+        // SAFETY: a plain call.
+        let _ = unsafe { v.PostWebMessageAsJson(&HSTRING::from(json)) };
+    }
+
     /// Now and then: what the program and its page take of the PC.
     fn load(&self) {
         let pages = || -> Result<Vec<u32>> {
@@ -467,9 +608,16 @@ impl App {
         // SAFETY: plain calls.
         unsafe {
             match v["do"].as_str().unwrap_or_default() {
-                "shown" => { let _ = KillTimer(Some(self.tray), EMPTY); self.line.tell(Msg::Do(v)); }
+                "shown" => {
+                    let _ = KillTimer(Some(self.tray), EMPTY);
+                    // A page that has begun anew knows nothing of what lay on the game.
+                    if self.on_game.borrow().as_ref().is_some_and(|z| z.on) { self.lift(false); }
+                    self.line.tell(Msg::Do(v));
+                }
                 "close" => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                 "minimize" => { let _ = ShowWindow(h, SW_MINIMIZE); }
+                // With what is said at one place it lies on the game, or no longer; the program hears of it too.
+                "zone" => { if v["on"] == true { self.lay(); } else { self.lift(v["whole"] == true); } self.line.tell(Msg::Do(v)); }
                 // In the player's own browser, and nowhere but there.
                 "visit" => if let Some(to) = v["to"].as_str().filter(|t| crate::page::known(t)) { ShellExecuteW(Some(h), w!("open"), &HSTRING::from(to), None, None, SW_SHOWNORMAL); }
                 // A dialog waits for messages itself, and the browser allows that only outside of its own.
@@ -531,6 +679,7 @@ unsafe extern "system" fn tray(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     let Some(a) = app() else { return unsafe { DefWindowProcW(h, m, w, l) } };
     match m {
         SHOW => { let _ = a.open(); }
+        CALL => { let _ = a.call(); }
         NEWS => a.news(),
         LEAVE => { a.journal.say(|| "ends: it has begun anew".into()); unsafe { PostQuitMessage(0) } }
         WM_TIMER if w.0 == MINUTE => { let n = a.minutes.get(); a.minutes.set(n + 1); if n % 10 == 0 { a.load(); } }
@@ -559,12 +708,16 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 let beyond = if IsZoomed(h).as_bool() { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) } else { 0 };
                 r.top = top + beyond;
             }
+            WM_GETMINMAXINFO if a.on_game.borrow().is_some() => {}
             WM_GETMINMAXINFO => { let (x, y) = scaled(LEAST, GetDpiForWindow(h)); let i = &mut *(l.0 as *mut MINMAXINFO); i.ptMinTrackSize = POINT { x: x.min(i.ptMaxSize.x), y: y.min(i.ptMaxSize.y) }; }
             WM_SIZE => a.fit(),
             WM_MOVE | WM_MOVING => { if let Some((c, _)) = &*a.view.borrow() { let _ = c.NotifyParentWindowPositionChanged(); } }
             WM_SETFOCUS => { if let Some((c, _)) = a.view.borrow().clone() { let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } }
             WM_DPICHANGED => { let r = *(l.0 as *const RECT); let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); }
+            // What lies on the game only leaves it.
+            WM_CLOSE if a.on_game.borrow().as_ref().is_some_and(|z| z.on) => { a.lift(false); a.tell_page(r#"{"zone":false}"#); }
             WM_CLOSE => {
+                *a.on_game.borrow_mut() = None;
                 a.close();
                 let goes_on = a.desk.guides.load(Relaxed);
                 a.journal.say(|| if goes_on { "the window is closed, the program goes on" } else { "ends: the window is closed" }.into());

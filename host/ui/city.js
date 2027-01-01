@@ -81,8 +81,6 @@ export function begin() { seek = false; mark_.only(null); land.pick(null); sub =
 function looked(on) { seek = on; looked.k = ''; if (!on) { land.pick(null); mark_.only(null); } }
 /** One that he has just put down. */
 export const shows = id => { want = id; };
-/** He has called the window from the game: the map as it is around him, `{chart, x, y}`, so near that he knows the places again. */
-let around = null; const AROUND = 3; export const near = spot => { around = spot; };
 /** All that is called so, seen in one area. */
 export function seeks(name, a) { sub = ''; find = name; land.find(name); land.fly(a); update(); }
 /** What he has collected on one day, `name`, on the map in the order in which he did. */
@@ -100,7 +98,6 @@ export function update() {
   if (!all?.area) return;
   if (back && !both()) { back = false; land.mode(false); }
   if (seek) { const l = new Set(net.sought().keys()), k = [...l].join(); if (!l.size) looked(false); else if (looked.k !== k) { looked.k = k; land.pick(l); mark_.only(l); } }
-  if (around) { const s = around, c = all.chart.get(s.chart); around = null; sub = ''; land.choose(null); if (c !== undefined) { land.see(c); land.nearer(s, AROUND / land.where().k); } }
   if (want && !land.chosen() && all.place.get(want)) { const p = all.place.get(want); want = ''; land.choose(p.i); }
   // A place that he touches beside the open drawer is what he wants to see now.
   const p = land.chosen(); if (p && sub !== 'way') sub = ''; if (!p) talk = false; if (whole && !(p && leaves(p)[leaf]?.src)) whole = false; root.classList.toggle('talks', talk);
@@ -149,7 +146,7 @@ let leaf = 0, of = '';
 function leaves(p) {
   if (of !== p.id) { of = p.id; leaf = 0; talk = false; }
   // A part of the map that stands in for a photo shows what the land below shows better.
-  const all = land.all().places[p.i], l = [...p.shot && !/\.json#/.test(all.photo) ? [{ src: p.photo }] : [], ...p.photos.map(o => ({ src: o.src, text: o.text, by: o.by }))]; leaf = clamp(leaf, 0, Math.max(0, l.length - 1)); return l;
+  const l = [...p.real ? [{ src: p.photo }] : [], ...p.photos.map(o => ({ src: o.src, text: o.text, by: o.by }))]; leaf = clamp(leaf, 0, Math.max(0, l.length - 1)); return l;
 }
 const leafed = by => { const p = land.chosen(); if (!p) return; const l = leaves(p), n = l.length; if (n < 2 || whole && !l.some(o => o.src)) return; do leaf = (leaf + by + n) % n; while (whole && !l[leaf].src); update(); };
 /** Where the place is seen now, and the photo with it. */

@@ -1351,6 +1351,10 @@ export function ground({ tell, changed, beyond, tapped = () => false }) {
     if (p) { const [w, h] = size(), k = Math.max(at.k, 1.2), a = w < 600 ? [.5, .3] : aside, chart = p.on.includes(at.chart) ? at.chart : p.on[0]; to({ k, x: p.x - (a[0] - .5) * w / k, y: p.y - (a[1] - .5) * h / k }, chart); } else { const h = held(at); if (was !== null && Math.abs(h.x - at.x) + Math.abs(h.y - at.y) > .5) return to(h); redraw(); if (was !== null) changed(); }
   }
 
+  /** Where a picture of this name lies, once it is here. */
+  function src(name) { if (!name) return ''; asks.delete(name); asks.add(name); if (asks.size > ASKS) asks.delete(asks.values().next().value); if (!names[name]) redraw(); return names[name] || ''; }
+  /** A place with its own lines, its kind and area, whether it is collected, and its photos as far as they are here; `real`: the first is a photo, not a part of the map. */
+  const as_seen = p => ({ ...p, kind: all.kinds[p.kind], area: all.areas[p.area], got: has(p.i), until: has(p.i) && now.until[p.id] || 0, photo: p.photo && names[p.photo], real: !!p.photo && !/\.json#/.test(p.photo), photos: (p.photos || []).map(o => ({ ...o, src: o.file && names[o.file] })), told: word(p.told), floor: all.charts[p.on[0]].floor, hall: all.charts[p.on[0]].pile?.name });
   return {
     /** What the host knows now. `p`: the plugin; `pictures`: the names of those asked for. */
     take(p, pictures, colors, he) {
@@ -1373,7 +1377,7 @@ export function ground({ tell, changed, beyond, tapped = () => false }) {
     /** Where in the window the chosen place is seen now, or null. */
     stand() { const p = all?.places[chosen]; if (!p) return null; const [x, y] = eye().see(p.x, p.y, high); return [x, y]; },
     /** Free ground that he has touched, until he touches something else; else that where he is led to, if it is on this chart. */
-    gate, full, open: open_up, pin: pinned, unpin: () => { pin = null; redraw(); }, signs: s => { signs = s; }, /** Where a picture of this name lies, once it is here. */ src: name => { if (!name) return ''; asks.delete(name); asks.add(name); if (asks.size > ASKS) asks.delete(asks.values().next().value); if (!names[name]) redraw(); return names[name] || ''; },
+    gate, full, open: open_up, pin: pinned, unpin: () => { pin = null; redraw(); }, signs: s => { signs = s; }, src,
     /** How far what stands there reaches from the lower left corner of the window. */
     corner(n) { if (n !== corner) { corner = n; redraw(); } },
     /** Only these places, or all of them. */
@@ -1413,7 +1417,9 @@ export function ground({ tell, changed, beyond, tapped = () => false }) {
       return near && all.areas.length > 1 && near[1].wide * at.k < Math.max(w, h) * 6 && all.area[world()][near[0]][1] ? near[0] : null;
     },
     /** The place that is chosen: its own lines, its kind and area, whether it is collected, and its photo if that is here. */
-    chosen() { const p = all?.places[chosen]; return p ? { ...p, kind: all.kinds[p.kind], area: all.areas[p.area], got: has(p.i), until: has(p.i) && now.until[p.id] || 0, photo: p.photo && names[p.photo], shot: !!p.photo, photos: (p.photos || []).map(o => ({ ...o, src: o.file && names[o.file] })), told: word(p.told), floor: all.charts[p.on[0]].floor, hall: all.charts[p.on[0]].pile?.name } : null; },
+    chosen() { const p = all?.places[chosen]; return p ? as_seen(p) : null; },
+    /** Any place, by its name, in the same way; its pictures are asked for. */
+    place(id) { const p = all?.place.get(id); if (!p || p.cut) return null; for (const n of [p.photo, ...(p.photos || []).map(o => o.file)]) src(n); return as_seen(p); },
     tally, under: a => [...under_area(a)], known, got: i => has(i),
     mark(i, got) { const p = all.places[i], k = all.kinds[p.kind]; if (got && k.grows) now.until[p.id] = Date.now() + k.grows; else delete now.until[p.id];
       now.bits[i >> 3] = got ? now.bits[i >> 3] | 128 >> (i & 7) : now.bits[i >> 3] & ~(128 >> (i & 7)); count(); redraw(); },

@@ -34,15 +34,20 @@ const COLLECTED: &str = "collected@1";
 const ROUTE: &str = "route@1";
 /// His lamps, and how one gets from one to the other.
 const WAYS: &str = "ways@1";
+/// The map by which he is found is still being fetched.
+const LOADING: &str = "loading@1";
 /// To where he is led, and over which lamps.
 const LED: &str = "led@1";
+/// While the guide is on, whether or not he is led anywhere yet: by this the key for it is called what the next press does.
+const LEADS: &str = "collect.leads@1";
 /// So many of the last ones others are told.
 const LAST: usize = 20;
 /// Kept: whether the ground that is not known yet is covered on the opened map.
 const VEIL: &str = "veil";
 const BAR: Area = Area { origin: Corner::Top, x: -0.21, y: 0.02, w: 0.42, h: 0.18 };
-/// The code, and how it is done.
-const PHOTO: Area = Area { origin: Corner::Right, x: -0.36, y: -0.17, w: 0.32, h: 0.34 };
+/// The map's photo of it, and below that how it is done.
+/// It lies where the program lays what is said there, which the key opens from it.
+const PHOTO: Area = Area { origin: Corner::TopRight, x: -0.333, y: 0.14, w: 0.28, h: 0.34 };
 /// On a phone the right side is full of the game's buttons; free is what lies between a minimap at the top left and the middle.
 const PHOTO_ON_PHONE: Area = Area { origin: Corner::TopLeft, x: 0.43, y: 0.165, w: 0.32, h: 0.34 };
 /// Between two redraws while the arrow is still right.
@@ -92,9 +97,10 @@ struct Bar { turn: Option<f64>, metres: String, name: String, place: String, lin
     start: bool }
 impl Bar { fn says(name: impl Into<String>) -> Bar { Bar { name: name.into(), ..Bar::default() } } }
 
-/// What there is to know once he is close: a code, and how it is done. What the place looks like he sees in the program's window, with all that is said there.
+/// What there is to see and to know once he is close: the map's photo of it, a code, how it is done, and whose map says so. All that is said
+/// there he reads in the program's window, which its key lays on the game.
 #[derive(Default, PartialEq)]
-struct Card { code: String, tips: Vec<String> }
+struct Card { photo: Option<String>, code: String, tips: Vec<String>, by: String }
 
 /// Once more to all places of a kind in an area that he has marked, because the game counts fewer: which are left, and where he has been in
 /// it, with whether that was his by the record. The record stays as it is, unless the game shows that one of them is not collected.
@@ -132,6 +138,8 @@ struct Collect {
     route: Route,
     /// What was told of it last.
     led: Value,
+    /// Whether `LEADS` is there.
+    leads_said: bool,
     marked: Marked,
     /// Ids, the last one collected at the end; also some that are not on the map.
     got: Vec<String>,
@@ -231,6 +239,10 @@ fn word(b: &[u8], at: &str) -> Option<String> {
 }
 /// What a fact says now.
 fn said(fact: &str) -> Option<Value> { json::from_str(&facts::read(fact)?.payload).ok() }
+/// Why nobody knows yet where he is: the map itself may still be on its way, and then so much of it is here.
+fn sought() -> String {
+    match said(LOADING) { None => "正在定位".into(), Some(v) => v["percent"].as_u64().map_or("正在下载地图".into(), |p| format!("正在下载地图 {p}%")) }
+}
 fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string().as_bytes())) { log(&format!("store {key}: {e}")); } }
 fn forget(key: &str) { if let Err(e) = store::set(key, None) { log(&format!("store {key}: {e}")); } }
 fn show(form: &str, v: &Value) { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
@@ -242,7 +254,7 @@ impl buoy::Plugin for Collect {
         let data = Rc::new(Data::default());
         let ways = Rc::new(Ways::new(data.clone(), Default::default()));
         let mut c = Collect {
-            payload: String::new(), file: Default::default(), account: String::new(), sure: true, undoes: false, aim: stored("aim").as_str().map(String::from), spot: Some(stored(SPOT)).filter(|s| s["chart"].is_string()), way: Value::Null, sorted: Value::Null, route: Route::new(ways.clone()), ways, joins: String::new(), led: Value::Null, data, marked: Marked::default(), got: vec![], when: BTreeMap::new(), anew: BTreeSet::new(), had: vec![], round: Round::read(&stored(ROUND)), over: None, grown: u64::MAX, kept: BTreeMap::new(), now, began: now, last: json!({ "last": [] }), later: BTreeSet::new(), doubt: words(&stored("doubt")).collect(),
+            payload: String::new(), file: Default::default(), account: String::new(), sure: true, undoes: false, aim: stored("aim").as_str().map(String::from), spot: Some(stored(SPOT)).filter(|s| s["chart"].is_string()), way: Value::Null, sorted: Value::Null, route: Route::new(ways.clone()), ways, joins: String::new(), led: Value::Null, leads_said: false, data, marked: Marked::default(), got: vec![], when: BTreeMap::new(), anew: BTreeSet::new(), had: vec![], round: Round::read(&stored(ROUND)), over: None, grown: u64::MAX, kept: BTreeMap::new(), now, began: now, last: json!({ "last": [] }), later: BTreeSet::new(), doubt: words(&stored("doubt")).collect(),
             returned: BTreeSet::new(), recent: BTreeSet::new(), game: Shown::default(), heard: BTreeSet::new(), before: BTreeSet::new(), first: BTreeSet::new(),
             picks: stored(PICKS).as_array().into_iter().flatten().filter_map(Pick::read).collect(), kinds: switches(stored("kinds")), marks_itself: s.on("taken"), leading: false, offer: None, walking: false, on_map: false, seen: (now + WAIT_MS).saturating_sub(LOST_MS), done: None, bar: None, card: Card::default(), count: (0, 0),
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), refused: BTreeMap::new(), aimed: None, veil: stored(VEIL) != json!(false), veiled: None, stale: false, visit: None,
@@ -683,6 +695,10 @@ impl Collect {
     }
     /// Others are told of the way that he is on: whoever keeps ways has to know whether this one helped.
     fn lead_told(&mut self) {
+        if self.leads_said != self.leading {
+            if let Err(e) = facts::publish(LEADS, self.leading.then_some("{}"), false) { log(&format!("{LEADS}: {e}")); }
+            self.leads_said = self.leading;
+        }
         let to = self.route.heads_to().filter(|_| self.leading);
         let way = self.route.ahead().next().and_then(|n| self.ways.id(n).split_once('#').and_then(|(_, rest)| rest.rsplit_once('/').map(|p| p.0)));
         let new = to.map_or(Value::Null, |to| {
@@ -1086,7 +1102,7 @@ impl Collect {
         } else {
             match &view {
                 Some(v) => { self.done = None; Some(self.lead(v, lost, now)) }
-                None if self.route.here.is_none() => lost.then(|| Bar::says("正在定位")),
+                None if self.route.here.is_none() => lost.then(|| Bar::says(sought())),
                 None => {
                     let until = *self.done.get_or_insert(now) + DONE_MS;
                     if now < until { wake(until); }
@@ -1100,8 +1116,10 @@ impl Collect {
         if card != self.card {
             if card == Card::default() { overlay::hide("photo"); } else {
                 let p = Panel::new("photo", if touch() { PHOTO_ON_PHONE } else { PHOTO }, true);
+                if let Some(f) = &card.photo { p.image(f, "photo"); }
                 if !card.code.is_empty() { p.text(&card.code, "number"); }
                 for t in &card.tips { p.text(t, "text"); }
+                if !card.by.is_empty() { p.text(&card.by, "note"); }
                 p.show();
             }
             self.card = card;
@@ -1130,7 +1148,9 @@ impl Collect {
     fn about(&self, v: &View) -> Card {
         if !v.close { return Card::default() }
         let said = v.told.as_ref().and_then(|t| self.said.get(t)).filter(|t| !t.is_empty());
-        Card { code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).cloned().collect() }
+        let photo = self.route.photo(v).map(String::from);
+        let card = Card { photo, code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).cloned().collect(), by: String::new() };
+        if card == Card::default() { card } else { Card { by: self.data.by.clone(), ..card } }
     }
 
     /// To a point of his own way: the name is that of the place it leads to, if it leads to one.
@@ -1151,7 +1171,7 @@ impl Collect {
             next: if lost { v.by_hand.is_some() } else { v.blind }, start: false }
     }
     /// Without a position: what is said of the step that he is at stands where else the metres do.
-    fn unseen(&self, v: &View) -> String { match v.by_hand.as_deref() { None => "正在定位", Some("") => "就在附近", Some(_) => "" }.into() }
+    fn unseen(&self, v: &View) -> String { match v.by_hand.as_deref() { None => sought(), Some("") => "就在附近".into(), Some(_) => String::new() } }
     /// Of the place below or above the ground that he is in, or if nothing is left there of the area.
     fn still(&self, left: usize) -> String {
         let d = &self.data;

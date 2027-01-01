@@ -31,7 +31,7 @@ pub fn scene(skin: Arc<Skin>, photo: Option<&Image>) -> Scene {
         panel("list", at(Corner::Left, 0.04, -0.05, 0.32, 0.3), vec![
             Row("plain"), Image(ICON.into(), "icon"), t("组队推荐", "title"), End, Row("apart"), t("第一项", "text"), t("+12%", "good"), End, Row("apart"), t("第二项", "text"), t("缺 3", "warn"), End,
             Column("line"), t("一行普通的字", "text"), t("一行说明的字", "note"), End]),
-        panel("free", at(Corner::Top, -0.2, 0.14, 0.4, 0.1), vec![Row("free"), Arrow(-30.0, "arrow"), Column("plain"), Row("plain"), t("精致宝箱", "title"), t("二层平台", "text"), End, Row("plain"), t("128 米", "number"), t("上方 12 米", "text"), End, End, End]),
+        panel("free", at(Corner::Top, -0.2, 0.14, 0.4, 0.1), vec![Row("free"), Arrow(-30.0, "arrow"), Column("plain"), Row("plain"), t("精致宝箱", "title"), t("二层平台", "text"), End, Row("plain"), t("128 米", "number"), t("上方 12 米", "text"), End, Row("plain"), Key("k".into(), "Alt+C".into()), t("已收集", "text"), End, End, End]),
         panel("small", at(Corner::Bottom, -0.1, -0.12, 0.2, 0.1), vec![t("骑行中 2:05", "text")]),
         panel("take", at(Corner::Bottom, -0.33, -0.36, 0.2, 0.2), vec![Outline("pick"), t("选这个", "good")]),
         panel("leave", at(Corner::Bottom, -0.1, -0.36, 0.2, 0.2), vec![Outline("drop"), t("不选", "note")]),

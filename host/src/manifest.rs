@@ -41,7 +41,13 @@ pub struct Manifest {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key { pub id: String, pub name: String, pub default: String, /// Only while this fact is there; without it the player does not see it.
-    pub with: Option<String> }
+    pub with: Option<String>,
+    /// A fact, and what the key is called while that is there: it then undoes what it did before.
+    #[serde(rename = "while")] pub whilst: Option<(String, String)> }
+impl Key {
+    /// Its name now, by the facts that are `there`.
+    pub fn called(&self, there: impl Fn(&str) -> bool) -> &str { self.whilst.as_ref().filter(|w| there(&w.0)).map_or(&self.name, |w| &w.1) }
+}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
@@ -150,6 +156,8 @@ impl Manifest {
         if let Some(f) = m.gives.iter().find(|f| words::owner(f).is_some_and(|o| o != m.id)) { return Err(format!("fact \"{f}\": only that plugin gives it; one of this plugin's own begins with \"{}.\"", m.id)); }
         let with = m.key.iter().map(|k| (&k.id, &k.with)).chain(m.setting.iter().map(|s| (&s.id, &s.with))).chain(m.panel.iter().map(|p| (&p.id, &p.with)));
         for (id, f) in with { if let Some(f) = f && !m.reads().any(|r| r == f) { return Err(format!("\"{id}\": `with = \"{f}\"` is one of `needs` or `uses`")); } }
+        // What the plugin does itself is the commonest reason for another name, so a fact of its own counts too.
+        for k in &m.key { if let Some((f, name)) = &k.whilst && (name.is_empty() || !m.reads().chain(&m.gives).any(|r| r == f)) { return Err(format!("key \"{}\": `while = [\"{f}\", \"{name}\"]` is one of `needs`, `uses` or `gives`, and the name while that fact is there", k.id)); } }
         let presses = m.key.iter().map(|k| keys::read(&k.default).map_err(|e| format!("key \"{}\": {e}", k.id))).collect::<Result<Vec<_>, _>>()?;
         if let Some(i) = (1..presses.len()).find(|i| presses[..*i].contains(&presses[*i])) { return Err(format!("two keys on {}", m.key[i].default)); }
         let keys: Vec<&str> = m.key.iter().map(|k| k.id.as_str()).collect();
@@ -187,6 +195,7 @@ impl Manifest {
         // Programs before that stop at a word they do not know, and would not say that they are too old.
         if who == For::Developer && v < (0, 3, 9) && (m.author.is_some() || m.home.is_some() || m.about.is_some() || !m.tags.is_empty()) { return Err("`author`, `home`, `about` and `tags` came with interface 0.3.9: write that under `interface`".into()); }
         if who == For::Developer && v < (0, 3, 15) && (!m.lines.is_empty() || !m.lines_phone.is_empty() || m.setting.iter().any(|s| s.line.is_some() || s.line_phone.is_some())) { return Err("`line`, `line-phone`, `lines` and `lines-phone` came with interface 0.3.15: write that under `interface`".into()); }
+        if who == For::Developer && v < (0, 3, 16) && m.key.iter().any(|k| k.whilst.is_some()) { return Err("`while` of a key came with interface 0.3.16: write that under `interface`".into()); }
         if who == For::Developer && let Some(t) = m.tags.iter().find(|t| !words::TAGS.contains(&t.as_str())) { return Err(words::unknown("tag", t, words::TAGS)); }
         if m.tags.len() > 2 || m.tags.len() == 2 && m.tags[0] == m.tags[1] { return Err("`tags`: one or two different ones".into()); }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
@@ -302,7 +311,7 @@ mod tests {
     fn the_example_is_read_also_with_its_switched_off_parts() {
         let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
         assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
-        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if !r.starts_with("parts = ") && (r.starts_with('[') || r.contains(" = ")) => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.15\"", 1).replace("https://…", "https://example.org");
+        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if !r.starts_with("parts = ") && (r.starts_with('[') || r.contains(" = ")) => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.16\"", 1).replace("https://…", "https://example.org");
         let m = Manifest::read(&all.replace("default = true", "default = \"long\"").replace("gives = []", "gives = [\"position@1\"]"), For::Developer).unwrap();
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
         let all = all.replace("gives = []", "gives = [\"position@1\"]");
@@ -349,6 +358,11 @@ mod tests {
         assert!(with("[[data]]\nid = \"a\"\nfrom = \"https://example.org\"\nlist = \"l\"\nwhen = [\"map\", \"x\"]").unwrap_err().contains("map"));
         assert!(with("[[screen]]\ngame = \"g\"\nid = \"a\"\nfact = \"position@1\"").unwrap_err().contains("gives"));
         assert!(bad("[[setting]]", "[[setting]]\nwith = \"map@1\"").contains("uses"));
+        // A key that undoes what it did is called by what the next press does.
+        let named = |interface: &str, fact: &str| Manifest::read(&EXAMPLE.replacen("\"0.3\"", interface, 1).replacen("default = \"Alt+C\"", &format!("default = \"Alt+C\"\nwhile = [\"{fact}\", \"改\"]"), 1), For::Developer);
+        assert!(named("\"0.3.16\"", "map@1").unwrap_err().contains("`needs`, `uses` or `gives`") && named("\"0.3.15\"", "taken@1").unwrap_err().contains("0.3.16"));
+        let k = named("\"0.3.16\"", "taken@1").unwrap().key.remove(0);
+        assert_eq!((k.called(|_| false), k.called(|f| f == "taken@1")), ("标为已收集", "改"));
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));

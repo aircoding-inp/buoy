@@ -877,7 +877,14 @@ impl Route {
     }
 
     /// Files that may be needed soon: what is told of the next places.
-    pub fn files(&self, count: usize) -> Vec<String> { self.order.iter().take(count).map(|&i| &self.d.places[i].told).filter(|p| !p.is_empty()).cloned().collect() }
+    pub fn files(&self, count: usize) -> Vec<String> {
+        self.ahead().filter_map(|g| self.d.lamp(g)).map(|l| &l.photo).chain(self.order.iter().take(count).flat_map(|&i| [&self.d.places[i].photo, &self.d.places[i].told])).filter(|p| !p.is_empty()).cloned().collect()
+    }
+
+    /// The map's picture of what he looks for now: before a door that is the door.
+    pub fn photo(&self, v: &View) -> Option<&str> {
+        match v.gate { Some(g) => self.d.lamp(g).map(|l| l.photo.as_str()), None => v.target.map(|t| self.d.places[t].photo.as_str()) }.filter(|p| !p.is_empty())
+    }
 
     /// The next moment at which something changes by itself.
     pub fn next_change(&self, now: u64) -> Option<u64> {
@@ -1431,6 +1438,8 @@ mod tests {
         assert_eq!(v.tips, ["院子里"]);
         p.at(50.0, 40.0);
         assert_eq!((p.view().tips.len(), p.view().arrived), (2, false));
+        // Before the way down he is shown the way down, not the thing below.
+        assert_eq!(p.r.photo(&p.view()), Some("E1.jpg"));
         assert_eq!(p.marks("street"), [(40.0, 40.0, true)]);
         assert!(p.marks("b1").contains(&(120.0, 60.0, false)));
         // Below, one floor too high.
@@ -1441,6 +1450,7 @@ mod tests {
         assert!(p.marks("b1").contains(&(80.0, 60.0, false)), "he sees below him what he looks for");
         p.go("b2", 78.0, 60.0);
         assert!(p.view().arrived);
+        assert_eq!(p.r.photo(&p.view()), Some("s.jpg"), "and beside it the thing itself");
         p.collect();
         assert_eq!((p.target(), p.view().floors), ("t", -1));
         p.go("b1", 119.0, 60.0).collect();

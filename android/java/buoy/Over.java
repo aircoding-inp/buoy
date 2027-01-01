@@ -303,10 +303,10 @@ final class Over {
             if (stands) {
                 entry(own, "放标记", () -> { shut(); Side.key("", "mark"); });
                 // What he sees now goes along, and the page comes with the map around him.
-                entry(own, "留言", () -> { shut(); Side.key("", "near"); Main.come(c); });
+                entry(own, "实景提示", () -> { shut(); Side.key("", "near"); Main.come(c); });
                 entry(own, walks ? "结束录制" : "录制路线", () -> { shut(); Side.key("", "walk"); });
             }
-            entry(own, "移动面板", () -> Side.key("", "moves"));
+            entry(own, "移动悬浮框", () -> Side.key("", "moves"));
             if (notes) entry(own, "标记问题", () -> { shut(); Side.key("", "note"); });
             entry(own, "打开 Buoy", () -> { shut(); Main.come(c); });
         }

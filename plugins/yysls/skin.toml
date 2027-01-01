@@ -3,9 +3,9 @@
 fill = "#17140fe2"
 corner = 3
 [text]
+font = ["Noto Serif SC", "STZhongsong", "SimSun"]
 color = "#eae3d2"
 [title]
-font = ["Noto Serif SC", "STZhongsong", "SimSun"]
 weight = 700
 color = "#f5eedc"
 [note]

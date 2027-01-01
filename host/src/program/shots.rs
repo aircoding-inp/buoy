@@ -58,8 +58,8 @@ impl Program {
         if let Some(w) = wish {
             self.shots.calls += 1;
             self.shots.come = Some(json!({ "n": self.shots.calls, "game": game, "put": w.put, "spot": w.spot }));
-            self.world.journal.say(|| format!("the window is called from {game}: {}, {}", if w.put { "a new mark" } else { "the map around him" }, if w.spot.is_some() { "the place known" } else { "the place not known" }));
-            (self.world.show)();
+            self.world.journal.say(|| format!("the window is called from {game}: {}", if w.put { "a new mark" } else { "what is said where he is" }));
+            (self.world.show)(w.put);
         }
     }
     /// The page deletes some of them, has gone where he called it, or looks at what the games weigh.
@@ -110,7 +110,7 @@ impl Program {
             let (mut plugins, mut parts) = (0, vec![]);
             for id in self.of_game(&game) {
                 let Some(f) = self.plugins.get(&id) else { continue };
-                plugins += weight(f.folder.clone(), &none);
+                plugins += crate::files::weight(f.folder.clone(), &none);
                 let Some(w) = self.whole(&id) else { continue };
                 for m in w.manifests() {
                     for g in self.data_of(&id, m).groups(|_| None) { parts.push(json!({ "plugin": id, "part": m.id, "name": g.name, "whole": g.whole, "all": g.all, "here": g.here, "bytes": g.bytes })); }
