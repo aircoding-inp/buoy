@@ -1,5 +1,5 @@
 id = "endfield-collect"
 name = "全收集指引"
-version = "0.4.2"
+version = "0.4.3"
 interface = "0.3.16"
 parts = ["endfield", "collect"]
