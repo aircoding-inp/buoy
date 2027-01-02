@@ -20,6 +20,11 @@ pub enum Piece {
     /// The key's id and what the player presses.
     Key(String, String),
     Outline(&'static str),
+    /// What players say of a place, `most` of it, and how much `more` its plugin has left out; an empty place: one of a sample. The hub
+    /// lays heads and words in its place: nothing draws this itself.
+    Said(String, u8, u8),
+    /// Who says something: the first letter of the name on a disc, in one of the skin's tones.
+    Head(String, u8),
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +43,7 @@ impl Serialize for Panel {
             let (kind, what, look) = match p {
                 Piece::Row(l) => ("row", String::new(), *l), Piece::Column(l) => ("column", String::new(), *l), Piece::End => ("end", String::new(), ""), Piece::Text(t, l) => ("text", t.clone(), *l),
                 Piece::Image(f, l) => ("image", f.clone(), *l), Piece::Arrow(t, l) => ("arrow", t.to_string(), *l), Piece::Key(id, press) => ("key", id.clone(), press.as_str()), Piece::Outline(l) => ("outline", String::new(), *l),
+                Piece::Said(place, most, more) => return ("said".to_string(), place.clone(), format!("{most} {more}")), Piece::Head(letter, tone) => return ("head".to_string(), letter.clone(), tone.to_string()),
             };
             (kind.to_string(), what, look.to_string())
         }).collect();
@@ -58,7 +64,10 @@ impl<'de> Deserialize<'de> for Panel {
             if open < 0 { return Err("an end without a beginning".to_string()); }
             Ok(match kind.as_str() {
                 "row" => Piece::Row(l(words::BOXES)?), "column" => Piece::Column(l(words::BOXES)?), "end" => Piece::End, "text" => Piece::Text(what, l(words::TEXTS)?), "image" => Piece::Image(what, l(words::IMAGES)?),
-                "arrow" => Piece::Arrow(what.parse().map_err(|_| format!("arrow {what}"))?, l(words::ARROWS)?), "key" => Piece::Key(what, look), "outline" => Piece::Outline(l(words::OUTLINES)?), k => return Err(format!("a piece \"{k}\"")),
+                "arrow" => Piece::Arrow(what.parse().map_err(|_| format!("arrow {what}"))?, l(words::ARROWS)?), "key" => Piece::Key(what, look), "outline" => Piece::Outline(l(words::OUTLINES)?),
+                "said" => { let n: Vec<u8> = look.split(' ').filter_map(|n| n.parse().ok()).collect(); Piece::Said(what, *n.first().unwrap_or(&0), *n.get(1).unwrap_or(&0)) }
+                "head" => Piece::Head(what.chars().take(1).collect(), look.parse().unwrap_or(0)),
+                k => return Err(format!("a piece \"{k}\"")),
             })
         }).collect::<Result<Vec<_>, String>>().map_err(D::Error::custom)?;
         if open != 0 || !crate::picture::sane(&at) { return Err(D::Error::custom("not a panel")); }
@@ -168,7 +177,7 @@ impl std::fmt::Display for Panel {
             match p {
                 Piece::Row(l) => write!(f, " row.{l}("), Piece::Column(l) => write!(f, " column.{l}("), Piece::End => write!(f, " )"),
                 Piece::Text(t, l) => write!(f, " {l} {t:?}"), Piece::Image(i, l) => write!(f, " {l} [{i}]"), Piece::Arrow(t, _) => write!(f, " arrow {t:.0}°"),
-                Piece::Key(_, k) => write!(f, " key <{k}>"), Piece::Outline(l) => write!(f, " outline.{l}"),
+                Piece::Key(_, k) => write!(f, " key <{k}>"), Piece::Outline(l) => write!(f, " outline.{l}"), Piece::Said(p, most, more) => write!(f, " said of {p}: {most}, {more} more"), Piece::Head(l, _) => write!(f, " head {l}"),
             }?;
         }
         Ok(())

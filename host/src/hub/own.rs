@@ -61,8 +61,16 @@ struct Mark { id: String, chart: String, at: [f64; 2], z: Option<f64>, sign: Str
 pub(super) struct Pictured { map: String, id: String, since: u64, picture: Option<Vec<u8>> }
 /// A picture that he made with the key: when, where he stood, if that is known, and the picture.
 pub struct Kept { pub at: u64, pub spot: Option<Value>, pub picture: Arc<[u8]> }
-/// `put`: he wants to put something down where he stands, else to read and write what is said at the place that he is at.
-pub struct Wish { pub put: bool, pub spot: Value }
+/// `put`: he wants to put something down where he stands, else to read and write what is said at the place that he is at; `at`: where
+/// that opens, see `said_at`.
+pub struct Wish { pub put: bool, pub spot: Value, pub at: Option<Value> }
+/// One thing that a player says of a place: who, under which name, and the words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voice { pub who: String, pub by: String, pub words: String }
+/// What the sample of a panel shows in the place of what players say.
+const SAMPLE: [(&str, &str); 2] = [("七号线", "从旁边的台阶绕上去"), ("自雨中来", "晚上有光，更好找")];
+/// The tone of a head: each name has its own, the same on the page, see `head` in ui/zone.js.
+fn tone(v: &Voice) -> u8 { (if v.who.is_empty() { &v.by } else { &v.who }.encode_utf16().fold(7u32, |n, c| n.wrapping_mul(31).wrapping_add(c as u32)) % 7) as u8 }
 
 /// All marks, read when they are needed first; the one that he stands at, and when that was last sure; and what he has put down with the key.
 #[derive(Default)]
@@ -70,7 +78,8 @@ pub(super) struct Marks { all: Option<Vec<Mark>>, near: Option<Mark>, sure: u64,
     over: (String, BTreeSet<String>), /// By others, and his own as others see them; and those of all he has stood at since that was asked last.
     others: Vec<Mark>, stood: BTreeSet<String>, /// When he stood at each, what was collected last, and what those have brought him to; and the ways that he did not want.
     when: BTreeMap<String, u64>, had: Option<BTreeSet<String>>, helped: BTreeSet<String>, refused: Vec<(String, String)>, /// Where he was led last and by which way, and before that: when he puts one off he may be led to the next already.
-    by: [(String, String); 2] }
+    by: [(String, String); 2], /// What players say of each place, the most useful first; and the panel that shows it, with its plugin, also once it is hidden.
+    said: BTreeMap<String, Vec<Voice>>, frame: Option<(String, Arc<Panel>)> }
 
 /// `n`: which of the choices it is, which stay the same while he goes through them. `id`: nothing for one that was there before.
 struct Put { at: u64, spot: Value, all: Vec<What>, n: usize, id: Option<String> }
@@ -452,6 +461,41 @@ impl Hub {
         self.marks.others = all.map(|l| Mark { id: mine.get(&l.id).cloned().unwrap_or_default(), chart: l.chart.clone(), at: [l.x, l.y], z: l.z, sign: l.sign().into(), words: l.said(), all: l.id.clone(), weak: l.weak() * WEAK }).collect();
         self.near_mark();
     }
+    /// What players say of each place of the map, the most useful first: only what has words, and is no question.
+    pub fn voiced(&self) -> &BTreeMap<String, Vec<Voice>> { &self.marks.said }
+    pub fn voices(&mut self, said: BTreeMap<String, Vec<Voice>>) { if self.marks.said != said { self.marks.said = said; self.drawn += 1; } }
+    /// A plugin shows a panel: the one with `said` in it is where all of that opens.
+    pub(super) fn frames(&mut self, plugin: &str, p: &Arc<Panel>) { if p.pieces.iter().any(|p| matches!(p, Piece::Said(..))) { self.marks.frame = Some((plugin.into(), p.clone())); } }
+    /// The panel with heads and words in the place of each `said`, and below them the key that opens all of it, with how much more there is.
+    /// `sample`: for the page, with an example of it. Nothing: there is nothing to show in it.
+    pub fn spoken(&self, p: &Arc<Panel>, sample: bool) -> Option<Arc<Panel>> {
+        if !p.pieces.iter().any(|p| matches!(p, Piece::Said(..))) { return Some(p.clone()); }
+        let key = self.called("", "near").filter(|_| !self.held_by_others("", "near"));
+        let example: Vec<Voice> = SAMPLE.iter().map(|s| Voice { who: String::new(), by: s.0.into(), words: s.1.into() }).collect();
+        let (none, mut pieces) = (vec![], Vec::with_capacity(p.pieces.len() + 24));
+        for piece in &p.pieces {
+            let Piece::Said(place, most, more) = piece else { pieces.push(piece.clone()); continue };
+            let all = if sample || place.is_empty() { &example } else { self.marks.said.get(place).unwrap_or(&none) };
+            let shown = all.len().min(*most as usize);
+            let rest = all.len() - shown + *more as usize;
+            if shown == 0 && (rest == 0 || key.is_none()) { continue; }
+            pieces.push(Piece::Column("said"));
+            for v in &all[..shown] { pieces.extend([Piece::Row("plain"), Piece::Head(v.by.chars().take(1).collect(), tone(v)), Piece::Column("plain"), Piece::Text(v.by.clone(), "note"), Piece::Text(v.words.clone(), "text"), Piece::End, Piece::End]); }
+            if rest > 0 && let Some(k) = &key { pieces.extend([Piece::Row("plain"), Piece::Key("near".into(), k.clone()), Piece::Text(format!("还有 {rest} 条"), "note"), Piece::End]); }
+            pieces.push(Piece::End);
+        }
+        pieces.iter().any(|p| matches!(p, Piece::Text(..) | Piece::Image(..) | Piece::Arrow(..) | Piece::Key(..))).then(|| Arc::new(Panel { pieces, ..(**p).clone() }))
+    }
+    /// Where all that is said opens: at the point from which that panel grows, as he has put it, and to the same sides of it. In shares
+    /// of the game's picture, or on the screen itself where the panel is not with the game. Nothing before a plugin has shown such a panel.
+    fn said_at(&self) -> Option<Value> {
+        let (plugin, p) = self.marks.frame.as_ref()?;
+        let own = self.own.get(&(plugin.clone(), p.id.clone())).copied().unwrap_or_default();
+        let (p, (side, down)) = (self.edged(p), crate::draw::layout::sides(p));
+        if let Some(s) = own.screen { return Some(json!({ "screen": s, "side": side, "down": down })) }
+        let ((x, y), u) = (crate::draw::layout::hang(&p, self.size), crate::picture::unit(self.size));
+        (self.size.0 > 0 && self.size.1 > 0).then(|| json!({ "x": (x + own.x * u) / self.size.0 as f32, "y": (y + own.y * u) / self.size.1 as f32, "side": side, "down": down }))
+    }
     /// The marks of everybody's that he has stood at since this was asked last.
     pub fn stood(&mut self) -> BTreeSet<String> { std::mem::take(&mut self.marks.stood) }
     /// What has brought him to something since this was asked last.
@@ -543,7 +587,7 @@ impl Hub {
     fn calls(&mut self, put: bool) {
         let Some(spot) = self.feet() else { return self.say("正在定位，稍后再试".into()) };
         if put && let Some((at, picture)) = self.view.2.take().filter(|v| self.now < v.0 + VIEW_NOW_MS) { self.shots.push(Kept { at, spot: Some(spot.clone()), picture }); }
-        self.wish = Some(Wish { put, spot });
+        self.wish = Some(Wish { put, at: if put { None } else { self.said_at() }, spot });
     }
     /// Nothing is said where he is: the window stays away.
     pub fn nothing_near(&mut self) { self.say("附近没有点位".into()); }

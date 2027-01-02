@@ -1,5 +1,5 @@
 """What commons.py promises. py -3 online/test_commons.py; nothing leaves this PC."""
-import base64, hashlib, hmac, http.client, io, json, math, os, pathlib, random, re, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, unittest
+import base64, gzip, hashlib, hmac, http.client, io, json, math, os, pathlib, random, re, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
@@ -1217,7 +1217,7 @@ class Net(unittest.TestCase):
 
     def test_who_calls_cannot_say_who_he_is(self):
         """Where nginx itself sends the key, it has to take away what the forwarder would send."""
-        l = [l for l in pathlib.Path(HERE, 'nginx.conf').read_text('utf-8').splitlines() if l.startswith('location = /commons/') and 'buoy-commons/nginx.conf' in l]; self.assertEqual(len(l), 3)
+        l = [l for l in pathlib.Path(HERE, 'nginx.conf').read_text('utf-8').splitlines() if l.startswith('location = /commons/') and 'buoy-commons/nginx.conf' in l]; self.assertEqual(len(l), 4)
         for x in l:
             for h in ('X-Who', 'X-Net'): self.assertIn(f'proxy_set_header {h} "";', x)
 
@@ -1325,6 +1325,49 @@ class Lost(Base):
         self.assertEqual((v['games'], v['all'][0]['pictures'], self.c.lost_picture(tag(1), 0)[:2]), ({'silver': 1}, 5, b'\xff\xd8'))
         with self.c.whole(): self.c.drop_lost(tag(1))
         self.assertEqual((self.there(), self.c.lost_look()['all']), ([], []))
+
+
+class Logs(Base):
+    """What runs of the program have written down."""
+    more = {'logs_each_day': 4}
+    LOG = 'buoy 0.4.4 interface 0.3 me plugins \nwindows 25H2\n01-02 12:00:00.000 buoy     began in 20 ms\n'
+    def send(self, n, run='20270102-120000', who=None, raw=None, **files):
+        text = raw if raw is not None else gzip.compress(json.dumps({'log.txt': self.LOG} | {k.replace('_', '-') + '.txt': t for k, t in files.items()}).encode())
+        return self.c.logged(who or net(n), who or net(n), {'log': [{'of': net(n), 'run': run, 'text': b64(text)}]})['did'][0]
+    def at_(self): return pathlib.Path(self.dir, 'kept', 'logs')
+    def there(self): return sorted(f.name for f in self.at_().iterdir())
+    def hours(self, h): self.t += h * C.HOUR; self.c.sweep()
+
+    def test_only_what_a_program_of_ours_writes_is_taken_and_nobody_is_named(self):
+        self.assertEqual(self.send(1, log_kept=self.LOG, route='buoy route 1\nbegun 1 2\n', who='ab' * 16), {'ok': 1}); self.assertEqual(self.send(1), {'ok': 1}, 'the answer was lost')
+        name = net(1) + '.20270102-120000.json.gz'
+        self.assertEqual(self.there(), [name]); self.assertEqual(set(json.loads(gzip.decompress((self.at_() / name).read_bytes()))), {'log.txt', 'log-kept.txt', 'route.txt'})
+        self.assertNotIn('ab' * 16, json.dumps([tuple(r) for r in self.c.all('SELECT * FROM logs')]))
+        bad = [b'x', gzip.compress(b'[]'), gzip.compress(b'{}'), gzip.compress(json.dumps({'log.txt': 'hello'}).encode()), gzip.compress(json.dumps({'log.txt': self.LOG, '../x': 'y'}).encode()), gzip.compress(json.dumps({'log.txt': self.LOG, 'route.txt': 'x'}).encode()), gzip.compress(json.dumps({'log.txt': self.LOG}).encode()) + b'more']
+        self.assertEqual([self.send(10 + i, raw=b)['ok'] for i, b in enumerate(bad)], [0] * len(bad))
+        self.assertEqual([self.send(30, run='../20270102-120000')['why'], self.send(31, raw=gzip.compress(json.dumps({'log.txt': self.LOG + ' ' * C.TEXT}).encode()))['why']], ['run', 'large'], 'small as it comes, and large')
+        self.assertEqual(len(self.there()), 1)
+
+    def test_one_installation_cannot_fill_the_disk_and_a_full_one_takes_none(self):
+        self.assertEqual([self.send(1, f'20270102-12000{i}')['ok'] for i in range(5)], [1, 1, 1, 1, 0])
+        self.numbers['logs_mb'] = 0; self.assertEqual(self.send(2)['why'], 'room')
+
+    def test_they_go_after_30_days_and_what_was_fetched_goes_here_too(self):
+        import fetch
+        self.send(1, route='buoy route 1\n\x1b[2J'); self.send(2); to = pathlib.Path(self.dir, 'pc')
+        class Here:
+            def ask(_, line):
+                if line.startswith('find'): return ''.join(f'{C.sha(f.read_bytes())}  ./{f.name}\n' for f in self.at_().iterdir()).encode()
+                named = [self.at_() / n for n in re.findall(r'\./(\S+\.json\.gz)', line)]
+                if line.startswith('rm'): [f.unlink() for f in named]; return b''
+                b = io.BytesIO()
+                with tarfile.open(fileobj=b, mode='w') as t: [t.add(f, './' + f.name) for f in named]
+                return b.getvalue()
+        self.assertEqual(fetch.fetch_logs(Here(), to), (2, 0)); self.assertEqual(self.there(), [])
+        self.assertEqual([(to / net(1) / '20270102-120000' / n).read_text() for n in ('log.txt', 'route.txt')], [self.LOG, 'buoy route 1\n?[2J'])
+        self.hours(2); self.assertEqual(self.send(1), {'ok': 1}); self.assertEqual(self.there(), [], 'it is known still'); self.assertEqual(self.c.value('SELECT sum(size) FROM logs'), 0)
+        self.assertEqual(fetch.fetch_logs(Here(), to, lambda: time.time() + 31 * C.DAY), (0, 2)); self.assertEqual(list(to.iterdir()), [])
+        self.send(3); self.hours(24 * 31); self.assertEqual((self.there(), self.c.value('SELECT count(*) FROM logs')), ([], 0))
 
 
 if __name__ == '__main__': unittest.main()

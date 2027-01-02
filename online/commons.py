@@ -18,7 +18,7 @@ commons.py serve <folder> <public> <numbers.json> <signs.js> <credentials> [port
     in <credentials>: key, password, seal.pem
 commons.py password <file>    asks for the owner's password and keeps a hash of it
 commons.py seal <file>        makes the key that seals the list, and tells its public half"""
-import base64, binascii, collections, gzip, hashlib, hmac, http.cookies, http.server, ipaddress, json, math, os, pathlib, re, secrets, shutil, sqlite3, struct, subprocess, sys, threading, time, unicodedata
+import base64, binascii, collections, gzip, hashlib, hmac, http.cookies, http.server, ipaddress, json, math, os, pathlib, re, secrets, shutil, sqlite3, struct, subprocess, sys, threading, time, unicodedata, zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # python -I leaves it out
 import walked
@@ -30,6 +30,10 @@ BOX = 224                                  # letters of what a password opens
 SAMPLE = 4 << 20                           # one example of a moment in which a player was lost: program/commons.rs has the same
 SHOTS = 64                                 # its pictures at most: two before, a minute of it a second apart, one after (lost.rs)
 WALK = 8 << 10                             # one way
+LOG = 384 << 10                            # a request with the text of one run, and that text unpacked: program/usage.rs sends less
+TEXT = 3 << 20
+TEXTS = {'log.txt': r'buoy [0-9]+\.[0-9]+\.[0-9]+ interface ', 'log-before.txt': r'buoy [0-9]+\.[0-9]+\.[0-9]+ interface ', 'log-kept.txt': 'buoy ', 'route.txt': r'buoy route 1\n'}   # how each of them begins
+RUN = re.compile(r'20[0-9]{6}-[0-9]{6}(-[0-9]{1,2})?')
 AT_ONCE = 12
 ORDERS = 50                                # in one request
 VALUES = 250_000                           # in one request: each becomes an object, and two letters can make one
@@ -357,6 +361,17 @@ def sample(o, games):
     square = f"{v['plugin']}|" + (f'{at[0]}|{math.floor(at[1] / SQUARE)}|{math.floor(at[2] / SQUARE)}' if at else '')
     return tag(o.get('id')), o['gone'], square, v
 
+def texts(b):
+    """What one run has written down: these files, each as a program of ours begins it, and nothing else. Unpacked no further than it may be large."""
+    try:
+        d = zlib.decompressobj(31)
+        t = d.decompress(base64.b64decode(b, validate=True), TEXT)
+        if not d.eof or d.unused_data: raise No(413, 'large')
+        v = json.loads(t)
+    except (TypeError, ValueError, zlib.error, RecursionError): raise No(400, 'text')
+    if not isinstance(v, dict) or 'log.txt' not in v or not set(v) <= set(TEXTS) or not all(isinstance(t, str) and re.match(TEXTS[n], t) for n, t in v.items()): raise No(400, 'text')
+    return v
+
 def packed(l):
     """A line as it is sent: floors and what he does only where they change."""
     out = {'spots': [[p[0], p[1], p[2]] + ([p[3]] if p[3] is not None else []) for p in l]}
@@ -466,6 +481,8 @@ CREATE INDEX IF NOT EXISTS trails_day ON trails(day);
 -- Moments in which players were lost, for whoever makes the plugins better. `here`: whether the file is still on this machine. `net` is another for each square.
 CREATE TABLE IF NOT EXISTS lost(id TEXT PRIMARY KEY, game TEXT NOT NULL, square TEXT NOT NULL, net TEXT NOT NULL, why TEXT NOT NULL, gone TEXT NOT NULL, size INTEGER NOT NULL, day INTEGER NOT NULL, here INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS lost_at ON lost(game, square);
+-- Runs of which the text was sent. id: the random number of an installation, which stands nowhere else, and the run's beginning by its clock. Nothing here says from where it came.
+CREATE TABLE IF NOT EXISTS logs(id TEXT PRIMARY KEY, size INTEGER NOT NULL, day INTEGER NOT NULL, here INTEGER NOT NULL) WITHOUT ROWID;
 -- What is left of walks that were forgotten: how many, and how slow.
 CREATE TABLE IF NOT EXISTS totals(game TEXT NOT NULL, place TEXT NOT NULL, arm TEXT NOT NULL, took REAL NOT NULL, later REAL NOT NULL, slow REAL NOT NULL, timed REAL NOT NULL, day INTEGER NOT NULL, PRIMARY KEY(game, place, arm)) WITHOUT ROWID;
 -- Places that players found and no map had. The id stays whatever is reckoned.
@@ -485,7 +502,7 @@ class Commons:
     def __init__(self, folder, public, numbers, signs, clock=time.time, key=b'', pem=None):
         self.folder, self.public, self.n, self.signs, self.clock, self.key, self.pem = folder, public, numbers, signs, clock, key, pem
         self.lock, self.counts, self.window, self.laying = threading.RLock(), {}, {}, threading.Lock()
-        for f in ('photos', 'lost'): os.makedirs(os.path.join(folder, f), exist_ok=True)
+        for f in ('photos', 'lost', 'logs'): os.makedirs(os.path.join(folder, f), exist_ok=True)
         os.makedirs(public, exist_ok=True)
         self.db = sqlite3.connect(os.path.join(folder, 'commons.db'), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -1144,6 +1161,36 @@ class Commons:
         if not w and not b: raise No(400, 'list')
         return {'did': [self.tried(self.walk, net, o) for o in w], 'back': [self.tried(self.take_back, o) for o in b]}
 
+    # ---- what a run has written down
+
+    def log_file(self, id): return os.path.join(self.folder, 'logs', id + '.json.gz')
+    def logs_full(self): return self.value('SELECT coalesce(sum(size),0) FROM logs WHERE here=1') >= self.n['logs_mb'] << 20 or shutil.disk_usage(self.folder).free < (self.n['spare_mb'] << 20) + LOG
+
+    def logged(self, who, net, v):
+        """`log`: one run. Who and from where is counted at the door and goes no further."""
+        return {'did': [self.tried(self.keep_log, o) for o in items(v.get('log'), 1, 1)]}
+
+    def keep_log(self, o):
+        of, run = o.get('of'), o.get('run')
+        if not isinstance(of, str) or not re.fullmatch('[0-9a-f]{32}', of) or not isinstance(run, str) or not RUN.fullmatch(run): raise No(400, 'run')
+        with self.lock: self.count(('logs_', 'of', of), self.n['logs_each_day'], DAY)
+        id, b = f'{of}.{run}', gzip.compress(dump(texts(o.get('text'))), mtime=0)
+        with self.whole():
+            # An answer that was lost: it is here already.
+            if self.one('SELECT 1 FROM logs WHERE id=?', id): return
+            if self.logs_full(): raise No(507, 'room')
+            put(self.log_file(id), b)
+            self.db.execute('INSERT INTO logs VALUES(?,?,?,1)', (id, len(b), self.now() // DAY))
+
+    def sweep_logs(self):
+        """Some have been fetched, and others are old. There may be very many, so they are looked through once an hour."""
+        if self.files.get('logs') == (hour := self.now() // HOUR): return
+        self.files['logs'], there = hour, set(os.listdir(os.path.join(self.folder, 'logs')))
+        for r in self.all('SELECT id FROM logs WHERE here=1'):
+            if r[0] + '.json.gz' not in there: self.db.execute('UPDATE logs SET here=0, size=0 WHERE id=?', (r[0],))
+        for r in self.all('SELECT id FROM logs WHERE day<=?', self.now() // DAY - self.n['logs_days']):
+            self.db.execute('DELETE FROM logs WHERE id=?', (r[0],)); pathlib.Path(self.log_file(r[0])).unlink(missing_ok=True)
+
     # ---- moments in which he was lost
 
     def lost_file(self, id): return os.path.join(self.folder, 'lost', id + '.json')
@@ -1473,7 +1520,7 @@ class Commons:
                 else: self.set(t['id'], net=''); self.dirty.add(t['game'])
             self.renew(today - self.n['walk_days'])
             self.fold(today - self.n['walk_days'])
-            self.sweep_lost()
+            self.sweep_lost(); self.sweep_logs()
             bad = [(game, v) for game, versions in self.n.get('bad_plugins', {}).items() for v in versions]
             for game, version in bad:
                 walks = self.all('SELECT id, place, length(body) FROM walks WHERE game=? AND plugin=?', game, version)
@@ -2021,25 +2068,25 @@ class Ask(http.server.BaseHTTPRequestHandler):
         return tuple(hmac.new(s.key, f'{self.path} {k} {t}'.encode(), hashlib.sha256).hexdigest()[:32] for k, t in ((day, network(a, 32, 64)), ('net', network(a, 24, 48))))
 
     def do_POST(self):
-        s, long, walks, lost = self.server, self.length(), self.path == '/walk', self.path == '/lost'
-        if (who := self.who()) is None or self.path not in ('/write', '/walk', '/lost'): self.swallow(); return self.say(404)
+        s, long, walks, lost, log = self.server, self.length(), self.path == '/walk', self.path == '/lost', self.path == '/log'
+        if (who := self.who()) is None or self.path not in ('/write', '/walk', '/lost', '/log'): self.swallow(); return self.say(404)
         if not all(re.fullmatch(r'[0-9a-f]{32}', w) for w in who): self.swallow(); return self.say(400)
-        at, places = ('walks_', s.walks) if walks else ('samples_', s.lost) if lost else ('', s.places)
+        at, places = ('walks_', s.walks) if walks else ('samples_', s.lost) if lost else ('logs_', s.logs) if log else ('', s.places)
         large = False
         # Whoever has sent too much is told so before a place is taken.
         try:
             s.commons.come(*who, 1, at)
             # Whoever only takes something back sends little.
-            if lost and long > 32 << 10 and s.commons.lost_full(): raise No(507, 'room')
+            if lost and long > 32 << 10 and s.commons.lost_full() or log and s.commons.logs_full(): raise No(507, 'room')
         except No as e: self.swallow(); return self.say(e.status, dump({'why': e.why}))
         if not places.acquire(timeout=1): self.swallow(); return self.say(503)
         try:
             # Of large ones there is one at a time.
-            if long > SMALL and not walks and not lost and not (large := s.large.acquire(timeout=10)): raise No(503, 'busy')
-            v = self.body(WALKS if walks else SAMPLE if lost else s.most if large else SMALL)
+            if long > SMALL and not walks and not lost and not log and not (large := s.large.acquire(timeout=10)): raise No(503, 'busy')
+            v = self.body(WALKS if walks else SAMPLE if lost else LOG if log else s.most if large else SMALL)
             more = len(v[k]) - 1 if isinstance(v.get(k := 'walks' if walks else 'do'), list) else 0
             if more > 0: s.commons.come(*who, more, at)
-            r = dump((s.commons.walked if walks else s.commons.lost if lost else s.commons.orders)(*who, v))
+            r = dump((s.commons.walked if walks else s.commons.lost if lost else s.commons.logged if log else s.commons.orders)(*who, v))
         except No as e: status, r = e.status, dump({'why': e.why})
         except (ValueError, KeyError, sqlite3.Error) as e:
             print(f'{type(e).__name__}: {e}', file=sys.stderr)
@@ -2157,7 +2204,7 @@ def servers(commons, key, password, signs, port, look, plain=False):
     a.commons = b.commons = commons
     a.most = b.most = (commons.n['map_kb'] << 10) + SMALL
     b.key = key
-    a.key, a.places, a.walks, a.large, a.lost = key, threading.BoundedSemaphore(AT_ONCE), threading.BoundedSemaphore(AT_ONCE // 2), threading.BoundedSemaphore(1), threading.BoundedSemaphore(2)
+    a.key, a.places, a.walks, a.large, a.lost, a.logs = key, threading.BoundedSemaphore(AT_ONCE), threading.BoundedSemaphore(AT_ONCE // 2), threading.BoundedSemaphore(1), threading.BoundedSemaphore(2), threading.BoundedSemaphore(2)
     b.password, b.signs, b.plain, b.tries, b.sessions, b.door = password, signs, plain, [], {}, threading.Lock()
     return a, b
 

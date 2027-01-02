@@ -22,16 +22,17 @@ const RIM: f32 = 0.8;
 /// A place as doubtful as that is none.
 pub const DOUBT: f64 = 12.0;
 
-/// How bright the minimap is, signs and all: they lie on the ground as well.
+/// How bright the minimap is, signs and all: they lie on the ground as well. And which cells lie in the sector of light that shows where
+/// he looks, if it has one: that turns with him while the ground stays.
 #[derive(Clone)]
-pub struct Shot(Vec<f32>);
+pub struct Shot(Vec<f32>, Option<Vec<bool>>);
 /// `x`, `y`: where he was when `key` was taken; `by`: how far the last one had moved from it, in cells.
 pub struct Carry { key: Shot, x: f64, y: f64, by: (i32, i32), pub off: f64 }
 
 impl Shot {
-    pub fn of(minimap: &capture::Frame) -> Shot {
+    pub fn of(minimap: &capture::Frame, lit: Option<Vec<bool>>) -> Shot {
         let (w, h) = minimap.size();
-        Shot(minimap.read(Cut { x: 0, y: 0, w, h }, (SIDE, SIDE), capture::Format::Gray8).into_iter().map(f32::from).collect())
+        Shot(minimap.read(Cut { x: 0, y: 0, w, h }, (SIDE, SIDE), capture::Format::Gray8).into_iter().map(f32::from).collect(), lit)
     }
     /// How like the other it is, if what stands on it has moved by so many cells, and how much there is on it.
     fn like(&self, other: &Shot, ground: &[bool], (i, j): (i32, i32)) -> (f32, f32) {
@@ -40,7 +41,7 @@ impl Shot {
         for y in j.max(0)..n + j.min(0) {
             for x in i.max(0)..n + i.min(0) {
                 let (p, q) = ((y * n + x) as usize, ((y - j) * n + x - i) as usize);
-                if !ground[p] || !ground[q] { continue }
+                if !ground[p] || !ground[q] || self.1.as_ref().is_some_and(|l| l[p]) || other.1.as_ref().is_some_and(|l| l[q]) { continue }
                 let (v, w) = (self.0[p] as f64, other.0[q] as f64);
                 (c, a, aa, b, bb, ab) = (c + 1, a + v, aa + v * v, b + w, bb + w * w, ab + v * w);
             }
@@ -87,7 +88,14 @@ mod tests {
         Shot((0..n * n).map(|i| {
             let (u, v) = ((i % n) as f64 + x, (i / n) as f64 + y);
             if plain { 90.0 } else { (90.0 + 9.0 * (u / 7.0).sin() * (v / 9.0).cos() + 6.0 * ((u + 2.0 * v) / 23.0).sin()) as f32 }
-        }).collect())
+        }).collect(), None)
+    }
+    /// The same with a sector of light on it, 70 degrees wide from there on, which is known or not.
+    fn looking(x: f64, y: f64, from: f32, known: bool) -> Shot {
+        let (n, mut s) = (SIDE as usize, seen(x, y, false));
+        let lit: Vec<bool> = (0..n * n).map(|i| { let (u, v) = ((i % n) as f32 + 0.5 - n as f32 / 2.0, (i / n) as f32 + 0.5 - n as f32 / 2.0); (u.atan2(-v).to_degrees() - from).rem_euclid(360.0) <= 70.0 }).collect();
+        for (v, l) in s.0.iter_mut().zip(&lit) { if *l { *v += 40.0; } }
+        Shot(s.0, known.then_some(lit))
     }
     #[test]
     fn he_is_followed_over_plain_ground() {
@@ -103,9 +111,21 @@ mod tests {
         assert_eq!(plain.on(&seen(0.0, 0.0, true), &g, 1.5, 3.0), None, "nothing is on it");
     }
     #[test]
+    fn he_may_look_around_while_he_walks() {
+        let g = ground(0.3);
+        let (mut c, mut blind) = (Carry::from(looking(0.0, 0.0, 0.0, true), 100.0, 200.0), Carry::from(looking(0.0, 0.0, 0.0, false), 100.0, 200.0));
+        for k in 1..=40 {
+            let (x, y, from) = (k as f64 * 0.9, k as f64 * -0.4, k as f32 * 31.0);
+            let (a, b) = c.on(&looking(x, y, from, true), &g, 1.5, 3.0).unwrap();
+            assert!((a - 100.0 - x * 1.5).hypot(b - 200.0 - y * 1.5) < 1.0, "{k}: {a} {b}");
+        }
+        // With the sector taken for ground he is lost as soon as it has turned.
+        assert_eq!(blind.on(&looking(0.9, -0.4, 90.0, false), &g, 1.5, 3.0), None);
+    }
+    #[test]
     fn along_a_straight_shore_nobody_knows() {
         let n = SIDE as usize;
-        let shore = Shot((0..n * n).map(|i| if i / n > n / 2 { 60.0 } else { 120.0 }).collect());
+        let shore = Shot((0..n * n).map(|i| if i / n > n / 2 { 60.0 } else { 120.0 }).collect(), None);
         assert_eq!(Carry::from(shore.clone(), 0.0, 0.0).on(&shore, &ground(0.3), 1.5, 6.0), None);
     }
 }

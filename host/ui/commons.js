@@ -70,10 +70,10 @@ const report = (id, what) => { S.sure = { text: `举报${what}？`, word: '举�
 export const flag = o => `<button class="ic" data-act="bad" data-id="${o.id}" title="举报" aria-label="举报">${sign(FLAG)}</button>${o.who ? `<button class="ic" data-act="unsee" data-who="${o.who}" title="屏蔽这个玩家" aria-label="屏蔽这个玩家">${sign(HIM)}</button>` : ''}`;
 /** The signs in the corner for a route of somebody else; whether it is of use says who has taken it. */
 export const signs = o => { if (!o || o.mine) return ''; const on = voice(o.id).up === true; return (o.been ? `<button class="ic ${on ? 'lit0' : ''}" data-act="yes" data-id="${o.id}" title="有用" aria-label="有用" aria-pressed="${on}">${sign(UP)}</button>` : '') + flag(o); };
-/** What he has just done stands below for a moment, and one press takes it back, on whatever page he is by then. */
+/** What he has just done stands there for a moment, and one press takes it back, on whatever page he is by then; `foot`: below, beside the plate. */
 let line = null;
-export function undone(text, back) {
-  clearTimeout(undone.t); line?.remove(); line = document.createElement('div'); line.className = 'tst'; line.setAttribute('role', 'status'); line.innerHTML = `<span>${esc(text)}</span><button>撤回</button>`;
+export function undone(text, back, foot) {
+  clearTimeout(undone.t); line?.remove(); line = document.createElement('div'); line.className = foot ? 'tst foot' : 'tst'; line.setAttribute('role', 'status'); line.innerHTML = `<span>${esc(text)}</span><button>撤回</button>`;
   $('button', line).onclick = () => { clearTimeout(undone.t); line.remove(); back(); }; $('#win').append(line); undone.t = setTimeout(() => line.remove(), 6000);
 }
 function unsee(who) { const say = on => tell({ do: 'commons', what: 'unsee', who, on }); say(true); undone('已屏蔽这个玩家', () => say(false)); }

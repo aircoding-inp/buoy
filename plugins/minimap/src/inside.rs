@@ -151,7 +151,7 @@ impl<G: Game> Reader<G> {
                 return self.go(now)
             }
             self.changed(at);
-            return self.seek(now, if self.narrow { How::Back } else { How::All })
+            return self.seek(now, if self.backs() { How::Back } else { How::All })
         };
         self.or = like.iter().skip(1).map(|l| l.1.chart).collect();
         self.found(now, s, score, true);
@@ -185,7 +185,7 @@ impl<G: Game> Reader<G> {
                 self.found(now, s, score, true);
                 timer::after("rest", crate::REST);
             }
-            None => self.printed_alone(now, at),
+            None => if self.printed_alone(now, at) { return },
         }
         self.go(now);
     }

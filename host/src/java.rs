@@ -134,7 +134,8 @@ pub fn side<R: Back>(name: &str, args: &[Arg]) -> Result<R, String> {
             let m = (f.GetMethodID)(e, (f.GetObjectClass)(e, thrown), c"toString".as_ptr(), c"()Ljava/lang/String;".as_ptr());
             let t = text(e, (f.CallObjectMethodA)(e, thrown, m, std::ptr::null()));
             if (f.ExceptionCheck)(e) { (f.ExceptionClear)(e); }
-            Err(t)
+            // It may say from which address in his network the phone asked.
+            Err(crate::journal::unaddressed(&t))
         };
         (f.PopLocalFrame)(e, std::ptr::null_mut());
         r

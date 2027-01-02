@@ -101,10 +101,19 @@ struct Bar { turn: Option<f64>, metres: String, name: String, place: String, lin
     start: bool }
 impl Bar { fn says(name: impl Into<String>) -> Bar { Bar { name: name.into(), ..Bar::default() } } }
 
-/// What there is to see and to know once he is close: the map's photo of it, a code, how it is done, and whose map says so. All that is said
-/// there he reads in the program's window, which its key lays on the game.
+/// What there is to see and to know of where he is led. From afar one sentence: how he gets there, or where the map has none the most useful
+/// thing that players say. Once he is close the map's photo of it, a code, how it is done, whose map says so, and the two most useful things
+/// of the players. How much of that he wants, from afar and close by, he says himself: see `Show`. `said`: the place they speak of, how many of their words have room, and how much of the map's own is left out here. All that
+/// is said there he reads in the program's window, which its key lays on the game where this stands.
 #[derive(Default, PartialEq)]
-struct Card { photo: Option<String>, code: String, tips: Vec<String>, by: String }
+struct Card { photo: Option<String>, code: String, tips: Vec<String>, by: String, said: Option<(String, u8, u8)> }
+/// So many things that players say stand on the card once he is close.
+const SAID: u8 = 2;
+/// How much of the card stands beside the game by itself: with the map's photo, in words alone, or nothing. He says it once for the way
+/// there and once for when he is close; all of it is in the program's window either way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Show { Photo, Text, Nothing }
+impl Show { fn read(v: &str, or: Show) -> Show { match v { "photo" => Show::Photo, "text" => Show::Text, "none" => Show::Nothing, _ => or } } }
 
 /// Once more to all places of a kind in an area that he has marked, because the game counts fewer: which are left, and where he has been in
 /// it, with whether that was his by the record. The record stays as it is, unless the game shows that one of them is not collected.
@@ -187,6 +196,8 @@ struct Collect {
     kinds: BTreeMap<String, bool>,
     /// What the game shows as collected is marked without him.
     marks_itself: bool,
+    /// How much of the card he wants from afar, and how much close by.
+    far: Show, near: Show,
     /// He has pressed start. While he has not, nothing is drawn and the other keys do nothing.
     leading: bool,
     /// Until when he is shown the key for it: once, as he begins to walk.
@@ -269,7 +280,7 @@ impl buoy::Plugin for Collect {
         let mut c = Collect {
             payload: String::new(), file: Default::default(), account: String::new(), sure: true, undoes: false, aim: stored("aim").as_str().map(String::from), spot: Some(stored(SPOT)).filter(|s| s["chart"].is_string()), way: Value::Null, sorted: Value::Null, route: Route::new(ways.clone()), ways, joins: String::new(), led: Value::Null, leads_said: false, data, marked: Marked::default(), got: vec![], when: BTreeMap::new(), anew: BTreeSet::new(), had: vec![], round: Round::read(&stored(ROUND)), over: None, grown: u64::MAX, kept: BTreeMap::new(), now, began: now, last: json!({ "last": [] }), later: BTreeSet::new(), doubt: words(&stored("doubt")).collect(),
             returned: BTreeSet::new(), recent: BTreeSet::new(), game: Shown::default(), heard: BTreeSet::new(), before: BTreeSet::new(), first: BTreeSet::new(),
-            picks: stored(PICKS).as_array().into_iter().flatten().filter_map(Pick::read).collect(), kinds: switches(stored("kinds")), marks_itself: s.on("taken"), leading: false, offer: None, walking: false, on_map: false, blind: None, seen: (now + WAIT_MS).saturating_sub(LOST_MS), done: None, bar: None, card: Card::default(), leafs: (None, None, 0), count: (0, 0),
+            picks: stored(PICKS).as_array().into_iter().flatten().filter_map(Pick::read).collect(), kinds: switches(stored("kinds")), marks_itself: s.on("taken"), far: Show::read(&s.get("far"), Show::Text), near: Show::read(&s.get("near"), Show::Photo), leading: false, offer: None, walking: false, on_map: false, blind: None, seen: (now + WAIT_MS).saturating_sub(LOST_MS), done: None, bar: None, card: Card::default(), leafs: (None, None, 0), count: (0, 0),
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), refused: BTreeMap::new(), aimed: None, veil: stored(VEIL) != json!(false), veiled: None, stale: false, visit: None,
         };
         c.take_over_old();
@@ -319,6 +330,8 @@ impl buoy::Plugin for Collect {
                     }
                 }
                 ("setting", "taken", v) => { self.marks_itself = v == "true"; self.shown(now); self.counted(now); }
+                ("setting", "far", v) => self.far = Show::read(v, Show::Text),
+                ("setting", "near", v) => self.near = Show::read(v, Show::Photo),
                 ("page", "collect", v) => self.choose(v),
                 ("page", "mark", v) => self.set(now, v),
                 ("page", "round", v) => self.begin_round(v),
@@ -461,7 +474,7 @@ impl Collect {
         self.keep("player");
         self.stale = true;
     }
-    /// Marks the chosen places together, so one record change and one undo cover them all: those of an `area`, or of all floors of the place that has
+    /// Marks the chosen places together, so one record change and one undo cover them all: those of an `area`, of several `areas`, or of all floors of the place that has
     /// this `chart`.
     fn bulk(&mut self, now: u64, value: &str) {
         let v: Value = json::from_str(value).unwrap_or_default();
@@ -696,6 +709,7 @@ impl Collect {
         let order = self.places(&locked);
         if !order.is_empty() || locked.as_array().is_some_and(|l| l.is_empty()) { self.route.fixed = Some(order); }
         self.picks_before();
+        self.picks_anew();
         self.follow();
         self.marked();
         self.route.lead_to(self.aim.as_ref().and_then(|a| self.data.places.iter().position(|p| p.id == *a)).filter(|&i| self.marked.left(i)));
@@ -982,6 +996,17 @@ impl Collect {
         }
         forget("areas");
     }
+    /// An area that he chose and that is several now, as a map that got regions of its own, is all of them: as the first alone he would lose the others, and
+    /// the page, which knows only the new names, could not take the old one away.
+    fn picks_anew(&mut self) {
+        let d = self.data.clone();
+        let (old, mut new): (Vec<Pick>, Vec<Pick>) = std::mem::take(&mut self.picks).into_iter().partition(|p| !d.areas.iter().any(|a| a.id == p.area) && d.area(&p.area).is_some());
+        for p in &old {
+            for a in d.areas.iter().filter(|a| a.was.contains(&p.area)) { if !new.iter().any(|n| n.area == a.id) { new.push(Pick { area: a.id.clone(), kinds: p.kinds.clone() }); } }
+        }
+        self.picks = new;
+        if !old.is_empty() { self.keep_picks(); }
+    }
     fn count(&mut self) { if std::mem::take(&mut self.stale) { self.marked(); self.route.chosen(); } }
 
     fn finish_visit(&mut self, how: &str) { let Some((i, _)) = self.visit.take() else { return }; capture::visit(&self.data.places[i].id, how); }
@@ -1143,14 +1168,16 @@ impl Collect {
 
         if let Some(v) = &view && (v.gate, v.target) != (self.leafs.0, self.leafs.1) { self.leafs = (v.gate, v.target, now); }
         let card = view.as_ref().filter(|_| self.walking && !self.on_map).map(|v| self.about(v, now)).unwrap_or_default();
-        if card.photo.is_some() && view.as_ref().is_some_and(|v| self.route.leaves(v).len() > 1) { wake(self.leafs.2 + (now.saturating_sub(self.leafs.2) / LEAF_MS + 1) * LEAF_MS); }
+        if card.photo.is_some() && view.as_ref().is_some_and(|v| v.close && self.route.leaves(v).len() > 1) { wake(self.leafs.2 + (now.saturating_sub(self.leafs.2) / LEAF_MS + 1) * LEAF_MS); }
         if card != self.card {
+            // One with nothing but a place for what players say is shown too: the program leaves it away while nothing is said.
             if card == Card::default() { overlay::hide("photo"); } else {
                 let p = Panel::new("photo", if touch() { PHOTO_ON_PHONE } else { PHOTO }, true);
                 if let Some(f) = &card.photo { p.image(f, "photo"); }
                 if !card.code.is_empty() { p.text(&card.code, "number"); }
                 for t in &card.tips { p.text(t, "text"); }
                 if !card.by.is_empty() { p.text(&card.by, "note"); }
+                if let Some((place, most, more)) = &card.said { p.said(place, *most, *more); }
                 p.show();
             }
             self.card = card;
@@ -1177,15 +1204,25 @@ impl Collect {
     }
 
     fn about(&self, v: &View, now: u64) -> Card {
-        if !v.close { return Card::default() }
+        let place = v.target.map(|t| &self.data.places[t]);
+        // All that the map says of the place in words, as the program's window has it: what of it does not stand here is to be read there.
+        let left = |shown: &[String]| place.map_or(0, |p| [&p.way, &p.tip].into_iter().chain(self.said.get(&p.told)).chain(p.more.iter().map(|m| &m.1)).filter(|w| !w.is_empty() && !shown.contains(w)).count().min(99) as u8);
+        let show = if v.close { self.near } else { self.far };
+        if show == Show::Nothing { return Card::default() }
+        let leaves = if show == Show::Photo { self.route.leaves(v) } else { vec![] };
+        if !v.close {
+            // On the way he reads one sentence, and sees the first picture if he wants pictures: it helps to know the spot before he is there.
+            let tips: Vec<String> = v.tips.iter().filter(|t| !t.is_empty()).take(1).cloned().collect();
+            return Card { photo: leaves.first().map(|l| l.0.to_string()), said: place.map(|p| (p.id.clone(), if tips.is_empty() { 1 } else { 0 }, left(&tips))), tips, ..Card::default() }
+        }
         let said = v.told.as_ref().and_then(|t| self.said.get(t)).filter(|t| !t.is_empty());
-        let leaves = self.route.leaves(v);
         // Several pictures take turns; what is said of one alone stands below it.
         let turns = now.saturating_sub(self.leafs.2) / LEAF_MS;
         let leaf = leaves.get(turns as usize % leaves.len().max(1));
         let own = leaf.map(|l| l.1.to_string()).filter(|t| !t.is_empty());
-        let card = Card { photo: leaf.map(|l| l.0.to_string()), code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).chain(&own).cloned().collect(), by: String::new() };
-        if card == Card::default() { card } else { Card { by: self.data.by.clone(), ..card } }
+        let card = Card { photo: leaf.map(|l| l.0.to_string()), code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).chain(&own).cloned().collect(), by: String::new(), said: None };
+        let by = if card == Card::default() { String::new() } else { self.data.by.clone() };
+        Card { by, said: place.map(|p| (p.id.clone(), SAID, left(&card.tips))), ..card }
     }
 
     /// To a point of his own way: the name is that of the place it leads to, if it leads to one.

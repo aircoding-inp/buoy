@@ -42,7 +42,7 @@ export function begin() { wide = false; cdk = ''; copied = false; }
 export function gone() { if (later) give(); }
 export function draw(r) {
   root = r; low(r); draw.is = {};
-  root.innerHTML = `${air()}<div class="cfg0"><div class="vs0"><h2>Buoy</h2><p></p></div><div class="acts"></div><div class="opts"></div></div><div class="ends0"></div>${set('buoy')}`;
+  root.innerHTML = `${air()}<div class="cfg0"><div class="vs0"><h2>Buoy</h2><p></p></div><div class="acts"></div><div class="opts"><div class="tk0"></div><div class="use0"></div></div></div><div class="ends0"></div>${set('buoy')}`;
   update(); fly();
 }
 const put = (of, html) => { if (draw.is[of] === html) return false; $(of, root).innerHTML = draw.is[of] = html; return true; };
@@ -52,10 +52,11 @@ export function update() {
   put('.acts', b(n.main, 'go') + b(n.side, 'sg_w') + b(['news', '更新内容'], 'sg_w'));
   const end = (act, n, icon, word, more = '') => `<button data-act="${act}"><i class="of${n}">${icon}</i><span>${word}${more && `<small class="num">${more}</small>`}</span></button>`;
   put('.ends0', end('copy', 2, QQ, 'QQ 群', copied ? '已复制' : GROUP) + end('web', 3, GITHUB, 'GitHub'));
+  put('.use0', `<button class="swt ${M.usage ? 'on' : ''}" data-act="usage" role="switch" aria-checked="${!!M.usage}"><i>${sign(I.tick, 14, 4.4)}</i>发送使用记录</button>`);
   // What he writes is never drawn anew while he is at half a word, and else the caret stays where it was.
   const html = source(), f = document.activeElement, [who, a, z] = root.contains(f) && f.id ? [f.id, f.selectionStart, f.selectionEnd] : [];
-  if (html === draw.is['.opts'] || half && who) return;
-  put('.opts', html);
+  if (html === draw.is['.tk0'] || half && who) return;
+  put('.tk0', html);
   const k = $('#cdk', root);
   // Once the program has it, what he wrote is put away.
   if (k) { if (cdk && !later && M.shop.mirror.cdk !== 'none') cdk = ''; k.value = cdk; }
@@ -90,6 +91,7 @@ export const DO = {
   line: () => { const m = M.shop.mirror; m.on = !m.on; tell({ do: 'line', how: m.on ? 'mirror' : 'free' }); update(); },
   wide: () => { wide = !wide; flips = true; update(); if (wide && !phone) $('#cdk', root)?.focus(); },
   check: () => { if (M.shop.mirror?.cdk !== 'none') tell({ do: 'cdk-check' }); }, buy: () => { paid = true; tell({ do: 'visit', to: M.shop.mirror.buy }); },
+  usage: () => { M.usage = !M.usage; tell({ do: 'usage', on: M.usage }); update(); $('.use0 button', root).focus(); },
   web: () => tell({ do: 'visit', to: 'https://github.com/aircoding-inp/buoy' }),
   copy: () => { navigator.clipboard?.writeText(GROUP).then(() => { copied = true; if (root?.isConnected) update(); }, () => {}); },
 };

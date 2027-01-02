@@ -42,6 +42,7 @@ impl minimap::Game for Nte {
         metres: &[0.642, 1.2875, 1.46, 1.607, 1.375, 0.467, 0.936, 1.05, 1.164], first: 5,
         sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); most - least >= 22 || most >= 118 },
         left: 0.8, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             // Head and tail.
             Shape { parts: &[&[(0.7, -28.3), (18.0, 5.4), (0.4, 2.5), (-17.0, 5.4)], &[(0.4, 5.0), (8.3, 7.1), (0.4, 16.3), (-7.9, 7.1)]], edge: 3.0, light: |[r, g, b]| r.max(g).max(b), points: true },

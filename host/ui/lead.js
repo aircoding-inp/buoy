@@ -8,7 +8,7 @@ import { again, lands, regions, update } from './city.js';
 import { count, take, uses, whole } from './routes.js';
 export { whole };
 import { measure } from './trace.js';
-import { any, rests } from './runs.js';
+import { any, chips, within } from './runs.js';
 import { show } from './route.js';
 
 /** `quick`: what is open to be chosen, 'routes', 'areas' or ''; `folded`: whether only the right part is seen; `due`: what waits until the order is
@@ -93,14 +93,15 @@ export function lay(root, on, seen, past) {
 /** The routes to choose from, `now` says which one is there already. */
 const roads = (l, now) => `<div class="l-ls">${l.map(c => { const on = now(c), n = count(c); return `<button class="l-row ${on ? 'on' : ''}" data-act="take" data-key="${esc(c.key)}" aria-pressed="${on}"><i>${on ? sign(I.tick, 18, 3.8) : ''}</i><b>${esc(c.name)}</b>${n && !/^(auto|high)$/.test(c.key) ? `<small class="num">${n} 处</small>` : ''}</button>`; }).join('')}</div><button class="l-more" data-act="routes">更多路线${sign(I.next, 18, 3)}</button>`;
 const plain = t => t.replace(/·/g, ' ');
-/** The parts of the map: each world with its areas, and worlds that are one piece side by side. */
+/** The parts of the map: each world with its areas and the regions of the one where he is, and worlds that are one piece side by side. */
 function parts() {
   const all = land.all(), now = all.charts[land.where().chart].in, out = []; let here = land.area();
   for (const w of lands()) {
-    const l = regions(w.w.i), many = l.length > 1, in_ = w.w.i === now, chip = (to, name, n, on) => `<button data-act="area" data-w="${w.w.i}" ${to === null ? '' : `data-to="${to}"`} class="${on ? 'on' : ''}" aria-pressed="${on}">${esc(plain(name))}${n ? `<small class="num">${n}</small>` : ''}</button>`;
-    let a = in_ ? here : null; while (a !== null && a !== undefined && !l.includes(a)) a = all.areas[a].up; const at = a ?? null;
-    if (many) out.push({ name: w.name, html: [chip(null, '全图', w.left, in_ && at === null), ...l.map(i => chip(i, all.areas[i].name, rests(i), at === i))] });
-    else { const last = out[out.length - 1], html = chip(null, w.name, w.left, in_); if (last?.one && last.name === w.group) last.html.push(html); else out.push({ one: true, name: w.group, html: [html] }); }
+    const l = regions(w.w.i), many = l.length > 1, in_ = w.w.i === now, act = `data-act="area" data-w="${w.w.i}"`, chip = (name, on) => `<button ${act} class="${on ? 'on' : ''}" aria-pressed="${on}"><span>${esc(plain(name))}</span>${w.left ? `<small class="num">${w.left}</small>` : ''}</button>`;
+    const seen = a => l.includes(a) || all.areas[a].up !== undefined && within(all.areas[a].up, w.w.i).includes(a) && seen(all.areas[a].up); let at = in_ ? here : null; while (at !== null && !seen(at)) at = all.areas[at].up ?? null;
+    const how = a => a === at ? 'on' : at !== null && land.under(a).includes(at) ? 'some' : '';
+    if (many) out.push({ name: w.name, html: [chip('全图', in_ && at === null), chips(l, act, how, w.w.i)] });
+    else { const last = out[out.length - 1], html = chip(w.name, in_); if (last?.one && last.name === w.group) last.html.push(html); else out.push({ one: true, name: w.group, html: [html] }); }
   }
   return `<div class="l-ls">${out.map(o => `${out.length > 1 && o.name ? `<h3>${esc(plain(o.name))}</h3>` : ''}<div class="chs">${o.html.join('')}</div>`).join('')}</div>${there().maps ? `<button class="l-more" data-act="remake">修改这张地图${sign(I.next, 18, 3)}</button><button class="l-more" data-act="maps">更多地图${sign(I.next, 18, 3)}</button>` : ''}`;
 }
@@ -162,5 +163,6 @@ export const DO = {
   /** The one that the program makes becomes his when he changes it. */
   alter: (d, e, go) => { show(followed() || 'auto'); go('route'); },
   /** To an area, or to all of its world. */
-  area: d => { const all = land.all(), w = all.worlds[+d.w]; quick = ''; land.choose(null); if (w.i !== all.charts[land.where().chart].in || land.where().chart !== land.gate()) land.see(w.main.i); if (d.to) land.fly(+d.to); else land.home(); update(); },
+  /** Where regions lie in it they are there to be chosen next. */
+  area: d => { const all = land.all(), w = all.worlds[+d.w]; quick = d.to && +d.to !== land.area() && within(+d.to, w.i).length ? 'areas' : ''; land.choose(null); if (w.i !== all.charts[land.where().chart].in || land.where().chart !== land.gate()) land.see(w.main.i); if (d.to) land.fly(+d.to); else land.home(); update(); },
 };

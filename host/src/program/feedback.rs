@@ -186,7 +186,7 @@ impl Program {
             Sent::Gone(d) => if self.feedback.sends.is_some() { self.feedback.sends = Some(d); },
             Sent::Done(r) => {
                 self.feedback.sends = None;
-                self.world.journal.say(|| match &r { Ok(c) => format!("the feedback is there, number {c}"), Err(f) => format!("! the feedback was not sent: {}", f.why) });
+                self.world.journal.say(|| match &r { Ok(_) => "the feedback is there".into(), Err(f) => format!("! the feedback was not sent: {}", f.why) });
                 match r {
                     Ok(code) => {
                         self.off_the_shelf("draft/");

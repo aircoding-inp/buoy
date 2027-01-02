@@ -91,6 +91,7 @@ impl minimap::Game for Promilia {
         // White signs, golden and red ones, the blue of the nodes, and the black of what is not lit yet.
         sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); least >= 200 || most < 24 || (r >= 200 && r - b >= 90) || (b >= 200 && b - r >= 110) },
         left: 0.5, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             // Yellow with a brown edge. Less its green it also stands out from a pale floor, and by its yellow alone from a white sign it lies on.
             Shape { parts: &[KITE], edge: 2.4, light: |[r, _, _]| r, points: true },

@@ -79,6 +79,7 @@ buoy-dev run <recording> <plugin folder>... [options]
                           4 screen <game:screen> open          or closed; it stays so until: seen, as the picture shows it
                           4 fact position@1 {\"chart\": …}      or gone; from then on the plugin that gives it is not listened to
                           4 game covered                       or gone, or front: as in the recording
+                          0 said <place> <name> <words>        a player says that of a place, after what was said before: for a panel with `said`
                           4 put <file.png> <corner> <x> <y> <w> <h>      a picture of yours over that area of the game's; put gone: none any more
     --phone           the recording is of a phone: the game's interface may keep away from its sides
     --size <w>x<h>    the game's picture as large as that; one made larger is a little blurred
@@ -450,7 +451,7 @@ fn script(file: &str) -> Res<Vec<Line>> {
         // The last part may hold spaces: a value, a fact.
         let what: Vec<&str> = l.trim().split_whitespace().collect();
         let bad = || format!("{file}, line {}: not understood: {l}", i + 1);
-        let parts = match what.get(1).copied() { Some("put") if what.get(2) != Some(&"gone") => 8, Some("page" | "setting") => 5, Some("key" | "screen" | "fact") => 4, Some("game" | "put") => 3, _ => return Err(bad()) };
+        let parts = match what.get(1).copied() { Some("put") if what.get(2) != Some(&"gone") => 8, Some("page" | "setting") => 5, Some("said") => 5, Some("key" | "screen" | "fact") => 4, Some("game" | "put") => 3, _ => return Err(bad()) };
         if what.len() < parts { return Err(bad()); }
         let mut rest = l.trim();
         let mut split: Vec<String> = (1..parts).map(|_| { let (a, b) = rest.split_once(char::is_whitespace).unwrap_or((rest, "")); rest = b.trim_start(); a.into() }).collect();
@@ -493,6 +494,12 @@ fn play(h: &Host, l: &Line) -> Res<()> {
         ["fact", name, payload] => {
             hub.options.chosen.insert(name.into(), "play".into());
             hub.publish("play", name, Some(payload.into()).filter(|_| payload != "gone"), false)
+        }
+        ["said", place, by, words] => {
+            let mut all = hub.voiced().clone();
+            all.entry(place.into()).or_default().push(buoy::hub::Voice { who: by.into(), by: by.into(), words: words.into() });
+            hub.voices(all);
+            Ok(())
         }
         _ => Ok(()),
     }.map_err(|e| format!("{}: {e}", l.text))

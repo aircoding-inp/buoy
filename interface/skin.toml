@@ -46,6 +46,14 @@ size = 13.5                              # unless `fill` and `color` say another
 weight = 600
 corner = 5
 
+[head]                                   # who says something: the first letter of the name on a disc
+size = 12.5
+weight = 700
+color = "#ffffff"
+disc = 24
+gap = 7                                  # more room above what players say, and between them
+tones = ["#2f7fd6", "#d2577a", "#2c9a83", "#8a63d2", "#c9762b", "#4b6cb7", "#3c9a4e"]   # one for each name, always the same one
+
 [line]                                   # above a row or column with the look `line`
 color = "#ffffff33"
 width = 1

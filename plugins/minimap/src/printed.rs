@@ -477,6 +477,14 @@ mod tests {
         }
         all.into_iter().map(|(i, w)| l.over(ground, i, w).clamp(0.0, 255.0) as u8).collect()
     }
+    /// For playing pictures of a minimap alone to a plugin, as players' examples are: `LINES="11631,-3960,108;…" OUT=<folder>` writes each line as the game
+    /// prints it, SIZE in grey, as 0.gray, 1.gray, …
+    #[test]
+    #[ignore]
+    fn lines_for_pictures_without_one() {
+        let (Ok(lines), Ok(out)) = (std::env::var("LINES"), std::env::var("OUT")) else { return };
+        for (i, l) in lines.split(';').enumerate() { std::fs::write(format!("{out}/{i}.gray"), printed(l, 1.0)).unwrap(); }
+    }
     #[test]
     fn it_reads_what_is_printed_and_nothing_else() {
         let (l, mut shapes) = (line(), line().shapes());

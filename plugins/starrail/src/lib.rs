@@ -109,6 +109,7 @@ impl minimap::Game for StarRail {
         sign: |[r, g, b]| r - g >= 60 || b - r >= 90,
         // In the way of what shines through only the lines are as bright in all three colours.
         left: 0.0, light: |[r, g, b]| r.min(g).min(b), lines: Some(4), tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             // Its edge is a dark blue, so only what is bright too belongs to it: without that its notch is not seen, and its three corners are alike.
             Shape { parts: &[&[(0.0, -14.1), (13.2, 13.6), (0.0, 7.7), (-13.2, 13.6)]], edge: 2.0, light: |[r, g, b]| (b - r).min((g - 80) * 3 / 2).clamp(0, 130), points: true },

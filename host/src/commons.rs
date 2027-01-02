@@ -1016,6 +1016,11 @@ pub fn lost(net: &dyn Net, to: &str, one: Option<&Value>, back: &[Value]) -> Res
     let b = a.pop().unwrap_or_default();
     Ok((a.pop().unwrap_or_default().pop(), b))
 }
+/// The text of one run, packed, and the number of the installation that it is of.
+pub fn log(net: &dyn Net, to: &str, of: &str, run: &str, text: &[u8]) -> Result<Value, String> {
+    let mut a = ask(net, &format!("{to}/log"), &json!({ "log": [{ "of": of, "run": run, "text": crate::maps::base64(text) }] }), &[("did", 1)])?;
+    Ok(a.remove(0).remove(0))
+}
 fn ask(net: &dyn Net, to: &str, v: &Value, want: &[(&str, usize)]) -> Result<Vec<Vec<Value>>, String> {
     let a = net.tell(to, &v.to_string())?;
     if a.status != 200 { return Err(format!("the server answers {}", a.status)); }

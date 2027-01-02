@@ -1,6 +1,6 @@
 id = "yysls"
 name = "燕云十六声"
-version = "0.1.5"
+version = "0.1.6"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1"]

@@ -93,6 +93,13 @@
   "samples_net_hour": 100,
   "samples_all_hour": 1000,
 
+  "logs_days": 30,
+  "logs_mb": 1024,
+  "logs_each_day": 40,
+  "logs_address_hour": 60,
+  "logs_net_hour": 300,
+  "logs_all_hour": 6000,
+
   "things_most": 200000,
   "maps_mb": 512,
   "spare_mb": 4096

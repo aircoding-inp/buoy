@@ -575,6 +575,7 @@ impl drawing::HostPanel for Ctx {
         self.piece(&p, Piece::Key(id, k.default.clone()))
     }
     fn outline(&mut self, p: Resource<Panel>, look: String) -> Res<()> { let l = self.look(&look, words::OUTLINES)?; self.piece(&p, Piece::Outline(l)) }
+    fn said(&mut self, p: Resource<Panel>, place: String, most: u8, more: u8) -> Res<()> { self.piece(&p, Piece::Said(place, most, more)) }
     fn show(&mut self, p: Resource<Panel>) -> Res<()> {
         let own = self.table.get_mut(&p)?;
         let open = own.open();

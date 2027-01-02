@@ -2,7 +2,7 @@
 //! Nothing here waits, reads the screen or calls a plugin; host.rs does.
 
 mod own;
-pub use own::{Kept, Wish, hundredths};
+pub use own::{Kept, Voice, Wish, hundredths};
 pub mod told;
 mod tracks;
 
@@ -209,6 +209,8 @@ pub struct Report { pub at: u64, pub plugin: String, pub text: String, pub times
 /// How many different reports of one plugin are kept.
 const REPORTS: usize = 200;
 const MORE: &str = "more different reports than are kept";
+/// A report for the log: what the program itself could not read may be quoted in it.
+fn told(plugin: &str, text: &str) -> String { if plugin.is_empty() { journal::unquoted(text) } else { text.into() } }
 /// The part of a core that a plugin may use for itself, so that it does not take one away from the game; and how many milliseconds it may
 /// be ahead of that, for what comes all at once. Who has used more waits until it is his again: on a slow phone everything takes longer, and
 /// a place that comes late is better than none.
@@ -484,12 +486,12 @@ impl Hub {
     pub fn report(&mut self, plugin: &str, text: &str) {
         if let Some(r) = self.reports.iter_mut().find(|r| r.plugin == plugin && r.text == text) {
             r.times += 1;
-            if let n @ (10 | 100 | 1000) = r.times { self.note(plugin, || format!("! {n} times: {text}")); }
+            if let n @ (10 | 100 | 1000) = r.times { self.note(plugin, || format!("! {n} times: {}", told(plugin, text))); }
             return;
         }
         if text != MORE && self.reports.iter().filter(|r| r.plugin == plugin).count() >= REPORTS { return self.report(plugin, MORE); }
         self.trace(plugin, || format!("! {text}"));
-        self.note(plugin, || format!("! {text}"));
+        self.note(plugin, || format!("! {}", told(plugin, text)));
         self.reports.push(Report { at: self.now, plugin: plugin.into(), text: text.into(), times: 1 });
     }
     pub fn trace(&mut self, plugin: &str, text: impl FnOnce() -> String) {
@@ -505,7 +507,7 @@ impl Hub {
         self.list_for_log();
         self.note("", || self.records.stands());
         if let Some(id) = self.giver("led@1").map(str::to_string) && self.slots.get(&id).is_some_and(|s| s.stage == Stage::Runs) { self.told_start(&id); }
-        for r in &self.reports { self.note(&r.plugin, || format!("! {}", r.text)); }
+        for r in &self.reports { self.note(&r.plugin, || format!("! {}", told(&r.plugin, &r.text))); }
     }
     fn list_for_log(&self) { self.journal.head(self.slots.values().map(|s| format!("{} {}", s.me.id, s.manifest.version)).collect::<Vec<_>>().join(", ")); }
     /// For the log on the player's PC. What happens many times a second does not belong there.
@@ -537,7 +539,7 @@ impl Hub {
             _ => {
                 if payload.is_some() && self.said.get(name).is_some_and(|t| self.now < t + WHILE_MS) { return; }
                 self.said.insert(name.into(), self.now);
-                (Some(format!("{name} {}", payload.map_or("gone".into(), |p| p.chars().take(200).collect::<String>()))), None)
+                (Some(format!("{name} {}", payload.map_or("gone".into(), |p| v().map_or_else(|| format!("{} bytes", p.len()), |v| journal::cut(&journal::ids(v).to_string(), 200).to_string())))), None)
             }
         };
         self.judged_by(said);
@@ -1008,7 +1010,7 @@ impl Hub {
     pub fn page(&mut self, plugin: &str, id: &str, value: &str) -> Result<(), String> {
         // What he imports is a file of his.
         self.note(plugin, || match serde_json::from_str::<serde_json::Value>(value) {
-            Ok(v) if id != "import" && value.len() <= 200 => format!("page {id} {}", journal::owned(v)),
+            Ok(v) if id != "import" && value.len() <= 200 => format!("page {id} {}", journal::ids(v)),
             _ => format!("page {id}, {} bytes", value.len()),
         });
         if id != "import" && let Ok(v) = serde_json::from_str(value) { self.told_page(plugin, id, v); }
@@ -1725,9 +1727,12 @@ impl Hub {
         if s.panels.get(&panel.id) == Some(&panel) { return; }
         let old = s.panels.insert(panel.id.clone(), panel.clone());
         self.drawn += 1;
+        self.frames(plugin, &panel);
         self.use_pictures(plugin, &format!("panel {}", panel.id), panel.images().collect(), old.iter().flat_map(|o| o.images()).collect());
     }
-    pub fn scene(&self) -> Scene {
+    pub fn scene(&self) -> Scene { self.scene_as(true) }
+    /// `said`: with what players say in the panels that have a place for it; else those are as their plugins made them.
+    pub fn scene_as(&self, said: bool) -> Scene {
         let skin = self.slots.values().find_map(|s| s.skin.clone()).unwrap_or_else(|| self.plain.clone());
         let mut all = Scene { serial: self.drawn, player: self.player.clone(), skin, panels: vec![], views: vec![], marks: vec![], own: self.own.clone(), pictures: self.pictures.clone(), arrange: false };
         for s in self.slots.values().filter(|s| s.awake) {
@@ -1740,6 +1745,7 @@ impl Hub {
             all.views.extend(s.views.iter().map(|(k, v)| (id.clone(), k.clone(), v.clone())));
             all.marks.extend(s.marks.iter().map(|(k, m)| (id.clone(), k.clone(), m.clone())));
         }
+        if said { all.panels = all.panels.into_iter().filter_map(|(id, p)| Some((id, self.spoken(&p, false)?))).collect(); }
         all.panels.extend(self.mark_panels());
         for (_, p) in &mut all.panels { *p = self.edged(p); }
         for (id, p) in all.panels.iter().filter(|p| p.1.movable) { all.own.entry((id.clone(), p.id.clone())).or_insert_with(|| self.first()); }

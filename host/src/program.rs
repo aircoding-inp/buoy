@@ -13,6 +13,7 @@ mod joins;
 mod mirror;
 mod plaza;
 mod shots;
+mod usage;
 /// Unix time in milliseconds.
 pub fn now_ms() -> u64 { plaza::now_ms() }
 
@@ -59,6 +60,8 @@ pub enum Msg {
     Commons(commons::Got),
     /// From the threads that let him in, and that lay his records together.
     Account(Box<account::Told>),
+    /// From the thread that sends the text of a run that is over.
+    Usage(usage::Went),
     Quit,
 }
 
@@ -77,6 +80,7 @@ impl Msg {
             Msg::Sent(_) => "a feedback".into(),
             Msg::Commons(_) => "news from the players".into(),
             Msg::Account(_) => "news of the account".into(),
+            Msg::Usage(_) => "a log that went".into(),
             Msg::Quit => "the end".into(),
         }
     }
@@ -141,7 +145,9 @@ struct Kept { /// The one chosen last.
     /// What is new that he does not want to see again.
     read: BTreeSet<String>,
     /// The version of this program with which our plugins were last all as the list has them.
-    with: String }
+    with: String,
+    /// Whether the text of his runs goes to our service.
+    usage: usage::Kept }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Of {
@@ -265,6 +271,7 @@ pub struct Program {
     feedback: feedback::Feedback,
     commons: commons::Commons,
     shots: shots::Shots,
+    usage: usage::Usage,
     account: account::Account,
     inbox: Option<Receiver<Msg>>,
     kept: Kept,
@@ -345,11 +352,12 @@ impl Program {
         let crashed = world.journal.crashed();
         let origins = Origins::read(&world.data);
         let me = MeFolder::of_all(&world.data);
-        let mut p = Program { origins, keys: Keys::default(), me, mended: vec![], unwritten: BTreeMap::new(), tried: Instant::now(), shut: BTreeSet::new(), world, line: line.clone(), account: Default::default(), shop: Default::default(), guests: Default::default(), mirror: Default::default(), feedback: Default::default(), commons: Default::default(), shots: Default::default(), inbox: Some(inbox), kept: Kept::default(), plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), maps: BTreeMap::new(), wants: Default::default(), names: 0, there: BTreeSet::new(), pad: None, looked: None, faced: None, turn: None, told: (None, String::new()), says: (0, String::new(), 0), crashed, late: BTreeSet::new(), clock: Box::new(|| now_ms().saturating_add_signed(crate::machine::ahead_of_utc_ms())), day: 0, traffic };
+        let mut p = Program { origins, keys: Keys::default(), me, mended: vec![], unwritten: BTreeMap::new(), tried: Instant::now(), shut: BTreeSet::new(), world, line: line.clone(), account: Default::default(), shop: Default::default(), guests: Default::default(), mirror: Default::default(), feedback: Default::default(), commons: Default::default(), shots: Default::default(), usage: Default::default(), inbox: Some(inbox), kept: Kept::default(), plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), maps: BTreeMap::new(), wants: Default::default(), names: 0, there: BTreeSet::new(), pad: None, looked: None, faced: None, turn: None, told: (None, String::new()), says: (0, String::new(), 0), crashed, late: BTreeSet::new(), clock: Box::new(|| now_ms().saturating_add_signed(crate::machine::ahead_of_utc_ms())), day: 0, traffic };
         // As it was before this program makes anything of it.
         p.back_up();
         p.day = (p.clock)() / me::DAY_MS;
         p.kept = p.mend(SETTINGS, "设置", |b| serde_json::from_slice(b).ok()).unwrap_or_default();
+        p.remember_usage();
         p.keys = p.mend(KEYS, "按键", |b| serde_json::from_slice(b).ok()).unwrap_or_else(|| Keys { before: keys_of(&p.world.data), games: BTreeMap::new() });
         // The list says which names are ours.
         p.remember();
@@ -388,6 +396,7 @@ impl Program {
                 Some(Msg::Window(on)) => {
                     self.window = on;
                     self.told.1.clear();
+                    if on { self.usage_seen(); }
                     // The page may still be there, and show what it showed when it is seen again.
                     if !on { self.unpaint(); self.told.0 = None; if let Some(o) = &open { arranged(o); } }
                 }
@@ -406,6 +415,7 @@ impl Program {
                 Some(Msg::Guest(g)) => { self.told.0 = None; if let Err(e) = self.guest(&mut open, g) { self.say(e); } }
                 Some(Msg::Account(t)) => { self.told.0 = None; self.account_told(&mut open, *t); }
                 Some(Msg::Commons(g)) => { self.told.0 = None; if let Err(e) = self.commons_got(&mut open, g) { self.say(e); } }
+                Some(Msg::Usage(w)) => self.usage_went(w),
                 Some(Msg::Sent(s)) => { self.told.0 = None; self.sent(s); }
                 Some(Msg::Do(v)) if self.of_page(&v) => {}
                 Some(Msg::Do(v)) => {
@@ -696,6 +706,7 @@ impl Program {
     }
     fn seat(&mut self, o: &Open, id: &str) -> Result<Seat, String> {
         let ours = self.origins.from(id) == Via::Ours;
+        if !ours { self.usage_not_this(); }
         let w = self.whole(id).ok_or("no such plugin")?.clone();
         // Nothing is fetched before the player says so on the plugin's own page.
         let fetches = self.about(id).fetch == Some(true);
@@ -704,7 +715,7 @@ impl Program {
         let mut host = Host::beside(id, options, &o.common, (self.world.net)()?.into())?;
         host.log(self.world.journal.clone());
         host.hub().map_weighs(self.known().game(&o.game).and_then(|g| g.map.as_ref()).map(|m| m.size));
-        let seen = panels(&std::fs::read(self.state(id).join("panels.json")).unwrap_or_default());
+        let seen = panels(&std::fs::read(self.state(id).join("panels.json")).unwrap_or_default(), &w);
         let mut s = Seat { host, faults: BTreeMap::new(), seen, samples: samples(&w, &self.plugins[id].folder, self.world.phone), drawn: 0, joins: self.joins(id), land: ours && w.gives("places@1") };
         for m in w.manifests() { self.add(&mut s, id, &m.id); }
         Ok(s)
@@ -759,7 +770,7 @@ impl Program {
         let numbers: Vec<_> = { let hub = s.host.hub(); hub.slots.values().filter_map(|s| { let (n, note) = number(s.pages.get("home@1")?)?; Some((s.manifest.name.clone(), n, note)) }).collect() };
         // None yet, if it ends before its parts have begun.
         if !numbers.is_empty() { self.about(id).home = numbers; }
-        if played && let Err(e) = files::put(&self.state(id).join("panels.json"), &written(&s.seen)) { s.host.hub().report("", &e); }
+        if played && let Err(e) = files::put(&self.state(id).join("panels.json"), &written(&s.seen, self.whole(id))) { s.host.hub().report("", &e); }
     }
     /// The game is no longer in front, or no longer guided.
     fn left(&mut self, o: &mut Open) {
@@ -787,11 +798,11 @@ impl Program {
                 self.mended.append(&mut s.host.hub().mended);
                 if !s.joins.is_empty() { self.join(id, s); }
                 let said: Vec<String> = s.host.hub().slots.values_mut().filter_map(|s| s.pages.remove("said@1")).collect();
-                for text in said.iter().filter_map(|p| serde_json::from_str::<Value>(p).ok()?["text"].as_str().map(str::to_string)) { self.say(text); }
+                for text in said.iter().filter_map(|p| serde_json::from_str::<Value>(p).ok()?["text"].as_str().map(str::to_string)) { let log = journal::unquoted(&text); self.say_but(text, &log); }
                 let mut hub = s.host.hub();
                 shots.append(&mut hub.shots());
                 wish = hub.wish().or(wish);
-                if hub.drawn != s.drawn { s.drawn = hub.drawn; notice(&hub, &mut s.seen); }
+                if hub.drawn != s.drawn { s.drawn = hub.drawn; notice(&hub, &s.samples, &mut s.seen); }
                 (state, size) = (hub.game, hub.size);
                 if hub.open.iter().any(|s| s.ends_with(":walking")) { walks = Some(id.clone()); }
                 clear &= !hub.ours.iter().any(|r| r.meets(&part(hub.size)));
@@ -810,6 +821,7 @@ impl Program {
         }
         self.commons_tick(open.as_ref().and_then(|o| o.land()));
         self.account_tick(open.as_deref());
+        self.usage_tick(open.as_ref().is_some_and(|o| o.state == Game::Front));
         self.face_the_game(open.as_ref().map(|o| o.game.as_str()));
         if !self.window { return; }
         self.look_now_and_then();
@@ -831,7 +843,7 @@ impl Program {
         let games = self.games();
         // How many of them he has put in order himself: one, if he has only a favourite.
         let ordered = self.kept.order.iter().filter(|o| games.iter().any(|g| g["id"] == **o)).count();
-        let all = json!({ "games": games, "ordered": ordered, "last": self.kept.game, "open": open.map(|o| self.opened(o)), "weighed": self.weighed_state(), "keys": self.keys(open), "shop": self.plaza(), "guests": self.guests(), "says": self.says, "healed": me::says(&self.mended), "crashed": self.crashed, "feedback": self.feedback_state(), "commons": self.commons_state(open.and_then(|o| o.land())), "notes": self.notes() }).to_string();
+        let all = json!({ "games": games, "ordered": ordered, "last": self.kept.game, "open": open.map(|o| self.opened(o)), "weighed": self.weighed_state(), "keys": self.keys(open), "shop": self.plaza(), "guests": self.guests(), "says": self.says, "healed": me::says(&self.mended), "crashed": self.crashed, "usage": self.usage_state(), "feedback": self.feedback_state(), "commons": self.commons_state(open.and_then(|o| o.land())), "notes": self.notes() }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -942,7 +954,7 @@ impl Program {
                 // One that goes with a fact is there if a part of this plugin gives that, also before it has: he sets up what will be.
                 let used = |with: &Option<String>| hub.has(with) || with.as_ref().is_some_and(|f| w.gives(f));
                 // `line`: what stands under its name. One that waits for the words of another part is not there while none has any.
-                let settings: Vec<Value> = m.setting.iter().filter(|s| used(&s.with)).filter_map(|s| Some((s, s.told(w.manifests(), self.world.phone, key)?))).map(|(s, line)| json!({ "id": s.id, "name": s.name, "line": line, "panel": m.panel.iter().find(|n| n.id == s.id).map(|n| &n.name), "value": hub.setting(part, &s.id).map(String::from).or(s.text()), "choices": s.choices, "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
+                let settings: Vec<Value> = m.setting.iter().filter(|s| used(&s.with)).filter_map(|s| Some((s, s.told(w.manifests(), self.world.phone, key)?))).map(|(s, line)| json!({ "id": s.id, "name": s.name, "line": line, "panel": s.panel.as_ref().or(m.panel.iter().find(|n| n.id == s.id).map(|n| &n.id)), "value": hub.setting(part, &s.id).map(String::from).or(s.text()), "choices": s.choices.iter().filter(|c| used(&c.2)).map(|c| [&c.0, &c.1]).collect::<Vec<_>>(), "yes": s.choices.is_empty() && s.default.is_bool(), "number": s.default.is_integer() || s.default.is_float() })).collect();
                 { let map = page("map@1"); let maps = map.is_some().then(|| { let mut all = hub.maps.all(); all["walk"] = json!(hub.walk().map(|(far, places)| json!({ "far": (far / 10.0).round() * 10.0, "places": places }))); (all, hub.maps.mine()) }); (stage, why, page("home@1"), page("choice@1"), map, maps, page("way@1"), settings) }
             };
             for f in choice.iter_mut().flat_map(images) { let new = f.as_str().filter(|f| !f.is_empty()).and_then(|f| self.image(h, id, part, f)); *f = json!(new); }
@@ -1036,7 +1048,7 @@ impl Program {
             // What was really seen is in the place of its sample.
             let there: BTreeMap<_, _> = s.samples.iter().chain(&s.seen).collect();
             let used = |with: &Option<String>| hub.has(with) || with.as_ref().is_some_and(|f| w.gives(f));
-            let all: Vec<(String, Arc<Panel>, Own)> = there.into_iter().filter(|((p, i), _)| hub.slots.get(p).is_some_and(|s| s.manifest.panel.iter().all(|n| n.id != *i || used(&n.with)))).map(|((p, i), panel)| (p.clone(), hub.edged(panel), hub.own(p, i))).collect();
+            let all: Vec<(String, Arc<Panel>, Own)> = there.into_iter().filter(|((p, i), _)| hub.slots.get(p).is_some_and(|s| s.manifest.panel.iter().all(|n| n.id != *i || used(&n.with)))).filter_map(|((p, i), panel)| Some((p.clone(), hub.edged(&hub.spoken(panel, true)?), hub.own(p, i)))).collect();
             let mut scene = hub.scene();
             let mut found = Pictures::new();
             for (plugin, panel, _) in &all { for i in panel.images() { if let Ok(at) = hub.file(plugin, i) { found.insert((plugin.clone(), i.into()), (0, at)); } } }
@@ -1117,6 +1129,7 @@ impl Program {
             "sign" => return self.account_order(open, v),
             "calm" => { self.crashed = false; return Ok(()) }
             "read" => { self.quiet_notes(on); return Ok(()) }
+            "usage" => { self.usage_on(on); return Ok(()) }
             "get" => return self.get(t("id")),
             "use" => { self.use_it(open, t("id"), on); return Ok(()) }
             "remove" => return self.remove(open, t("id")),
@@ -1342,22 +1355,28 @@ fn shape(png: &Path) -> Option<(u32, u32)> {
     (head.starts_with(b"\x89PNG") && w > 0 && h > 0).then(|| ((w as f32 / PART.2 / (h as f32 / PART.3) * 1440.0).round().clamp(720.0, 7680.0) as u32, 1440))
 }
 /// A panel says more at one time than at another; the fullest stays.
-fn notice(hub: &Hub, seen: &mut BTreeMap<(String, String), Arc<Panel>>) {
-    for (plugin, p) in hub.scene().panels.into_iter().filter(|(_, p)| p.movable && p.outline().is_none()) {
+/// The fullest that was seen of each: a panel that only says how to begin is not how it looks while it guides, so it takes no fuller one's
+/// place, and not that of the part's own sample either.
+fn notice(hub: &Hub, samples: &BTreeMap<(String, String), Arc<Panel>>, seen: &mut BTreeMap<(String, String), Arc<Panel>>) {
+    // As its plugin made it: what players say in it is another thing every time.
+    for (plugin, p) in hub.scene_as(false).panels.into_iter().filter(|(_, p)| p.movable && p.outline().is_none()) {
         let key = (plugin, p.id.clone());
-        if seen.get(&key).is_none_or(|s| s.pieces.len() <= p.pieces.len()) { seen.insert(key, p); }
+        if seen.get(&key).or_else(|| samples.get(&key)).is_none_or(|s| s.pieces.len() <= p.pieces.len()) { seen.insert(key, p); }
     }
 }
-fn written(seen: &BTreeMap<(String, String), Arc<Panel>>) -> Vec<u8> {
-    json!(seen.iter().map(|((plugin, _), p)| json!({ "plugin": plugin, "panel": **p })).collect::<Vec<_>>()).to_string().into_bytes()
+/// With the version of the part that drew each: another version may draw it another way.
+fn written(seen: &BTreeMap<(String, String), Arc<Panel>>, w: Option<&Whole>) -> Vec<u8> {
+    let version = |plugin: &str| w.and_then(|w| w.manifests().find(|m| m.id == plugin)).map(|m| m.version.clone());
+    json!(seen.iter().map(|((plugin, _), p)| json!({ "plugin": plugin, "version": version(plugin), "panel": **p })).collect::<Vec<_>>()).to_string().into_bytes()
 }
 /// Those that cannot be read are left out: they are only a preview.
 /// He no longer arranges the panels of this game: those that are not with it let the mouse through again, and are gone while nothing runs.
 fn arranged(o: &Open) { for s in o.seats.values() { if s.host.hub().arrange(None) { s.host.wake(); } } }
-fn panels(b: &[u8]) -> BTreeMap<(String, String), Arc<Panel>> {
+/// Only what this version of the part has drawn: the page shows a panel as it looks now, and offers what can be set about that.
+fn panels(b: &[u8], w: &Whole) -> BTreeMap<(String, String), Arc<Panel>> {
     #[derive(Deserialize)]
-    struct Of { plugin: String, panel: Panel }
-    readable::<Of>(b).into_iter().map(|o| ((o.plugin, o.panel.id.clone()), Arc::new(o.panel))).collect()
+    struct Of { plugin: String, #[serde(default)] version: String, panel: Panel }
+    readable::<Of>(b).into_iter().filter(|o| w.manifests().any(|m| m.id == o.plugin && m.version == o.version)).map(|o| ((o.plugin, o.panel.id.clone()), Arc::new(o.panel))).collect()
 }
 fn readable<T: serde::de::DeserializeOwned>(b: &[u8]) -> Vec<T> { serde_json::from_slice::<Vec<Value>>(b).unwrap_or_default().into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect() }
 /// How the panels of each part look, by the part itself: `panels.json` beside its plugin.toml, for the page until they have been seen in the

@@ -57,7 +57,7 @@ impl Program {
         }
         if let Some(w) = wish {
             self.shots.calls += 1;
-            self.shots.come = Some(json!({ "n": self.shots.calls, "game": game, "put": w.put, "spot": w.spot }));
+            self.shots.come = Some(json!({ "n": self.shots.calls, "game": game, "put": w.put, "spot": w.spot, "at": w.at }));
             self.world.journal.say(|| format!("the window is called from {game}: {}", if w.put { "a new mark" } else { "what is said where he is" }));
             (self.world.show)(w.put);
         }

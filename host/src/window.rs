@@ -59,6 +59,22 @@ const LEAST: (i32, i32) = (980, 640);
 /// Behind the page until it is there.
 const GROUND: (u8, u8, u8) = (0xee, 0xf0, 0xfa);
 
+/// The point from which a panel grows, as the hub says it: in shares of the game's picture, or on the `screen` in its pixels; and how much of
+/// the panel lies to the left of it and above it.
+#[derive(Clone, Copy)]
+struct Hang { at: (f64, f64), screen: bool, side: f64, down: f64 }
+impl Hang {
+    fn read(v: &serde_json::Value) -> Option<Hang> {
+        let (n, s) = (|k: &str| v[k].as_f64().filter(|n| n.is_finite()), &v["screen"]);
+        let (at, screen) = match (s[0].as_f64(), s[1].as_f64()) { (Some(x), Some(y)) => ((x, y), true), _ => ((n("x")?, n("y")?), false) };
+        Some(Hang { at, screen, side: n("side")?.clamp(0.0, 1.0), down: n("down")?.clamp(0.0, 1.0) })
+    }
+    /// Where something of this `size` lies that grows from the point as the panel does, and stays within the `game`: left, top, width, height.
+    fn grown(&self, game: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+        let (px, py) = if self.screen { (self.at.0 as i32, self.at.1 as i32) } else { (game.0 + (game.2 as f64 * self.at.0) as i32, game.1 + (game.3 as f64 * self.at.1) as i32) };
+        ((px - (size.0 as f64 * self.side) as i32).clamp(game.0, (game.0 + game.2 - size.0).max(game.0)), (py - (size.1 as f64 * self.down) as i32).clamp(game.1, (game.1 + game.3 - size.1).max(game.1)))
+    }
+}
 /// What the program behind the window writes for it.
 #[derive(Clone)]
 struct Desk { news: Arc<Mutex<String>>, shelf: Shelf, guides: Arc<AtomicBool>, tray: Arc<Mutex<isize>> }
@@ -100,6 +116,7 @@ struct App {
     seen: Cell<bool>,
     view: RefCell<Option<(ICoreWebView2Controller, ICoreWebView2)>>,
     on_game: RefCell<Option<OnGame>>,
+    said_at: Cell<Option<Hang>>,
     asked: RefCell<Option<Value>>,
     failed: Cell<Option<Instant>>,
     /// Minutes since it began, and how busy the program and each process of its page had been when that was written down last.
@@ -199,7 +216,7 @@ fn run(line: Line, journal: Journal, desk: Desk, data: PathBuf) -> Result<()> {
         RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(window), hInstance: inst, lpszClassName: WINDOW, hIcon: large, hIconSm: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, hbrBackground: CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)), ..Default::default() });
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, TRAY, &HSTRING::from(data.as_path()), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
         *lock(&desk.tray) = h.0 as isize;
-        let a = App { line, journal, desk, data, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), seen: Cell::new(true), view: RefCell::new(None), on_game: RefCell::new(None), asked: RefCell::new(None), failed: Cell::new(None), minutes: Cell::new(0), worked: RefCell::default() };
+        let a = App { line, journal, desk, data, tray: h, icon, bar: RegisterWindowMessageW(w!("TaskbarCreated")), window: Cell::new(HWND::default()), seen: Cell::new(true), view: RefCell::new(None), on_game: RefCell::new(None), said_at: Cell::new(None), asked: RefCell::new(None), failed: Cell::new(None), minutes: Cell::new(0), worked: RefCell::default() };
         SetTimer(Some(h), MINUTE, 60_000, None);
         APP.with(|s| *s.borrow_mut() = Some(Rc::new(a)));
         if let Some(a) = app() { a.show_icon(NIM_ADD); a.open()?; }
@@ -324,7 +341,8 @@ impl App {
         // SAFETY: plain calls.
         unsafe { if h.is_invalid() { Before::Absent } else { let _ = GetWindowPlacement(h, &mut p); if IsIconic(h).as_bool() { Before::Away(p) } else { Before::There(p) } } }
     }
-    /// Where it lies on the game; without one, on the screen where the mouse is.
+    /// Where it lies on the game; without one, on the screen where the mouse is. It grows from the point where the panel stands that shows
+    /// some of what is said, to the same sides, and stays within the game; while no such panel was shown, at the right.
     fn beside_game(&self) -> RECT {
         let g = live::game_at().map(|g| RECT { left: g.x, top: g.y, right: g.x + g.w as i32, bottom: g.y + g.h as i32 }).unwrap_or_else(|| {
             let (mut p, mut i) = (POINT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
@@ -336,7 +354,7 @@ impl App {
         // SAFETY: a plain call.
         let least = scaled((NARROWEST, 0), unsafe { GetDpiForWindow(self.window.get()) }).0.min(gw / 2);
         let (w, h) = (((gw as f64 * wide) as i32).max(least), (gh as f64 * high) as i32);
-        let (x, y) = (g.right - (gw as f64 * right) as i32 - w, g.top + (gh as f64 * top) as i32);
+        let (x, y) = match self.said_at.get() { Some(hang) => hang.grown((g.left, g.top, gw, gh), (w, h)), None => (g.right - (gw as f64 * right) as i32 - w, g.top + (gh as f64 * top) as i32) };
         RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
     fn dress(&self, on_game: bool) {
@@ -408,6 +426,8 @@ impl App {
                     let away = p.showCmd == SW_SHOWMINIMIZED.0 as u32;
                     p.showCmd = (if whole { if away { SW_RESTORE } else { SW_SHOWNORMAL } } else if away { SW_SHOWMINNOACTIVE } else if seen || z.on { SW_SHOWNOACTIVATE } else { SW_HIDE }).0 as u32;
                     let _ = SetWindowPlacement(h, &p);
+                    // Windows brings back to a screen what was beside all of them.
+                    if std::env::var_os("BUOY_ASIDE").is_some() { let _ = SetWindowPos(h, None, -20000, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
                     // Below the game, as it was while he played.
                     let front = GetForegroundWindow();
                     if !whole && !away && !front.is_invalid() && front != h { let _ = SetWindowPos(h, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
@@ -617,7 +637,7 @@ impl App {
                 "close" => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                 "minimize" => { let _ = ShowWindow(h, SW_MINIMIZE); }
                 // With what is said at one place it lies on the game, or no longer; the program hears of it too.
-                "zone" => { if v["on"] == true { self.lay(); } else { self.lift(v["whole"] == true); } self.line.tell(Msg::Do(v)); }
+                "zone" => { if v["on"] == true { self.said_at.set(Hang::read(&v["at"])); self.lay(); } else { self.lift(v["whole"] == true); } self.line.tell(Msg::Do(v)); }
                 // In the player's own browser, and nowhere but there.
                 "visit" => if let Some(to) = v["to"].as_str().filter(|t| crate::page::known(t)) { ShellExecuteW(Some(h), w!("open"), &HSTRING::from(to), None, None, SW_SHOWNORMAL); }
                 // A dialog waits for messages itself, and the browser allows that only outside of its own.
@@ -741,6 +761,21 @@ mod tests {
     use super::*;
     use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
     use std::os::windows::fs::OpenOptionsExt;
+
+    /// All that is said opens where the panel stands that shows some of it: at the right where that is at the right, at the left once he
+    /// has dragged it there, and never out of the game.
+    #[test]
+    fn what_is_said_opens_where_its_panel_stands() {
+        let (game, size) = ((100, 50, 2560, 1440), (716, 835));
+        let hang = |v: serde_json::Value| Hang::read(&v).unwrap().grown(game, size);
+        // As the plugin has it: from the top right corner, 0.053 of the height from the right edge and 0.14 from the top.
+        assert_eq!(hang(serde_json::json!({ "x": 0.97, "y": 0.14, "side": 1.0, "down": 0.0 })), (100 + 2483 - 716, 50 + 201));
+        // Dragged to the left: it grows to the left of the point as far as the game goes, then it stays in it.
+        assert_eq!(hang(serde_json::json!({ "x": 0.2, "y": 0.5, "side": 1.0, "down": 0.0 })), (100, 50 + 720 - 115));
+        // Not with the game: where it stands on the screen.
+        assert_eq!(hang(serde_json::json!({ "screen": [900, 300], "side": 0.0, "down": 0.0 })), (900, 300));
+        assert!(Hang::read(&serde_json::json!(null)).is_none() && Hang::read(&serde_json::json!({ "x": 0.5 })).is_none());
+    }
 
     /// Without `in` the program knows no plugin that it could give the file to.
     #[test]

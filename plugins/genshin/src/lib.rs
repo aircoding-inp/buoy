@@ -120,6 +120,7 @@ impl Game for Genshin {
         metres: &METRES, first: 3,
         sign: |[r, g, b]| r.min(g).min(b) >= 235,
         left: 0.0, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             // The median of 72 pictures; the others too are fitted to those of their game.
             Shape { parts: &[&[(0.0, -19.1), (17.5, 11.5), (5.5, 13.6), (0.0, 16.4), (-5.5, 13.6), (-17.5, 11.5)]], edge: 3.0, light: |[r, g, b]| ((g + b) / 2 - r).clamp(0, 120), points: true },

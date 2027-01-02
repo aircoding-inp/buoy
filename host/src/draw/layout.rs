@@ -17,6 +17,8 @@ pub enum Item {
     /// `look` is a word for text, or "key".
     Text { at: Spot, text: Words, look: &'static str },
     Key { at: Spot },
+    /// Under the letter of who says something.
+    Head { at: Spot, tone: u8 },
     Icon { at: Spot, file: String },
     /// A lamp of the player's, by its sign.
     Lamp { at: Spot, sign: String },
@@ -48,7 +50,7 @@ impl Laid {
     /// Everything that is drawn lies in here.
     pub fn all(&self) -> Spot {
         let outline = self.items.iter().find_map(|i| match i { Item::Outline { at, .. } => Some(*at), _ => None });
-        outline.or(self.plate).or(self.items.first().map(|i| match i { Item::Photo { at, .. } | Item::Text { at, .. } | Item::Key { at } | Item::Icon { at, .. } | Item::Lamp { at, .. } | Item::Arrow { at, .. } | Item::Line { at } | Item::Outline { at, .. } => *at })).unwrap_or_default()
+        outline.or(self.plate).or(self.items.first().map(|i| match i { Item::Photo { at, .. } | Item::Text { at, .. } | Item::Key { at } | Item::Head { at, .. } | Item::Icon { at, .. } | Item::Lamp { at, .. } | Item::Arrow { at, .. } | Item::Line { at } | Item::Outline { at, .. } => *at })).unwrap_or_default()
     }
 }
 
@@ -77,8 +79,12 @@ impl Node<'_> {
     /// Takes all the width there is.
     fn wide(&self) -> bool { match self { Node::Piece(p) => matches!(p, Piece::Image(_, "photo")), Node::Box { row, look, kids } => (*row && *look == "apart") || kids.iter().any(|k| k.wide()) } }
     fn photo(&self) -> bool { matches!(self, Node::Piece(Piece::Image(_, "photo"))) }
+    /// What players say, and each of them in it.
+    fn said(&self) -> bool { matches!(self, Node::Box { look, kids, .. } if *look == "said" || matches!(kids.first(), Some(Node::Piece(Piece::Head(..))))) }
+    /// Somewhere in it stands what players say.
+    fn speaks(&self) -> bool { matches!(self, Node::Box { look, kids, .. } if *look == "said" || kids.iter().any(|k| k.speaks())) }
     /// May be made narrower.
-    fn gives(&self) -> bool { !matches!(self, Node::Piece(Piece::Image(_, "icon" | "lamp") | Piece::Arrow(..) | Piece::Key(..))) }
+    fn gives(&self) -> bool { !matches!(self, Node::Piece(Piece::Image(_, "icon" | "lamp") | Piece::Arrow(..) | Piece::Key(..) | Piece::Head(..))) }
 }
 
 /// Width and height of a picture; None while it is not there.
@@ -94,7 +100,7 @@ impl<'a> Work<'a> {
     fn scale(&mut self, k: f32, photo: f32) { (self.k, self.photo) = (k, photo); self.known.get_mut().clear(); }
     fn gap(&self) -> (f32, f32) { ((self.skin.plate.gap.0 * self.k).round(), (self.skin.plate.gap.1 * self.k).round()) }
     /// Between two pieces one below the other.
-    fn below(&self, a: &Node, b: &Node) -> f32 { self.gap().1 + if a.photo() || b.photo() { (self.skin.photo.gap * self.k).round() } else { 0.0 } }
+    fn below(&self, a: &Node, b: &Node) -> f32 { self.gap().1 + if a.photo() || b.photo() { (self.skin.photo.gap * self.k).round() } else if a.said() || b.said() { (self.skin.head.gap * self.k).round() } else { 0.0 } }
     /// Above a box with a line: the line and as much room on both sides of it.
     fn above(&self, look: &str) -> f32 { if look == "line" { (self.skin.line.width * self.k).max(1.0).round() + 2.0 * (4.0 * self.k).round() } else { 0.0 } }
     /// Size of a node that may be `most` wide.
@@ -117,6 +123,7 @@ impl<'a> Work<'a> {
             }
             Node::Piece(Piece::Image(_, look)) => { let a = (if *look == "lamp" { s.lamp.size } else { s.icon.size } * k).round(); (a, a) }
             Node::Piece(Piece::Arrow(..)) => { let a = (s.arrow.size * k * if self.disc.0[3] > 0.0 { 1.4 } else { 1.0 }).round(); (a, a) }
+            Node::Piece(Piece::Head(..)) => { let a = (s.head.disc * k).round(); (a, a) }
             Node::Piece(_) => (0.0, 0.0),
             Node::Box { row: true, look, kids } => {
                 let all = self.along(kids, most)?;
@@ -162,6 +169,11 @@ impl<'a> Work<'a> {
             Node::Piece(Piece::Image(f, "lamp")) => self.items.push(Item::Lamp { at: own, sign: f.clone() }),
             Node::Piece(Piece::Image(f, _)) => self.items.push(Item::Icon { at: own, file: f.clone() }),
             Node::Piece(Piece::Arrow(t, _)) => self.items.push(Item::Arrow { at: own, turn: *t }),
+            Node::Piece(Piece::Head(letter, tone)) => {
+                let (text, w, h) = self.fonts.text(&self.skin.head.text, letter, self.k, f32::INFINITY, false)?;
+                self.items.push(Item::Head { at: own, tone: *tone });
+                self.items.push(Item::Text { at: Spot { x: own.x + ((own.w - w) / 2.0).round(), y: own.y + ((own.h - h) / 2.0).round(), w, h }, text, look: "head" });
+            }
             Node::Piece(_) => {}
             Node::Box { row, look, kids } => {
                 let above = self.above(look);
@@ -196,7 +208,7 @@ impl<'a> Work<'a> {
 const SMALLEST: f32 = 0.6;
 
 /// How far along its area the point lies from which a panel grows, to the right and downwards.
-fn sides(p: &Panel) -> (f32, f32) {
+pub fn sides(p: &Panel) -> (f32, f32) {
     use Corner::*;
     let side = match p.at.origin { TopLeft | Left | BottomLeft => 0.0, Top | Middle | Bottom => 0.5, TopRight | Right | BottomRight => 1.0 };
     let down = match p.at.origin { _ if p.outline().is_some() => 1.0, TopLeft | Top | TopRight => 0.0, Left | Middle | Right => 0.5, BottomLeft | Bottom | BottomRight => 1.0 };
@@ -261,8 +273,8 @@ pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Siz
         pushed = (x, y);
         (plate.x, plate.y, room.x, room.y) = (plate.x + x, plate.y + y, room.x + x, room.y + y);
     }
-    // As wide as its area it reads like a page; a small one leans to its side.
-    let side = if wide { 0.0 } else { side };
+    // As wide as its area it reads like a page, and so does what several people say, whose heads stand below each other; a small one leans to its side.
+    let side = if wide || kids.iter().any(|n| n.speaks()) { 0.0 } else { side };
     w.pile(&kids, Spot { x: plate.x + pad.0, y: plate.y + pad.1, w: plate.w - 2.0 * pad.0, h: plate.h - 2.0 * pad.1 }, side)?;
     Ok(Laid { plate: (!alone).then_some(plate), room, k: w.k, pushed, free: p.free(), small: w.k / unit, cut, items: w.items })
 }

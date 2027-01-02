@@ -1,10 +1,10 @@
-// Between the program and the service for marks, comments, routes, maps, ways walked and moments in which somebody was lost (commons.py), where there is no address of our own that
-// Cloudflare stands before (nginx.conf). On the pages of the shop it is functions/commons/write.js, walk.js and lost.js; it only takes what is
+// Between the program and the service for marks, comments, routes, maps, ways walked, moments in which somebody was lost and the text of runs (commons.py), where there is no address of our own that
+// Cloudflare stands before (nginx.conf). On the pages of the shop it is functions/commons/write.js, walk.js, lost.js and log.js; it only takes what is
 // written, for each call counts against the hundred thousand a day that feedback lives on too. What is read are plain files beside it.
 // COMMONS (where the service is, ending with a slash) and COMMONS_KEY (what it is let in with) are secrets of that project; nothing is kept
 // or written down here.
 // Only against floods, in bytes: how large a map may be the service says itself (`map_kb` in numbers.json), and this lies above it.
-const LARGE = { '/commons/write': 4 * 1024 * 1024, '/commons/walk': 64 * 1024, '/commons/lost': 4 * 1024 * 1024 };
+const LARGE = { '/commons/write': 4 * 1024 * 1024, '/commons/walk': 64 * 1024, '/commons/lost': 4 * 1024 * 1024, '/commons/log': 384 * 1024 };
 const answer = (status, body = '{}') => new Response(body, { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 const hex = b => [...new Uint8Array(b)].map(n => n.toString(16).padStart(2, '0')).join('');
 

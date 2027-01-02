@@ -1008,6 +1008,13 @@ impl Route {
 mod tests {
     use super::*;
     use crate::data::Data;
+
+    /// The two settings of the card are called by the distance at which it becomes the other one.
+    #[test]
+    fn the_settings_name_the_distance_at_which_the_card_changes() {
+        let m = include_str!("../plugin.toml");
+        assert!(m.contains(&format!("name = \"{NEAR:.0} 米以外\"")) && m.contains(&format!("name = \"{NEAR:.0} 米以内\"")));
+    }
     use buoy::json::{Value, json};
 
     /// A town of two districts, a sewer with two floors below it, and two ways down: at (40, 40) and (360, 360).

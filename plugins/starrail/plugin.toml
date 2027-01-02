@@ -1,6 +1,6 @@
 id = "starrail"
 name = "崩坏：星穹铁道"
-version = "0.1.6"
+version = "0.1.7"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "count@1", "taken@1"]

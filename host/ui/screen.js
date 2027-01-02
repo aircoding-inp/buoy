@@ -127,17 +127,23 @@ function settings(p) {
   const q = part(p); if (!q?.settings) return [];
   // What belongs to a panel that has not been seen yet stands with the first one.
   const its = panels().filter(o => o.in === p.in && o.plugin === q.id), first = !its.length || its[0] === p, seen = id => its.some(o => o.id === id);
-  return q.settings.filter(s => s.panel ? s.id === p.id || first && !seen(s.id) : first);
+  return q.settings.filter(s => s.panel ? s.panel === p.id || first && !seen(s.panel) : first);
 }
 const at = (p, s) => `data-act="set" data-in="${esc(p.in)}" data-plugin="${esc(p.plugin)}" data-id="${esc(s.id)}"`, yes = (p, s) => toggle(at(p, s), s.name, KNOB[s.id] ? s.id : 'tick', s.line);
 /** With the game, or not: a coin that a press turns, with a window on one side and a screen on the other. `say` tells which side is up. */
 const SIDES = ['<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9.500h18"/>', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20.500h8M12 16v4.500"/>'].map(d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`);
+/** The two sides of a coin that stands for a choice of a plugin's: full, and half. */
+const FACES = ['<circle cx="12" cy="12" r="7.500" fill="currentColor"/>', '<circle cx="12" cy="12" r="7.500"/><path d="M12 4.500a7.500 7.500 0 0 1 0 15z" fill="currentColor"/>'].map(d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.600">${d}</svg>`);
 /** Its name and what belongs to every panel. On a phone the game is the screen. */
 const head = p => `<div class="hdr"><h2 title="${esc(p.name)}">${esc(p.name)}</h2>${p.bare ? '' : `${phone ? '' : '<button class="coin" data-act="follow" role="switch"><i></i><span></span></button>'}<button class="re" data-act="reset" hidden>恢复默认</button>${toggle('data-act="lock"', '固定位置', 'pin')}`}</div>`;
+const named = (p, s, inner, beside) => s.name === p.name ? inner : beside ? `<div class="sot"><b>${esc(s.name)}</b>${inner}</div>` : `<h3>${esc(s.name)}</h3>${inner}`;
 function rest(p, l) {
   const two = l.filter(s => s.yes), told = S.tall || lying() ? two.filter(s => s.line) : [];
-  return (two.length ? `<div class="duo">${two.map(s => yes(p, s)).join('')}</div>${told.map(s => `<p>${esc(s.line)}</p>`).join('')}` : '') + l.filter(s => !s.yes).map(s => s.choices.length
-    ? `${s.name === p.name ? '' : `<h3>${esc(s.name)}</h3>`}<div class="cho ${columns(s.choices) ? 'many' : ''}" style="--n:${columns(s.choices)}" role="radiogroup" aria-label="${esc(s.name)}">${s.choices.map(c => `<button role="radio" ${at(p, s)} data-to="${esc(c[0])}">${esc(c[1])}</button>`).join('')}</div>`
+  return (two.length ? `<div class="duo">${two.map(s => yes(p, s)).join('')}</div>${told.map(s => `<p>${esc(s.line)}</p>`).join('')}` : '') + l.filter(s => !s.yes).map(s => s.choices.length === 2
+    // One of two is a coin that a press turns; only more than that is a list. What is not called as the panel is has its name before it, if
+    // all of it stands in one row then, else above it.
+    ? named(p, s, `<button class="coin two" ${at(p, s)} role="switch"><i></i><span></span></button>`, true) : s.choices.length
+    ? named(p, s, `<div class="cho ${columns(s.choices) ? 'many' : ''}" style="--n:${columns(s.choices)}" role="radiogroup" aria-label="${esc(s.name)}">${s.choices.map(c => `<button role="radio" ${at(p, s)} data-to="${esc(c[0])}">${esc(c[1])}</button>`).join('')}</div>`, columns(s.choices) === s.choices.length && em(s.name) + s.choices.length * Math.max(...s.choices.map(c => em(c[1]))) <= ROW)
     : `<label class="inp">${esc(s.name)}<input class="txt" data-in="${esc(p.in)}" data-plugin="${esc(p.plugin)}" data-id="${esc(s.id)}" ${s.number ? 'type="number" step="any"' : ''}></label>`).join('')
     + (p.bare || p.free ? '' : '<label class="shd">底色<input type="range" aria-label="底色" min="0" max="100"></label>');
 }
@@ -145,7 +151,11 @@ function rest(p, l) {
 function say(box, p) {
   const l = settings(p), of = e => l.find(s => s.id === e.dataset.id), mark = (e, how, v) => { e.classList.toggle('on', v); e.setAttribute(how, v); };
   for (const e of $$('.swt', box)) mark(e, 'aria-checked', e.dataset.act === 'lock' ? !!p.locked : of(e)?.value === 'true');
-  const c = $('.coin', box), apart = !!p.screen;
+  for (const e of $$('.coin.two', box)) {
+    const s = of(e); if (!s) continue; const n = +(s.value === s.choices[1][0]), other = s.choices[1 - n];
+    if (e.was !== n) { e.classList.remove('turn'); if (e.was !== undefined) { void e.offsetWidth; e.classList.add('turn'); } e.was = n; e.setAttribute('aria-checked', !!n); e.dataset.to = other[0]; e.title = `改成${other[1]}`; $('i', e).innerHTML = FACES[n]; $('span', e).textContent = s.choices[n][1]; }
+  }
+  const c = $('.coin[data-act=follow]', box), apart = !!p.screen;
   if (c && c.was !== apart) {
     // Only a press turns it, not the first sight of it.
     c.classList.remove('turn'); if (c.was !== undefined) { void c.offsetWidth; c.classList.add('turn'); } c.was = apart;

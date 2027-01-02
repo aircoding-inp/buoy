@@ -107,6 +107,9 @@ impl minimap::Game for Wuwa {
         // Only the ground under water is as blue, a quarter of it, but as red as it is green, and that no sign is.
         sign: |[r, g, b]| { let (least, most) = (r.min(g).min(b), r.max(g).max(b)); (least >= 165 && most - least < 60) || r - b >= 60 || (b >= 150 && b - r >= 60 && (g - r).abs() >= 25) || (g >= 130 && g - r >= 60) },
         left: 0.74, light: minimap::light, lines: None, tint: Some(Tint { of: |[r, _, b]| r - b, gain: (0.66, 0.9) }),
+        // What he has not uncovered lies under dark blue, and the ground shines through nowhere. The sea is as dark and as blue, on the minimap
+        // and on the map. The sector that shows where he looks is some 70 degrees wide and soft at its rays.
+        veil: Some(|[r, g, b]| b - r >= 10 && b <= 64 && minimap::light([r, g, b]) < 48), sector: Some((48.0, 93.0)),
         arrow: Arrow { shapes: &[
             // Its white core; the yellow around that glows into the ground.
             Shape { parts: &[&[(0.0, -12.1), (11.1, 13.1), (0.0, 4.7), (-11.1, 13.1)]], edge: 3.2, light: |[r, g, b]| r.min(g).min(b), points: true },
@@ -122,6 +125,8 @@ impl minimap::Game for Wuwa {
         // From nine pictures without loss, on ground from 35 to 179.
         fill: (55.0, 0.29), edge: (1.0, 0.095),
     });
+    // Of 29 searches everywhere on minimaps of players who were lost, the place that was right was the best on the small map in 2.
+    const BACK: bool = true;
     const ICONS: &'static [(&'static str, &'static str)] = &[("icons.txt", "")];
     const PHOTOS: &'static [(&'static str, &'static str)] = &[("photos.txt", "")];
     const MORE: Lists = &[(MORE, "")];

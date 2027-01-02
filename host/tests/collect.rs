@@ -523,6 +523,45 @@ fn an_area_is_collected_anew() {
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
 }
 
+/// A region and the country around it have one record: what he marks in the one is emptied with the other, and several at once come back with one press.
+#[test]
+fn a_region_and_its_country_have_one_record() {
+    let state = Folder::new("state-region");
+    let mut l = life(&state, Player { x: 38.0, y: 34.0, turn: 0.0, below: false });
+    let page = |l: &mut Life, id: &str, mut v: Value| { v["kinds"] = KINDS.iter().map(|k| k.0).collect(); l.b.host.hub().page("collect", id, &v.to_string()).unwrap(); l.b.host.step(400); };
+    l.enters("1", 4);
+    page(&mut l, "bulk", json!({ "area": "tower-sewer" }));
+    assert_eq!(l.are("got").len(), 8);
+    page(&mut l, "clear", json!({ "area": "tower" }));
+    assert_eq!((l.are("got").len(), l.are("left").len()), (0, 8));
+    page(&mut l, "bulk", json!({ "areas": ["tower-sewer", "harbour"] }));
+    assert_eq!((l.are("got").len(), l.are("left").len()), (18, 0));
+    page(&mut l, "bulk-undo", json!({}));
+    assert_eq!((l.are("got").len(), l.are("left").len()), (0, 8));
+    assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
+/// He collects in an area that the map then divides: he collects in all of its parts, and can take each of them away.
+#[test]
+fn an_area_that_is_several_now_stays_chosen() {
+    let state = Folder::new("state-divided");
+    let mut l = life(&state, Player { x: 38.0, y: 34.0, turn: 0.0, below: false });
+    l.collects("harbour", Some(&["cat"]));
+    let mut f: Value = serde_json::from_slice(&l.b.host.hub().slots["city"].store.get("places.json").unwrap()).unwrap();
+    f["areas"][1] = json!({ "id": "quay", "name": "码头", "was": ["harbour"] });
+    f["areas"].as_array_mut().unwrap().push(json!({ "id": "docks", "name": "船坞", "was": ["harbour"] }));
+    let mut n = 0;
+    for p in f["places"].as_array_mut().unwrap().iter_mut().filter(|p| p["area"] == "harbour") { p["area"] = ["quay", "docks"][n % 2].into(); n += 1; }
+    l.b.host.hub().slots.get_mut("city").unwrap().store.set("places.json", Some(f.to_string().as_bytes())).unwrap();
+    l.b.fact("city", "places@1", Some(json!({ "file": "places.json", "version": "2" })));
+    l.b.host.step(400);
+    let picks = |l: &Life| l.b.page("collect", "choice@1")["picks"].clone();
+    assert_eq!(picks(&l), json!([{ "area": "quay", "kinds": ["cat"] }, { "area": "docks", "kinds": ["cat"] }]));
+    l.collects("quay", None);
+    assert_eq!(picks(&l), json!([{ "area": "docks", "kinds": ["cat"] }]));
+    assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
 /// He marks a whole area, and then he plays with his other account: there nothing of it is taken back, and with the first one it still can be.
 #[test]
 fn a_bulk_mark_is_undone_only_for_the_account_that_has_it() {
@@ -1851,4 +1890,52 @@ fn step_by_step_without_a_position() {
     l.tell();
     l.b.host.step(400);
     assert!(l.arrow().is_some() && !has(&l, "就在附近"), "{:?}", texts(&l));
+}
+
+/// What players say of the place he is led to stands beside the game all the way: from afar the most useful of it, once he is close the
+/// map's photo and two of them, and the key opens the rest. Where nothing is said and the map has no way there, nothing stands there from
+/// afar; and who wants it only once he is close sets that.
+#[test]
+fn what_players_say_of_the_place() {
+    let mut l = life(&Folder::new("state-said"), Player { x: 10.0, y: 60.0, turn: 40.0, below: false });
+    l.tell();
+    l.b.host.step(800);
+    let (id, far) = (l.next().unwrap(), l.arrow().unwrap().1);
+    assert!(far > 25.0, "{far} m: from afar");
+    let card = |l: &Life| l.b.panels().into_iter().find(|p| p.id == "photo");
+    let texts = |l: &Life| card(l).map(|p| p.texts().map(String::from).collect::<Vec<_>>());
+    assert!(card(&l).is_none(), "nothing is said there: {:?}", texts(&l));
+    let voice = |by: &str, words: &str| buoy::hub::Voice { who: by.into(), by: by.into(), words: words.into() };
+    l.b.host.hub().voices([(name(id), vec![voice("甲", "在长椅后面"), voice("乙", "晚上才亮"), voice("丙", "要先开门")])].into());
+    l.b.host.step(400);
+    assert_eq!(texts(&l), Some(vec!["甲".into(), "在长椅后面".into(), "还有 2 条".into()]), "from afar the most useful one, and how many more the key opens");
+    assert!(card(&l).unwrap().images().next().is_none() && card(&l).unwrap().pieces.iter().any(|p| matches!(p, buoy::overlay::Piece::Key(k, press) if k == "near" && !press.is_empty())));
+    // How much of it stands there by itself he says for the way and for close by, each for itself.
+    let set = |l: &mut Life, id: &str, v: &str| { l.b.host.hub().set_setting("collect", id, v).unwrap(); l.b.host.step(400); };
+    let photo = format!("photos/{id:03}.jpg");
+    set(&mut l, "far", "none");
+    assert!(card(&l).is_none(), "nothing on the way: {:?}", texts(&l));
+    set(&mut l, "far", "photo");
+    assert!(card(&l).unwrap().images().any(|i| i == photo) && texts(&l).unwrap().len() == 3, "the picture on the way too, and no more words for it: {:?}", texts(&l));
+    set(&mut l, "far", "text");
+    assert!(card(&l).unwrap().images().next().is_none());
+    l.walk();
+    let t = texts(&l).unwrap();
+    assert!(card(&l).unwrap().images().any(|i| i == photo) && t.iter().any(|t| t == "晚上才亮") && !t.iter().any(|t| t == "要先开门") && t.last().unwrap() == "还有 1 条", "close: {t:?}");
+    set(&mut l, "near", "text");
+    assert!(card(&l).unwrap().images().next().is_none() && texts(&l).unwrap() == t, "close by in words alone, and the same words: {:?}", texts(&l));
+    set(&mut l, "near", "none");
+    assert!(card(&l).is_none(), "{:?}", texts(&l));
+    set(&mut l, "near", "photo");
+    // The key opens all of it where the card stands: at the right, as the plugin has it, and then where he has dragged it.
+    let opens = |l: &Life| { l.b.host.hub().own_key("near"); l.b.host.hub().wish().unwrap().at.unwrap() };
+    let first = opens(&l);
+    assert!(first["side"] == 1.0 && first["down"] == 0.0 && first["x"].as_f64().unwrap() > 0.9 && (first["y"].as_f64().unwrap() - 0.14).abs() < 0.01, "{first}");
+    l.b.host.hub().put("collect", "photo", Some(buoy::overlay::Own { x: -0.5, y: 0.1, ..Default::default() })).unwrap();
+    let then = opens(&l);
+    assert!(then["x"].as_f64().unwrap() < first["x"].as_f64().unwrap() - 0.2 && (then["y"].as_f64().unwrap() - 0.24).abs() < 0.01, "{first} {then}");
+    // What is said goes away: the card is the map's alone again.
+    l.b.host.hub().voices(Default::default());
+    l.b.host.step(400);
+    assert!(texts(&l).is_some_and(|t| !t.iter().any(|t| t == "在长椅后面" || t.starts_with("还有"))), "{:?}", texts(&l));
 }

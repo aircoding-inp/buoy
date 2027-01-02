@@ -1169,7 +1169,7 @@ impl Maps {
             for key in m.places.keys().cloned().collect::<Vec<_>>() {
                 let e = &m.places[&key];
                 if now.known.contains_key(key.as_str()) || !e["was"].is_object() { continue }
-                if let Some(new) = now.same(text(&e["was"], "kind"), &e["was"]).filter(|n| !m.places.contains_key(*n)).map(String::from) && let Some(e) = m.places.remove(&key) { told.push(format!("{key} is {new} now")); m.places.insert(new, e); }
+                if let Some(new) = now.same(text(&e["was"], "kind"), &e["was"]).filter(|n| !m.places.contains_key(*n)).map(String::from) && let Some(e) = m.places.remove(&key) { told.push(format!("{} is {} now", crate::journal::own(&key), crate::journal::own(&new))); m.places.insert(new, e); }
             }
             his.extend(m.places.iter().filter(|e| e.1.is_object() && !(only_found(e.1) && now.same(text(e.1, "kind"), e.1).is_some())).map(|e| e.0.clone()));
             if !m.notes.is_empty() { noted.push(id.clone()); }
@@ -1189,7 +1189,7 @@ impl Maps {
                     return
                 }
                 if his.contains(&id) { return }
-                if let Some(new) = now.same(text(s, "kind"), s) { told.push(format!("{id} is {new} now")); s[key] = json!(new); }
+                if let Some(new) = now.same(text(s, "kind"), s) { told.push(format!("{} is {} now", crate::journal::own(&id), crate::journal::own(new))); s[key] = json!(new); }
             });
         };
         let (mut r, mut w) = (self.routes.clone(), self.ways.clone());

@@ -77,7 +77,8 @@ public final class Side {
         t.append("\nmemory ").append(Math.round(i.totalMem / 1073741824.0)).append(" GB");
         if (Build.VERSION.SDK_INT >= 30) {
             List<ApplicationExitInfo> all = m.getHistoricalProcessExitReasons(app.getPackageName(), 0, 1);
-            if (!all.isEmpty()) t.append("\nlast end: reason ").append(all.get(0).getReason()).append(", status ").append(all.get(0).getStatus()).append(", ").append(all.get(0).getDescription());
+            // Not its description: that may name other apps.
+            if (!all.isEmpty()) t.append("\nlast end: reason ").append(all.get(0).getReason()).append(", status ").append(all.get(0).getStatus());
         }
         return t.toString();
     }

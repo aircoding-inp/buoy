@@ -157,16 +157,19 @@ impl Data {
             for a in more { own[a] = true; }
         }
     }
-    /// All that belongs to what `area` or `chart` names, by place, and what that is called. To an area belongs what says so, or lies on a chart of it;
+    /// All that belongs to what `area`, several `areas` or `chart` name, by place, and what that is called. To an area belongs what says so, or lies on a chart of it;
     /// to a chart what lies on it or on those above and below it, and what belongs to their area. None: there is no such one, or it is all of the ground.
+    /// Several are called as the first of them.
     pub fn part(&self, v: &Value) -> Option<(&str, Vec<bool>)> {
-        let (area, group) = match v["area"].as_str() {
-            Some(a) => (Some(self.areas.iter().position(|o| o.id == a)?), None),
-            None => { let c = &self.charts[self.chart(v["chart"].as_str()?).filter(|&c| self.charts[c].is_floor())?]; (c.area, Some(c.group)) }
-        };
-        let own = area.map_or(vec![false; self.areas.len()], |a| self.under(a));
-        let name = group.map(|g| self.name(g)).or(area.map(|a| self.areas[a].name.as_str()))?;
-        Some((name, self.places.iter().map(|p| { let c = &self.charts[p.at.on()]; own[p.area] || c.area.is_some() && c.area == area || group == Some(c.group) }).collect()))
+        let named: Vec<&str> = v["areas"].as_array().into_iter().flatten().chain([&v["area"]]).filter_map(|a| a.as_str()).collect();
+        let (areas, group): (Vec<usize>, _) = if named.is_empty() {
+            let c = &self.charts[self.chart(v["chart"].as_str()?).filter(|&c| self.charts[c].is_floor())?];
+            (c.area.into_iter().collect(), Some(c.group))
+        } else { (named.iter().map(|a| self.areas.iter().position(|o| o.id == *a)).collect::<Option<_>>()?, None) };
+        let mut own = vec![false; self.areas.len()];
+        for &a in &areas { for (is, in_it) in own.iter_mut().zip(self.under(a)) { *is |= in_it; } }
+        let name = group.map(|g| self.name(g)).or(areas.first().map(|&a| self.areas[a].name.as_str()))?;
+        Some((name, self.places.iter().map(|p| { let c = &self.charts[p.at.on()]; own[p.area] || c.area.is_some_and(|a| areas.contains(&a)) || group == Some(c.group) }).collect()))
     }
     pub fn read(b: &[u8]) -> Result<Data, String> {
         let e = |e: json::Error| e.to_string();
@@ -419,10 +422,10 @@ mod tests {
     fn what_belongs_together() {
         let d = worlds();
         let of = |v: Value| d.part(&v).map(|(name, own)| (name.to_string(), d.places.iter().zip(own).filter(|p| p.1).map(|p| &*p.0.id).collect::<String>()));
-        for (v, name, all) in [(json!({ "area": "a" }), "甲", "1256"), (json!({ "area": "b" }), "乙", "34"), (json!({ "area": "cave" }), "洞", "236"), (json!({ "chart": "c2" }), "洞", "236"), (json!({ "chart": "t1" }), "塔", "45"), (json!({ "area": "land" }), "国", "123456")] {
+        for (v, name, all) in [(json!({ "area": "a" }), "甲", "1256"), (json!({ "area": "b" }), "乙", "34"), (json!({ "area": "cave" }), "洞", "236"), (json!({ "chart": "c2" }), "洞", "236"), (json!({ "chart": "t1" }), "塔", "45"), (json!({ "area": "land" }), "国", "123456"), (json!({ "areas": ["b", "cave"] }), "乙", "2346")] {
             assert_eq!(of(v.clone()), Some((name.into(), all.into())), "{v}");
         }
-        for v in [json!({ "chart": "g" }), json!({ "area": "nowhere" }), json!({})] { assert_eq!(of(v), None); }
+        for v in [json!({ "chart": "g" }), json!({ "area": "nowhere" }), json!({ "areas": ["a", "nowhere"] }), json!({})] { assert_eq!(of(v), None); }
     }
     /// A district that is called otherwise now, and a map that has become several: he had switched them off.
     #[test]

@@ -51,10 +51,20 @@ impl Key {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting { pub id: String, pub name: String, pub default: toml::Value, /// What the plugin gets, and what the player reads.
-    #[serde(default)] pub choices: Vec<(String, String)>, /// As of a key.
-    pub with: Option<String>,
+    #[serde(default)] pub choices: Vec<Choice>, /// As of a key.
+    pub with: Option<String>, /// The panel it stands beside, where that is not the one with its own id.
+    pub panel: Option<String>,
     /// What he reads under its name, and on a phone if it is other there: see `told`.
     pub line: Option<String>, #[serde(rename = "line-phone")] pub line_phone: Option<String> }
+/// One of what a setting can be: what the plugin gets, what the player reads, and the fact with which alone it can be chosen.
+#[derive(Clone, Debug)]
+pub struct Choice(pub String, pub String, pub Option<String>);
+impl<'de> Deserialize<'de> for Choice {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Choice, D::Error> {
+        let mut l = Vec::<String>::deserialize(d)?.into_iter();
+        match (l.next(), l.next(), l.next(), l.next()) { (Some(a), Some(b), with, None) => Ok(Choice(a, b, with)), _ => Err(serde::de::Error::custom("a choice is what the plugin gets and what the player reads, and it may name a fact after them")) }
+    }
+}
 /// What the player reads of a panel.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +172,8 @@ impl Manifest {
         if let Some(i) = (1..presses.len()).find(|i| presses[..*i].contains(&presses[*i])) { return Err(format!("two keys on {}", m.key[i].default)); }
         let keys: Vec<&str> = m.key.iter().map(|k| k.id.as_str()).collect();
         for s in &m.setting {
+            if let Some(p) = &s.panel && !m.panel.iter().any(|n| n.id == *p) { return Err(format!("setting \"{}\": `panel`: {}", s.id, words::unknown("panel", p, &m.panel.iter().map(|n| n.id.as_str()).collect::<Vec<_>>()))); }
+            for c in &s.choices { if let Some(f) = &c.2 && !m.reads().any(|r| r == f) { return Err(format!("setting \"{}\": the choice \"{}\" goes with \"{f}\", which is one of `needs` or `uses`", s.id, c.0)); } }
             let t = s.text().ok_or(format!("setting \"{}\": `default` is true, false, a number or a text", s.id))?;
             s.takes(&t).map_err(|e| format!("setting \"{}\": `default`: {e}", s.id))?;
             // A phone has no keys.
@@ -196,6 +208,7 @@ impl Manifest {
         if who == For::Developer && v < (0, 3, 9) && (m.author.is_some() || m.home.is_some() || m.about.is_some() || !m.tags.is_empty()) { return Err("`author`, `home`, `about` and `tags` came with interface 0.3.9: write that under `interface`".into()); }
         if who == For::Developer && v < (0, 3, 15) && (!m.lines.is_empty() || !m.lines_phone.is_empty() || m.setting.iter().any(|s| s.line.is_some() || s.line_phone.is_some())) { return Err("`line`, `line-phone`, `lines` and `lines-phone` came with interface 0.3.15: write that under `interface`".into()); }
         if who == For::Developer && v < (0, 3, 16) && m.key.iter().any(|k| k.whilst.is_some()) { return Err("`while` of a key came with interface 0.3.16: write that under `interface`".into()); }
+        if who == For::Developer && v < (0, 3, 17) && m.setting.iter().any(|s| s.panel.is_some() || s.choices.iter().any(|c| c.2.is_some())) { return Err("`panel` of a setting and a fact for a choice came with interface 0.3.17: write that under `interface`".into()); }
         if who == For::Developer && let Some(t) = m.tags.iter().find(|t| !words::TAGS.contains(&t.as_str())) { return Err(words::unknown("tag", t, words::TAGS)); }
         if m.tags.len() > 2 || m.tags.len() == 2 && m.tags[0] == m.tags[1] { return Err("`tags`: one or two different ones".into()); }
         if m.awake_on.as_ref().is_some_and(|a| a.is_empty()) { return Err("`awake-on` is empty: the plugin would never be awake".into()); }
@@ -311,7 +324,7 @@ mod tests {
     fn the_example_is_read_also_with_its_switched_off_parts() {
         let m = Manifest::read(EXAMPLE, For::Developer).unwrap();
         assert_eq!((m.id.as_str(), m.needs.len(), m.setting[0].text()), ("collect", 2, Some("true".into())));
-        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if !r.starts_with("parts = ") && (r.starts_with('[') || r.contains(" = ")) => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.16\"", 1).replace("https://…", "https://example.org");
+        let all: String = EXAMPLE.lines().map(|l| match l.strip_prefix("# ") { Some(r) if !r.starts_with("parts = ") && (r.starts_with('[') || r.contains(" = ")) => r, _ => l }).fold(String::new(), |a, l| a + l + "\n").replacen("\"0.3\"", "\"0.3.17\"", 1).replace("https://…", "https://example.org");
         let m = Manifest::read(&all.replace("default = true", "default = \"long\"").replace("gives = []", "gives = [\"position@1\"]"), For::Developer).unwrap();
         assert_eq!((m.setting[0].choices.len(), m.game.as_ref().unwrap().skin.as_deref()), (2, Some("skin.toml")));
         let all = all.replace("gives = []", "gives = [\"position@1\"]");
@@ -363,6 +376,14 @@ mod tests {
         assert!(named("\"0.3.16\"", "map@1").unwrap_err().contains("`needs`, `uses` or `gives`") && named("\"0.3.15\"", "taken@1").unwrap_err().contains("0.3.16"));
         let k = named("\"0.3.16\"", "taken@1").unwrap().key.remove(0);
         assert_eq!((k.called(|_| false), k.called(|f| f == "taken@1")), ("标为已收集", "改"));
+        // A setting stands beside the panel that it names, and a choice is offered only with the fact that it names.
+        let set = |interface: &str, more: &str| Manifest::read(&EXAMPLE.replacen("\"0.3\"", interface, 1).replacen("default = true", more, 1), For::Developer);
+        let with_panel = "default = true\npanel = \"card\"\n[[panel]]\nid = \"card\"\nname = \"卡片\"";
+        assert!(set("\"0.3.16\"", with_panel).unwrap_err().contains("0.3.17") && set("\"0.3.17\"", "default = true\npanel = \"card\"").unwrap_err().contains("panel"));
+        assert_eq!(set("\"0.3.17\"", with_panel).unwrap().setting[0].panel.as_deref(), Some("card"));
+        let choices = |fact: &str| set("\"0.3.17\"", &format!("default = \"a\"\nchoices = [[\"a\", \"甲\", \"{fact}\"], [\"b\", \"乙\"]]"));
+        assert!(choices("map@1").unwrap_err().contains("`needs` or `uses`") && set("\"0.3.17\"", "default = \"a\"\nchoices = [[\"a\"]]").is_err());
+        assert_eq!(choices("taken@1").unwrap().setting[0].choices[0].2.as_deref(), Some("taken@1"));
         assert!(bad("position@1", "positon@1").contains("position@1"));
         assert!(bad("id = \"collect\"", "id = \"../x\"").contains("letters"));
         assert!(bad("Alt+C\"", "Alt+Foo+C\"").contains("Foo"));

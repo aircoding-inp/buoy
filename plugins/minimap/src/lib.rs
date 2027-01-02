@@ -12,6 +12,7 @@ pub mod clues;
 pub mod heights;
 mod printed;
 mod shape;
+mod sight;
 mod tint;
 pub mod map;
 
@@ -49,6 +50,11 @@ pub struct Look {
     pub lines: Option<i32>,
     /// Where brightness tells nothing he is followed by this, if the map's large pictures are WebP.
     pub tint: Option<Tint>,
+    /// The colour of what the game lays over ground he has not uncovered, and how wide the sector of light is that shows where he looks,
+    /// in degrees, from and to: neither is on the map, and where they leave enough of the ground they are not compared. The sea may have
+    /// the colour of the cover, on the minimap and on the map: where that colour takes so much that too little is left, it is compared.
+    pub veil: Option<fn([i32; 3]) -> bool>,
+    pub sector: Option<(f32, f32)>,
     pub arrow: Arrow,
     pub open: Open,
 }
@@ -78,6 +84,9 @@ pub trait Game: Default + 'static {
     /// When the first zooms found nothing everywhere, the others are tried, in turn: for a game that shows them for long. More zooms are
     /// more that looks alike: in 星穹铁道 three more pictures of 60 were placed right that way, and four wrong.
     const IN_TURN: bool = false;
+    /// Once he is lost he is looked for around the last certain place on the large map first, as far as he can have come, as where the
+    /// minimap is too narrow for the small one: for a game on whose small map a minimap is seldom found again.
+    const BACK: bool = false;
     /// Where the game prints the player's place on the screen, if it does: in the metres of its charts.
     const PRINTED: Option<Line> = None;
     /// Where it prints the player's number, on a PC and on a phone: whose record holds.
@@ -195,6 +204,9 @@ const GLANCE: u32 = 150;
 const REST: u32 = 10_000;
 /// How much of the ground the signs have to leave where the place is printed: with that much ten of ten real minimaps were still found everywhere.
 const LEFT: f32 = 0.45;
+/// How much of the ground has to be left where the cover and the sector of light are not compared. A player of 鸣潮 stood where the
+/// cover left a quarter of it, and that was found at every look.
+const SEEN: f32 = 0.2;
 /// How far the picture may be from what is printed, in metres; and further one of the two is wrong, and nobody knows which.
 const PRINTS: f64 = 8.0;
 const OTHER: f64 = 30.0;
@@ -262,6 +274,8 @@ pub struct Reader<G: Game> {
     /// The same around the last place that is certain, and around what the opened map showed.
     back: Option<Window>,
     shown: Option<Window>,
+    /// Around a last place on a floor the ground is looked at that it lies in, in turn with the floor.
+    up: bool,
     /// The minimap can show less than can be found on the small map.
     narrow: bool,
     /// Which of the places it can have on the screen the minimap was last seen at.
@@ -441,7 +455,7 @@ impl<G: Game> Reader<G> {
 
     /// As it begins, but for what the game has shown.
     fn fresh(settings: Settings) -> Self {
-        let mut s = Reader { charts: vec![], parts: vec![], small: None, pieces: Default::default(), stuck: false, cuts: vec![], far: vec![], shot: None, carry: None, carried: false, around: 0, fine: None, wide: vec![], resting: false, window: None, back: None, shown: None, narrow: false, form: 0, outdated: false, only: None, inside: Default::default(), tint: None, sided: false, point: None, spot: (0.0, 0.0), tints: 0, tinted: None, mean: Default::default(), aside: 0.0, home: 0.0, sliding: false, slid: None, who: who::Reader::new(G::WHO), prints: None, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, drawn: arrow::drawn(&G::LOOK), maybe: [None; 2], coarse: false, fails: 0, began: 0, others: false, wait: 0, soon: 0, blind: false, gone: false, left: false, away: false, came: 0, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, alone: None, shapes: None, track: Default::default(), height: Default::default(), tally: Default::default(), tried: 0, reads: false, more: vec![], settings, or: vec![], top: 0.0, ground: 0.0, big: Default::default(), game: G::default(), known: Default::default(), unread: false };
+        let mut s = Reader { charts: vec![], parts: vec![], small: None, pieces: Default::default(), stuck: false, cuts: vec![], far: vec![], shot: None, carry: None, carried: false, around: 0, fine: None, wide: vec![], resting: false, window: None, back: None, shown: None, up: false, narrow: false, form: 0, outdated: false, only: None, inside: Default::default(), tint: None, sided: false, point: None, spot: (0.0, 0.0), tints: 0, tinted: None, mean: Default::default(), aside: 0.0, home: 0.0, sliding: false, slid: None, who: who::Reader::new(G::WHO), prints: None, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, drawn: arrow::drawn(&G::LOOK), maybe: [None; 2], coarse: false, fails: 0, began: 0, others: false, wait: 0, soon: 0, blind: false, gone: false, left: false, away: false, came: 0, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, alone: None, shapes: None, track: Default::default(), height: Default::default(), tally: Default::default(), tried: 0, reads: false, more: vec![], settings, or: vec![], top: 0.0, ground: 0.0, big: Default::default(), game: G::default(), known: Default::default(), unread: false };
         // A name that is on no list yet, such as a room's, would have the host look for the lists themselves where the files come from.
         if !G::MORE.is_empty() { for (list, _) in [G::MORE, G::SMALL, G::LARGE, G::ICONS, G::PHOTOS].into_iter().flatten().filter(|l| store::get(l.0).is_none()) { keep(list, b""); } }
         s.take_in();
@@ -605,7 +619,12 @@ impl<G: Game> Reader<G> {
     /// Where he is looked for with all scales, and how far around: the last place, or what the opened map showed.
     fn beside(&mut self, now: u64, how: How) -> Option<(Spot, f64)> {
         let (spot, far) = match how {
-            How::Back => { let s = self.sure?; (Spot { chart: s.chart, x: s.x, y: s.y, around: 0.0 }, (SPEED * now.saturating_sub(s.at) as f64 / 1000.0 + SLACK).min(BACK_MOST)) }
+            How::Back => {
+                let s = self.sure?;
+                // A floor he may have left: then for the ground it lies in.
+                let chart = if self.up && s.chart >= self.inside.outside { (0..self.inside.outside).find(|g| self.floors(*g, s.chart)).unwrap_or(s.chart) } else { s.chart };
+                (Spot { chart, x: s.x, y: s.y, around: 0.0 }, (SPEED * now.saturating_sub(s.at) as f64 / 1000.0 + SLACK).min(BACK_MOST))
+            }
             _ => { let s = self.big.hints(now).pop()?; (s, s.around) }
         };
         if how == How::Back && self.back.is_none() { self.back = self.window.take_if(|w| w.sheets.is_some() && w.chart == spot.chart); }
@@ -649,7 +668,7 @@ impl<G: Game> Reader<G> {
     fn go(&mut self, now: u64) {
         if !self.seeing || self.covered || !self.stale || self.busy != Busy::No { return }
         // Until the next search only whether the minimap is still there.
-        if now < self.wait && (!self.narrow || now < self.soon) {
+        if now < self.wait && (!self.backs() || now < self.soon) {
             if self.reads { self.read(now, true); }
             // By colour he is looked for meanwhile, for that is only around one place.
             if self.printed_at(now).is_none() { if !self.told_by_tint(now) { self.arrow(); } return }
@@ -758,7 +777,7 @@ impl<G: Game> Reader<G> {
         // On no map there is nothing to compare it with, and a search near nothing is one everywhere.
         let mut spots = if how == How::Near && !self.following { self.on_parts(self.printed_spots(now)).into_iter().filter(|(i, _)| self.small_sheet(*i).is_some()).collect() } else { vec![] };
         if !spots.is_empty() { how = How::Printed; }
-        if how == How::Near && !(self.following && self.last.is_some()) { how = if self.inside.ready() && self.sure.is_some() { How::Here } else if self.narrow { How::Back } else { How::All }; }
+        if how == How::Near && !(self.following && self.last.is_some()) { how = if self.inside.ready() && self.sure.is_some() { How::Here } else if self.backs() { How::Back } else { How::All }; }
         // Without the map there, or while it is on its way, the next is tried.
         let mut beside = None;
         for (this, next) in [(How::Back, How::Shown), (How::Shown, How::All)] {
@@ -774,13 +793,17 @@ impl<G: Game> Reader<G> {
         // What is on no map may be a sign on the opened one that looks like the arrow.
         if self.fails == 0 { self.watch_open(now, false); }
         self.turn = turn;
-        self.shot = Some(carry::Shot::of(&frame));
+        let cells = cells(&frame, &G::LOOK);
+        self.shot = Some(carry::Shot::of(&frame, cells.lit.clone()));
         capture::keep(&frame);
         if std::mem::replace(&mut self.form, form) != form && let Err(e) = capture::watch("minimap", Self::minimap(form), EVERY, 0.002, 0) { log(&format!("watch: {e}")); }
         // Little is needed to follow him, and where the place is printed only a few metres are searched.
         let near = self.following && self.last.is_some();
         let left = if near { 0.0 } else if matches!(how, How::Printed | How::Below) { G::LOOK.left.min(LEFT) } else { G::LOOK.left };
-        let Some(what) = patch(&frame, &G::LOOK, left) else { self.later(now); return self.watch_open(now, true) };
+        // A part of the picture is soon like some other place: where that may be anywhere, or on another chart that has the printed place too,
+        // all of it is compared.
+        let cells = if near || matches!(how, How::Back | How::Here) || matches!(how, How::Printed | How::Below) && self.only_chart(now).is_some() { cells } else { cells.whole() };
+        let Some(what) = patch(&cells, &G::LOOK, left) else { self.later(now); return self.watch_open(now, true) };
         self.ground = what.mask.iter().filter(|m| **m > 0).count() as f32 / (SIDE * SIDE) as f32 / std::f32::consts::FRAC_PI_4;
         if how == How::Here && self.seek_here(now, &what) { return }
         if how == How::Below { if !self.seek_below(now, &what) { self.later(now); } return }
@@ -1042,13 +1065,18 @@ impl<G: Game> Reader<G> {
     /// On the large map it is certain at once, if it leads all others there.
     fn beside_found(&mut self, now: u64, at: u64, how: How) {
         let window = if how == How::Back { &self.back } else { &self.shown };
+        let first = Self::answer("whole").into_iter().next();
         let best = window.as_ref().and_then(|w| {
             let c = &self.charts[w.chart];
-            let p = Self::answer("whole").into_iter().next().filter(|p| p.score >= PROVEN && p.score >= p.runner_up + LEAD)?;
-            let s = Self::seen(w.chart, c.large.as_ref()?, (w.x, w.y), &p, at);
+            let p = first.as_ref().filter(|p| p.score >= PROVEN && p.score >= p.runner_up + LEAD)?;
+            let s = Self::seen(w.chart, c.large.as_ref()?, (w.x, w.y), p, at);
             (self.lies(&s) >= COVERED).then_some((s, p.score))
         });
-        let Some((s, score)) = best else { return self.seek(now, if how == How::Back { How::Shown } else { How::All }) };
+        let Some((s, score)) = best else {
+            if how == How::Back && self.fails == 0 && let Some(p) = &first { log(&format!("not around the last place: at best {:.2}, the next {:.2}", p.score, p.runner_up)); }
+            if how == How::Back { self.up = !self.up; }
+            return self.seek(now, if how == How::Back { How::Shown } else { How::All })
+        };
         self.window = if how == How::Back { self.back.take() } else { self.shown.take() };
         self.or.clear();
         self.found(now, s, score, true);
@@ -1070,7 +1098,7 @@ impl<G: Game> Reader<G> {
         self.wait = now + wait;
         self.soon = now + SOON;
         self.changed(now);
-        timer::after("again", if self.narrow { wait.min(SOON) } else { wait } as u32);
+        timer::after("again", if self.backs() { wait.min(SOON) } else { wait } as u32);
     }
 
     /// What the game prints now. A line that cannot be read, on bright ground, tells nothing, and neither does one that is not there.
@@ -1122,15 +1150,28 @@ impl<G: Game> Reader<G> {
         } else if self.lay_below(now, at) {
             self.changed(at);
             return self.seek(now, How::Below);
-        } else { self.printed_alone(now, at); }
+        } else if self.printed_alone(now, at) { return }
         self.go(now);
     }
-    /// The minimap is like no chart there.
-    fn printed_alone(&mut self, now: u64, at: u64) {
-        if !self.told_by_print(now, at) {
+    /// The minimap is like no chart there. True if that is all for now: where only one chart has the place, nothing is looked for everywhere,
+    /// which takes longer than a reading holds and finds what looks alike elsewhere. The next readings tell whether the line was read right.
+    pub(crate) fn printed_alone(&mut self, now: u64, at: u64) -> bool {
+        if self.told_by_print(now, at) { return false }
+        if self.only_chart(at).is_some() {
+            self.unknown();
+            self.reads = true;
             self.changed(at);
-            self.seek(now, if self.narrow { How::Back } else { How::All });
+            timer::after("again", READS);
+            return true
         }
+        self.changed(at);
+        self.seek(now, if self.backs() { How::Back } else { How::All });
+        false
+    }
+    /// The chart of the ground that has the printed place, if no other has it.
+    fn only_chart(&self, at: u64) -> Option<usize> {
+        let mut all = self.printed_spots(at).into_iter().filter(|s| s.chart < self.inside.outside && self.may(s.chart));
+        all.next().filter(|_| all.next().is_none()).map(|s| s.chart)
     }
     /// Where the minimap tells nothing the chart is the last one, as long as he can have walked there, or the one that was opened there, or
     /// after a while the only one that has the place.
@@ -1138,10 +1179,7 @@ impl<G: Game> Reader<G> {
         let Some((x, y)) = self.printed_at(at) else { return false };
         let walked = self.sure.filter(|s| buoy::far(s.x - x, s.y - y) <= (SPEED * at.saturating_sub(s.at) as f64 / 1000.0 + SLACK).min(STAYS)).map(|s| (s.chart, s.metres));
         let opened = || self.big.hints(now).iter().find(|h| buoy::far(h.x - x, h.y - y) <= h.around.min(AROUND)).map(|h| (h.chart, G::LOOK.metres[0]));
-        let only = || self.alone.filter(|a| a.1 >= ALONE.0 && at >= a.0 + ALONE.1).and_then(|_| {
-            let mut all = self.printed_spots(at).into_iter().filter(|s| s.chart < self.inside.outside && self.may(s.chart));
-            all.next().filter(|_| all.next().is_none()).map(|s| (s.chart, G::LOOK.metres[0]))
-        });
+        let only = || self.alone.filter(|a| a.1 >= ALONE.0 && at >= a.0 + ALONE.1).and_then(|_| self.only_chart(at)).map(|chart| (chart, G::LOOK.metres[0]));
         let Some((chart, metres)) = walked.or_else(opened).or_else(only) else { return false };
         let (good, score) = (self.good, self.score);
         self.tell(now, Seen { chart, x, y, at, metres }, 1.0, true);
@@ -1163,7 +1201,9 @@ impl<G: Game> Reader<G> {
         let Some((l, radius)) = near.filter(|(l, _)| l.chart < self.inside.outside && self.may(l.chart) && (self.following || now >= self.tints)) else { return false };
         if !self.following { self.tints = now + TINTS; }
         let Some((_, frame, turn)) = self.arrow() else { return false };
-        let Some(what) = patch(&frame, &G::LOOK, 0.0) else { return false };
+        let cells = cells(&frame, &G::LOOK);
+        let lit = cells.lit.clone();
+        let Some(what) = patch(&cells.whole(), &G::LOOK, 0.0) else { return false };
         let shown = tint::Shown::of(&frame, tint, &what.mask);
         if !shown.tells() { return false }
         if !self.tint.as_ref().is_some_and(|t| t.serves(l.chart, l.x, l.y)) && let Some(g) = &self.charts[l.chart].large {
@@ -1179,7 +1219,7 @@ impl<G: Game> Reader<G> {
             log(&format!("again by colour: {:.2} on {} at {:.0} {:.0}, the next {:.2}", p.score, self.charts[s.chart].id, s.x, s.y, p.rival));
             self.or.clear();
         }
-        self.shot = Some(carry::Shot::of(&frame));
+        self.shot = Some(carry::Shot::of(&frame, lit));
         (self.tinted, self.stale) = (None, false);
         self.turn = turn;
         self.tell(now, s, p.score, true);
@@ -1208,18 +1248,22 @@ impl<G: Game> Reader<G> {
     }
     /// How much of the minimap lies on the map there.
     fn lies(&self, s: &Seen) -> f64 { self.charts[s.chart].small.covers(s.x, s.y, G::LOOK.outer as f64 * s.metres) }
-    fn found(&mut self, now: u64, s: Seen, score: f32, proven: bool) {
+    fn found(&mut self, now: u64, s: Seen, score: f32, mut proven: bool) {
         if let Some((x, y, at)) = self.printed.filter(|p| s.at.abs_diff(p.2) <= HOLDS) {
-            let off = buoy::far(x - s.x, y - s.y);
-            if off > OTHER + SPEED * s.at.abs_diff(at) as f64 / 1000.0 {
+            let (off, walked) = (buoy::far(x - s.x, y - s.y), SPEED * s.at.abs_diff(at) as f64 / 1000.0);
+            if off > OTHER + walked {
                 if let Some(l) = self.tally.not(now, None, (x, y), Some((s.x, s.y))) { log(&l); }
                 (self.following, self.proven) = (false, false);
                 return self.later(now);
             }
             if proven && at == s.at { self.tally.both(off); }
+            // What the game prints in the same picture proves a place on the ground as the large map does, which may still be on its way: but
+            // where several charts have that place, or for a floor, only the large map tells which it is.
+            proven |= s.at.abs_diff(at) <= EVERY as u64 && off <= PRINTS && self.only_chart(at) == Some(s.chart);
         }
         self.reads = false;
-        if proven { self.track.begin(s.at, s.x, s.y); }
+        // A place that is no better than that stands against nothing the game prints: on ground that shows little it drifts.
+        if proven && score >= PROVEN { self.track.begin(s.at, s.x, s.y); }
         self.tell(now, s, score, proven);
     }
     /// Going up or down changes nothing on the minimap.
@@ -1234,7 +1278,7 @@ impl<G: Game> Reader<G> {
         if !self.following { self.came = now; }
         (self.last, self.following, self.proven, self.maybe, self.good, self.score) = (Some(s), true, proven, [None; 2], if self.following { score.max(self.good - FADES) } else { score }, score);
         self.carried = false;
-        if proven { (self.sure, self.carry) = (Some(s), self.shot.clone().map(|shot| carry::Carry::from(shot, s.x, s.y))); }
+        if proven { (self.sure, self.carry, self.up) = (Some(s), self.shot.clone().map(|shot| carry::Carry::from(shot, s.x, s.y)), false); }
         self.follow(s);
         if !proven { return }
         // A sign on the arrow moves what is read of it for a moment: it follows slowly.
@@ -1291,6 +1335,8 @@ impl<G: Game> Reader<G> {
         if on == std::mem::replace(&mut self.walks, on) { return }
         if let Err(e) = facts::publish("walking@1", on.then_some("{}"), false) { log(&format!("publish: {e}")); }
     }
+    /// Whether he is looked for around the last certain place before everywhere.
+    pub(crate) fn backs(&self) -> bool { self.narrow || G::BACK }
     fn may(&self, chart: usize) -> bool { self.only.as_ref().is_none_or(|o| o.contains(&chart)) }
     fn forget(&mut self, now: u64) {
         (self.following, self.proven, self.last, self.maybe) = (false, false, None, [None; 2]);
@@ -1311,23 +1357,41 @@ impl<G: Game> Reader<G> {
     }
 }
 
-/// The minimap in grey, without the arrow, the rim and the signs on it.
-/// None if the signs leave less of the ground than that. Around them it is left out as well, two cells wide or as many as can be.
-fn patch(minimap: &capture::Frame, look: &Look, left: f32) -> Option<atlas::Patch> {
+/// The minimap in cells: which of them are signs, how bright they are, and which lie in the sector of light and under the cover.
+struct Cells { sign: Vec<bool>, light: Vec<i32>, lit: Option<Vec<bool>>, veiled: Option<Vec<bool>> }
+impl Cells {
+    /// With the sector and the cover taken for ground.
+    fn whole(self) -> Cells { Cells { lit: None, veiled: None, ..self } }
+}
+fn cells(minimap: &capture::Frame, look: &Look) -> Cells {
     let (w, h) = minimap.size();
-    let n = SIDE as usize;
     let px = minimap.read(Cut { x: 0, y: 0, w, h }, (SIDE, SIDE), capture::Format::Rgba8);
     let px: Vec<[i32; 3]> = px.chunks_exact(4).map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]).collect();
     let sign: Vec<bool> = px.iter().map(|&p| (look.sign)(p)).collect();
+    let light: Vec<i32> = px.iter().map(|&p| (look.light)(p).clamp(0, 255)).collect();
+    let lit = look.sector.and_then(|wide| sight::lit(&light, &sign, wide));
+    let veiled = look.veil.and_then(|veil| sight::veiled(&px, veil));
+    Cells { sign, light, lit, veiled }
+}
+
+/// The minimap in grey, without the arrow, the rim and the signs on it, and without what is on no map where that leaves as much of the
+/// ground as where the place is printed, or as `left` if that is less, and `SEEN` at least: with less, what is left is soon like some other place. That is the sector and the cover, or the sector
+/// alone where the cover would take too much: so much of one dark blue is the sea, which the map has in that colour too.
+/// None if the signs leave less of the ground than `left`. Around them it is left out as well, two cells wide or as many as can be.
+fn patch(Cells { sign, light, lit, veiled }: &Cells, look: &Look, left: f32) -> Option<atlas::Patch> {
+    let n = SIDE as usize;
     let (half, inner) = (SIDE as f32 / 2.0, look.inner / look.outer);
     let ground: Vec<bool> = (0..n * n).map(|i| (inner..0.98).contains(&(((i % n) as f32 + 0.5 - half) / half).hypot(((i / n) as f32 + 0.5 - half) / half))).collect();
     let all = ground.iter().filter(|g| **g).count() as f32;
-    let mask = [2, 1, 0].into_iter().find_map(|wide: usize| {
+    let masked = |hidden: &dyn Fn(usize) -> bool, least: f32| [2, 1, 0].into_iter().find_map(|wide: usize| {
         let near = |i: usize| i.saturating_sub(wide)..(i + wide + 1).min(n);
-        let mask: Vec<u8> = (0..n * n).map(|i| if ground[i] && !near(i / n).any(|y| near(i % n).any(|x| sign[y * n + x])) { 255 } else { 0 }).collect();
-        (mask.iter().filter(|m| **m > 0).count() as f32 >= all * left).then_some(mask)
-    })?;
-    let mut gray: Vec<i32> = px.iter().map(|&p| (look.light)(p).clamp(0, 255)).collect();
+        let mask: Vec<u8> = (0..n * n).map(|i| if ground[i] && !hidden(i) && !near(i / n).any(|y| near(i % n).any(|x| sign[y * n + x])) { 255 } else { 0 }).collect();
+        (mask.iter().filter(|m| **m > 0).count() as f32 >= all * least).then_some(mask)
+    });
+    let (least, sector) = (left.min(LEFT).max(SEEN), |i: usize| lit.as_ref().is_some_and(|l| l[i]));
+    let both = veiled.as_ref().and_then(|v| masked(&|i: usize| v[i] || sector(i), least));
+    let mask = both.or_else(|| lit.as_ref().and_then(|_| masked(&sector, least))).or_else(|| masked(&|_| false, left))?;
+    let mut gray = light.clone();
     if let Some(times) = look.lines {
         gray = (0..n * n).map(|i| {
             let (x, y) = (i % n, i / n);
@@ -1337,4 +1401,50 @@ fn patch(minimap: &capture::Frame, look: &Look, left: f32) -> Option<atlas::Patc
     }
     let gray = gray.into_iter().map(|g| g as u8).collect();
     Some(atlas::Patch { side: SIDE, gray, mask })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const LOOK: Look = Look {
+        corner: Corner::TopLeft, at: &[(171.0, 160.0, 1.0)], outer: 113.0, inner: 34.0, metres: &[1.0], first: 1,
+        sign: |[r, g, b]| r.min(g).min(b) >= 200, left: 0.7, light, lines: None, tint: None,
+        veil: Some(|[r, _, b]| b - r >= 10 && b <= 64), sector: Some((48.0, 93.0)),
+        arrow: Arrow { shapes: &[], reach: 30.0, within: None },
+        open: Open { part: [0.0; 4], beside: None, metres: (1.0, 1.0), ground: None },
+    };
+    /// Ground with so many of its rows under the cover, from the top.
+    fn covered(rows: usize) -> Cells {
+        let n = SIDE as usize;
+        let px: Vec<[i32; 3]> = (0..n * n).map(|i| if i / n < rows { [15, 28, 40] } else { let l = 90 + ((i % n) as i32 * 7 + (i / n) as i32 * 13) % 40; [l, l, l] }).collect();
+        Cells { sign: px.iter().map(|p| (LOOK.sign)(*p)).collect(), light: px.iter().map(|p| light(*p)).collect(), lit: None, veiled: LOOK.veil.and_then(|veil| sight::veiled(&px, veil)) }
+    }
+    fn compared(c: &Cells, left: f32) -> Option<(usize, usize)> {
+        let n = SIDE as usize;
+        let mask = patch(c, &LOOK, left)?.mask;
+        Some((mask[..n * 30].iter().filter(|m| **m > 0).count(), mask[n * 60..].iter().filter(|m| **m > 0).count()))
+    }
+    #[test]
+    fn what_is_on_no_map_is_compared_only_where_it_leaves_too_little() {
+        // A third under the cover: the rest is compared. In a search everywhere all of it is.
+        let (above, below) = compared(&covered(36), 0.0).unwrap();
+        assert!(above == 0 && below > 1500, "{above} {below}");
+        assert!(compared(&covered(36).whole(), LOOK.left).is_some_and(|(above, _)| above > 500));
+        // A thin strip of the cover takes little, and so does the sector of light.
+        assert!(compared(&covered(8), LOOK.left).is_some_and(|(above, below)| above > 300 && below > 1500));
+        let mut lit = covered(0);
+        lit.lit = Some((0..(SIDE * SIDE) as usize).map(|i| i / SIDE as usize >= 60).collect());
+        assert_eq!(compared(&lit, 0.0).unwrap().1, 0);
+        // All but a strip under it: what is left is like many places, so all of it is compared as before, and is like none.
+        let (above, below) = compared(&covered(86), 0.0).unwrap();
+        assert!(above > 500 && below > 1500, "{above} {below}");
+        // Where the cover takes too much the sector is still left out, alone.
+        let mut both = covered(86);
+        both.lit = Some((0..(SIDE * SIDE) as usize).map(|i| i % SIDE as usize >= 70).collect());
+        let n = SIDE as usize;
+        let mask = patch(&both, &LOOK, 0.0).unwrap().mask;
+        assert!(mask[..n * 30].iter().any(|m| *m > 0) && (0..n * n).all(|i| i % n < 70 || mask[i] == 0));
+        // A game that has neither compares everything.
+        assert!(compared(&Cells { veiled: None, ..covered(36) }, LOOK.left).is_some_and(|(above, _)| above > 500));
+    }
 }

@@ -30,7 +30,11 @@ default = "Alt+C"                    # Ctrl, Alt, Shift and one of A to Z, 0 to 
 id = "hint"
 name = "走法提示"
 default = true                       # or a number or a text; the plugin gets it as text: "true"
-# choices = [["short", "短"], ["long", "长"]]   # only these; the plugin gets the first of each pair, as `default` names it, the player reads the second
+# choices = [["short", "短"], ["long", "长"]]   # only these; the plugin gets the first of each pair, as `default` names it, the player reads the second.
+#                                    # Two are a coin that a press turns, so each is named by what holds then: 带照片, 仅文字.
+#                                    # 0.3.17: a third word in a choice is a fact of `needs` or `uses`; while nobody gives it, that choice is not offered
+# panel = "photo"                    # 0.3.17: it stands beside the panel with this id, its name before its choices; without this, beside the
+#                                    # panel with its own id, or with the first one
 # line = "提示{says}怎么走，拿到后按 {key:collect}"   # 0.3.15: one line under its name, where the player sets up the panels: what the name cannot say.
 #                                    # `{key:collect}`: what he presses for that key of this plugin, as he has set it; while it has no press, no line.
 #                                    # `{says}`: what a part of the same plugin has for this setting in its `[lines]`; while none has, the setting
@@ -43,7 +47,7 @@ default = true                       # or a number or a text; the plugin gets it
 #
 # The parts below are switched off here. Any plugin may have the first three.
 #
-# [[panel]]                          # 0.3.4: what the player reads where he sets up the panel with this id; a setting with the same id stands beside it
+# [[panel]]                          # 0.3.4: what the player reads where he sets up the panel with this id; a setting with the same id stands beside it, and one that names it as its `panel`
 # id = "photo"
 # name = "照片"
 #

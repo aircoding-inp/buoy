@@ -162,6 +162,7 @@ impl minimap::Game for Yysls {
         // found, with all of them 88, and none wrong either way.
         sign: |p| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 50 || !(42..=246).contains(&minimap::light(p)),
         left: 0.3, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             Shape { parts: &[&[(0.0, -13.5), (11.2, 11.6), (0.0, 6.2), (-11.2, 11.6)]], edge: 2.0, light: |[r, g, b]| r.max(g).max(b), points: true },
         ], reach: 27.0, within: None },

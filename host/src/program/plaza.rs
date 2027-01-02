@@ -306,7 +306,8 @@ impl Program {
             News::Here { what, version, folder } => {
                 let r = if what == SELF { self.replace(&folder) } else { self.settle(open, &what, &version, &folder) };
                 self.shop.work.remove(&what);
-                if let Err(e) = r { self.failed(&what, e); }
+                // Without the folder, which may name him.
+                if let Err(e) = r { self.world.journal.say(|| format!("! {} is here and did not take its place: {}", if what == SELF { "the program" } else { &what }, e.rsplit(": ").next().unwrap_or_default())); self.failed(&what, e); }
                 Ok(())
             }
         }

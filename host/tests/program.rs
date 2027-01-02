@@ -68,7 +68,11 @@ impl buoy::files::Net for Store {
         let at = format!("{}/{}", self.mirror.lock().unwrap(), url.strip_prefix("https://").ok_or("not https")?);
         buoy::net::Https::here()?.any(&at, so_far)
     }
-    fn tell(&self, _: &str, _: &str) -> Result<buoy::files::Answer, String> { Err("no network".into()) }
+    fn tell(&self, url: &str, body: &str) -> Result<buoy::files::Answer, String> {
+        if !url.ends_with("/log") { return Err("no network".into()); }
+        self.sent.lock().unwrap().push((url.into(), String::new(), body.into()));
+        Ok(buoy::files::Answer { status: 200, to: None, body: br#"{"did":[{"ok":1}]}"#.to_vec() })
+    }
     fn lead(&self, url: &str) -> Result<(u16, Option<String>), String> { self.leads.lock().unwrap().get(url).map(|(s, t)| (*s, Some(t.clone()).filter(|t| !t.is_empty()))).ok_or("no connection to the server".into()) }
     fn send(&self, url: &str, zip: &[u8], ticket: &str, so_far: &mut dyn FnMut(u64)) -> Result<(u16, Vec<u8>), String> {
         so_far(zip.len() as u64 / 2);
@@ -186,8 +190,8 @@ fn a_game_is_chosen_set_up_and_guided() {
     let home = home();
     // From an earlier time in the game.
     home.put("data/plugins/place-every/panels.json", json!([
-        { "plugin": "every", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["row", "", "plain"], ["text", "去那里", "title"], ["key", "go", ""], ["end", "", ""], ["image", "red.png", "photo"]] } },
-        { "plugin": "every", "panel": { "id": "bad", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["end", "", ""]] } },
+        { "plugin": "every", "version": "0.1.0", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["row", "", "plain"], ["text", "去那里", "title"], ["key", "go", ""], ["end", "", ""], ["image", "red.png", "photo"]] } },
+        { "plugin": "every", "version": "0.1.0", "panel": { "id": "bad", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["end", "", ""]] } },
         { "plugin": "gone", "panel": { "id": "p", "at": ["top-left", 0.1, 0.1, 0.4, 0.1], "movable": true, "pieces": [["text", "x", "text"]] } },
     ]).to_string().as_bytes());
     home.put("plugins/place-every/every/red.png", &Image { w: 40, h: 20, rgba: [255, 0, 0, 255].repeat(800) }.png().unwrap());
@@ -963,7 +967,7 @@ fn a_setting_goes_with_a_fact() {
         let at = format!("plugins/{BOTH}/{part}/plugin.toml");
         let t = std::fs::read_to_string(home.0.join(&at)).unwrap();
         assert!(t.contains(old));
-        home.put(&at, (t.replace(old, new) + if part == "every" { "\n[[setting]]\nid = \"taken\"\nname = \"拿到后自动标为已收集\"\ndefault = true\nwith = \"taken@1\"\n" } else { "" }).as_bytes());
+        home.put(&at, (t.replace(old, new) + if part == "every" { "\n[[setting]]\nid = \"taken\"\nname = \"拿到后自动标为已收集\"\ndefault = true\nwith = \"taken@1\"\n\n[[setting]]\nid = \"much\"\nname = \"多少\"\nchoices = [[\"all\", \"全部\", \"taken@1\"], [\"some\", \"一些\"], [\"none\", \"没有\"]]\ndefault = \"all\"\n" } else { "" }).as_bytes());
         ours(&home);
     };
     change("every", "uses = [\"route@1\"]", "uses = [\"route@1\", \"taken@1\"]");
@@ -971,13 +975,15 @@ fn a_setting_goes_with_a_fact() {
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("open", |v| !ids(v).is_empty());
-    assert_eq!(ids(&v), ["word"]);
+    // A choice that goes with a fact is not offered while nobody gives that; what he has chosen stays his.
+    let much = |v: &Value| plug(v, "every")["settings"].as_array().unwrap().iter().find(|s| s["id"] == "much").cloned().unwrap();
+    assert_eq!((ids(&v), &much(&v)["choices"], &much(&v)["value"]), (vec!["word".to_string(), "much".into()], &json!([["some", "一些"], ["none", "没有"]]), &json!("all")));
     p.end();
     change("place", "gives = [\"position@1\"]", "gives = [\"position@1\", \"taken@1\"]");
     let mut p = open(&home);
     p.tell(json!({ "do": "enter", "game": "silver" }));
     let v = p.until("open again", |v| !ids(v).is_empty());
-    assert_eq!((ids(&v), &seat(&v, BOTH)["panels"]), (vec!["word".to_string(), "taken".into()], &json!([])));
+    assert_eq!((ids(&v), &seat(&v, BOTH)["panels"], much(&v)["choices"].as_array().unwrap().len()), (vec!["word".to_string(), "taken".into(), "much".into()], &json!([]), 3));
     p.end();
 }
 
@@ -1009,7 +1015,7 @@ fn a_panel_is_there_before_it_was_seen() {
     p.end();
     assert!(!home.0.join(&kept).exists(), "nobody has seen it");
     // He has played since.
-    home.put(&kept, json!([{ "plugin": "every", "panel": like("p", "广场边上的精致宝箱") }]).to_string().as_bytes());
+    home.put(&kept, json!([{ "plugin": "every", "version": "0.1.0", "panel": like("p", "广场边上的精致宝箱") }]).to_string().as_bytes());
     let mut p = open(&home);
     p.screen.game(Game::Gone);
     let v = show(&mut p);
@@ -1017,6 +1023,15 @@ fn a_panel_is_there_before_it_was_seen() {
     assert!(all.len() == 1 && all[0]["at"]["w"].as_i64().unwrap() > wide * 2, "the real one: {}", all[0]);
     assert_eq!((&all[0]["own"], &all[0]["locked"]), (&json!(true), &json!(true)), "as he has put it before");
     p.end();
+    // What an older version of the part drew is not how it looks now: the guide of 0.3 had a plate and the words of the place in it.
+    for older in [json!({ "plugin": "every", "version": "0.0.9" }), json!({ "plugin": "every" })] {
+        home.put(&kept, json!([of(older, like("p", "旧版本画的，字多得多的一条指引"))]).to_string().as_bytes());
+        let mut p = open(&home);
+        p.screen.game(Game::Gone);
+        let v = show(&mut p);
+        assert_eq!(seat(&v, BOTH)["panels"][0]["at"]["w"].as_i64(), Some(wide), "as the part says that it looks now");
+        p.end();
+    }
 }
 
 /// What the system says of something that did not work is for the log. He reads that it did not, and what he had is still there.
@@ -1320,7 +1335,7 @@ fn a_player_tells_us_something() {
     // The log goes along with each.
     for s in &*sent { assert!(inside(&home, &s.2, "").0.iter().any(|n| n.ends_with("/log.txt"))); }
     let t = std::fs::read_to_string(j.folder().unwrap().join("log.txt")).unwrap();
-    assert!(t.contains("the feedback is there, number K7M2") && t.contains("! the feedback was not sent: no network") && !t.contains("12345") && !t.contains("一直在定位"), "{t}");
+    assert!(t.contains("the feedback is there") && !t.contains("K7M2") && t.contains("! the feedback was not sent: no network") && !t.contains("12345") && !t.contains("一直在定位"), "{t}");
     j.end();
 }
 
@@ -1363,6 +1378,61 @@ fn what_happened_can_be_sent() {
     assert!(!t.contains("somebody") && !t.contains(&*home.0.file_name().unwrap().to_string_lossy()), "{t}");
     j.end();
     assert!(!begin().crashed());
+}
+
+/// Of each run the text goes once, at the next start, if he could see the switch in that run and has not touched it since. So none of an
+/// older version, and none from before he turned it on again.
+#[test]
+fn the_text_of_a_run_goes_at_the_next_start() {
+    let (home, store) = (home(), Store::new());
+    ours(&home);
+    store.list(json!({ "serial": 1, "commons": "https://players.test", "commons_key": "ab".repeat(64) }));
+    let data = home.0.join("data");
+    let begin = || Journal::begin(&data, &home.0).unwrap();
+    let start = |j: &Journal| open_all(&home, &store, &Again::default(), false, j.clone(), channel().0);
+    let name = |j: &Journal| j.folder().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    let sent = || store.sent.lock().unwrap().iter().map(|s| (s.0.clone(), serde_json::from_slice::<Value>(&s.2).unwrap()["log"][0].clone())).collect::<Vec<_>>();
+    begin().end();
+    let first = begin();
+    let mut p = start(&first);
+    p.until("on from the beginning, and the list is there", |v| v["usage"] == true && v["shop"]["looks"] == false);
+    p.tell(json!({ "do": "enter", "game": "silver" }));
+    p.until("open", |v| plug(v, "every")["stage"] == "runs");
+    p.end();
+    first.end();
+
+    let second = begin();
+    let mut p = start(&second);
+    let t = Instant::now();
+    while sent().is_empty() { assert!(t.elapsed() < Duration::from_secs(20), "nothing went"); std::thread::sleep(Duration::from_millis(50)); }
+    // Time enough for another one.
+    std::thread::sleep(Duration::from_secs(4));
+    let went = sent();
+    assert!(went.len() == 1 && went[0].0 == "https://players.test/log" && went[0].1["run"] == name(&first), "{went:?}");
+    let of = went[0].1["of"].as_str().unwrap();
+    assert!(of.len() == 32 && std::fs::read_to_string(data.join("program.json")).unwrap().contains(of));
+    for on in [false, true] { p.tell(json!({ "do": "usage", "on": on })); p.until("turned", |v| v["usage"] == on); }
+    p.end();
+    second.end();
+    let t = std::fs::read_to_string(second.folder().unwrap().join("log.txt")).unwrap();
+    assert!(t.contains(&format!("online: the log of {} sent, ", name(&first))) && !t.contains(of), "{t}");
+    assert!(!std::fs::read_to_string(data.join("program.json")).unwrap().contains(of), "another number");
+
+    let third = begin();
+    let mut p = start(&third);
+    p.until("there", |v| v["usage"] == true);
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(sent().len(), 1, "the second was there before he turned it on again");
+    p.tell(json!({ "do": "usage", "on": false }));
+    p.until("off", |v| v["usage"] == false);
+    p.end();
+    third.end();
+    let fourth = begin();
+    let mut p = start(&fourth);
+    p.until("it stays off", |v| v["usage"] == false);
+    p.end();
+    assert!(std::fs::read_dir(data.join("logs")).unwrap().flatten().all(|r| !r.path().join("goes").exists()));
+    fourth.end();
 }
 
 /// What he calls his maps, routes and himself, what he writes and where his files lie: every order with it once, also so that it goes

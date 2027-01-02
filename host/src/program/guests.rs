@@ -121,10 +121,11 @@ impl Program {
     pub(super) fn guest_order(&mut self, open: &mut Option<Open>, v: &Value) -> Result<(), String> {
         let t = |k: &str| v[k].as_str().unwrap_or_default();
         match t("do") {
-            "add" => self.begin_guest(v),
+            "add" => { self.usage_not_this(); self.begin_guest(v) }
             "accept" => {
                 let Some(p) = self.guests.now.as_mut().and_then(|n| n.package.take()) else { return Ok(()) };
                 self.guests.now = None;
+                self.usage_not_this();
                 self.settle_guest(open, p)
             }
             // What is still being fetched for it finds nobody there.

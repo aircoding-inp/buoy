@@ -85,6 +85,7 @@ impl minimap::Game for Endfield {
         metres: &[2.0 / 3.0], first: 1,
         sign: |[r, g, b]| r.min(g).min(b) >= 235 || r.max(g).max(b) - r.min(g).min(b) >= 90,
         left: 0.0, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         // Two yellow rings; the opened map has a white bar with writing there.
         arrow: Arrow { shapes: &[
             Shape { parts: &[&[(0.0, -13.2), (11.1, 14.8), (0.0, 9.8), (-11.1, 14.8)]], edge: 2.6, light: |[r, g, b]| r.min(g).min(b), points: true },

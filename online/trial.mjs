@@ -32,7 +32,7 @@ export async function commons(port, folder = mkdtempSync(join(tmpdir(), 'commons
 /** What nginx does with what is written. */
 export function gate(port, to) {
   const s = http.createServer((q, a) => {
-    if (q.method !== 'POST' || !['/write', '/walk', '/lost'].includes(q.url)) return a.writeHead(404).end()
+    if (q.method !== 'POST' || !['/write', '/walk', '/lost', '/log'].includes(q.url)) return a.writeHead(404).end()
     const on = http.request({ port: to, host: '127.0.0.1', method: 'POST', path: q.url, headers: q.headers }, r => { a.writeHead(r.statusCode, r.headers); r.pipe(a) })
     on.on('error', () => a.headersSent ? a.destroy() : a.writeHead(502).end()); q.pipe(on)
   })

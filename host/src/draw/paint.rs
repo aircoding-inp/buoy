@@ -99,17 +99,18 @@ impl Painter {
         for i in &l.items {
             match i {
                 Item::Text { at, text, look } => {
-                    let c = if *look == "key" { &s.key.text.color } else { &s.words(look).color };
-                    // A key's letters stand on their cap, not on the game.
-                    if l.free && *look != "key" { self.glow(to, text, at, k * s.words(look).size / s.title.size)?; }
+                    let (c, on) = match *look { "key" => (&s.key.text.color, true), "head" => (&s.head.text.color, true), look => (&s.words(look).color, false) };
+                    // A key's letters stand on their cap, not on the game, and a head's on its disc.
+                    if l.free && !on { self.glow(to, text, at, k * s.words(look).size / s.title.size)?; }
                     // On a faded plate letters need an edge of their own.
-                    if shade < 0.5 && *look != "key" {
+                    if shade < 0.5 && !on {
                         let dark = Color([0.0, 0.0, 0.0, 0.35]);
                         for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 1.4)] { to.text(text, v(at.x + x * k, at.y + y * k), &dark, false)?; }
                     }
                     to.text(text, v(at.x, at.y), c, true)?;
                 }
                 Item::Key { at } => to.fill(&Figure::Round(*at, s.key.corner * k), &s.key.fill, 1.0)?,
+                Item::Head { at, tone } => to.fill(&Figure::Disc(*at), &s.head.tones[*tone as usize % s.head.tones.len()], 1.0)?,
                 Item::Line { at } => to.fill_rect(at, &s.line.color)?,
                 Item::Icon { at, file } => self.icon(to, plugin, file, at)?,
                 Item::Lamp { at, sign } => self.lamp(to, sign, at)?,
@@ -574,6 +575,37 @@ mod tests {
         }
     }
     fn at_(p: &Picture, x: usize, y: usize) -> [u8; 3] { at(p, x as f32, y as f32) }
+    /// Who says something has a head in the tone of his name, with its letter on it, and the words stand beside that, below the map's own.
+    #[test]
+    fn what_players_say_has_heads() {
+        let said = |all: &[(&str, u8, &str)], more: usize| {
+            let mut l = vec![Piece::Column("said")];
+            for (by, tone, words) in all { l.extend([Piece::Row("plain"), Piece::Head(by.chars().take(1).collect(), *tone), Piece::Column("plain"), Piece::Text((*by).into(), "note"), Piece::Text((*words).into(), "text"), Piece::End, Piece::End]); }
+            if more > 0 { l.extend([Piece::Row("plain"), Piece::Key("near".into(), "Alt+V".into()), Piece::Text(format!("还有 {more} 条"), "note"), Piece::End]); }
+            l.push(Piece::End);
+            l
+        };
+        let mut s = with("photo", 0.28, (364, 202), 1);
+        let photo = s.panels.pop().unwrap().1;
+        let near = [vec![Piece::Image("a".into(), "photo"), Piece::Text("先调查亮着的灯，再用光釜把光束接到坏灯上".into(), "text"), Piece::Text("Gucia Library".into(), "note")], said(&[("七号线", 1, "站远一点才照得到"), ("自雨中来", 0, "先和旁边的女士说话，灯才会亮，这一句长得要换行")], 2)].concat();
+        s.panels.push(("p".into(), Arc::new(Panel { at: Area { origin: Corner::TopRight, x: -0.333, y: 0.14, w: 0.28, h: 0.34 }, pieces: near, ..(*photo).clone() })));
+        let far = [vec![Piece::Text("灯在拱门顶上，从右侧台阶绕上去".into(), "text")], said(&[], 4)].concat();
+        s.panels.push(("p".into(), Arc::new(Panel { id: "far".into(), at: Area { origin: Corner::TopLeft, x: 0.1, y: 0.14, w: 0.28, h: 0.34 }, movable: true, pieces: far })));
+        s.panels.push(("p".into(), Arc::new(Panel { id: "one".into(), at: Area { origin: Corner::TopLeft, x: 0.1, y: 0.4, w: 0.28, h: 0.34 }, movable: true, pieces: said(&[("七号线", 1, "站远一点才照得到")], 3) })));
+        s.panels.push(("p".into(), Arc::new(Panel { id: "edge".into(), at: Area { origin: Corner::BottomRight, x: -0.333, y: -0.3, w: 0.28, h: 0.2 }, movable: true, pieces: said(&[("Mika", 3, "短"), ("阿洛", 4, "这一句比上面那句长得多")], 2) })));
+        let mut painter = Painter::new().unwrap();
+        painter.take(&s, SIZE);
+        let p = painter.whole(&s, &grey()).unwrap();
+        if let Some(to) = std::env::var_os("SAID") { std::fs::write(std::path::Path::new(&to).join("said.png"), Image { w: SIZE.0, h: SIZE.1, rgba: p.px.chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], 255]).collect() }.png().unwrap()).unwrap(); }
+        let is = |c: [u8; 3], x: std::ops::Range<usize>| (100..700).flat_map(|y| x.clone().map(move |x| (x, y))).filter(|(x, y)| like(at_(&p, *x, *y), c)).count();
+        // A disc of 24 has about 450 pixels, less its letter.
+        assert!(is([0xd2, 0x57, 0x7a], 1200..1920) > 250 && is([0x2f, 0x7f, 0xd6], 1200..1920) > 250, "two heads, each in its tone: {} {}", is([0xd2, 0x57, 0x7a], 1200..1920), is([0x2f, 0x7f, 0xd6], 1200..1920));
+        assert!(is([0xd2, 0x57, 0x7a], 0..900) > 250 && is([0x2f, 0x7f, 0xd6], 0..900) == 0, "one head where one speaks");
+        // At the right edge too the heads stand below each other and the key below them, however short a line is.
+        let l = painter.lay("p", &s.panels[3].1, SIZE, &s.own("p", &s.panels[3].1)).unwrap();
+        let (heads, key): (Vec<f32>, Vec<f32>) = (l.items.iter().filter_map(|i| match i { Item::Head { at, .. } => Some(at.x), _ => None }).collect(), l.items.iter().filter_map(|i| match i { Item::Key { at } => Some(at.x), _ => None }).collect());
+        assert!(heads.len() == 2 && heads[0] == heads[1] && key == [heads[0]], "{heads:?} {key:?}");
+    }
     #[test]
     fn pictures_are_read_when_they_become_others() {
         let mut p = Painter::new().unwrap();

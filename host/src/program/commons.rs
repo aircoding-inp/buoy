@@ -53,7 +53,7 @@ pub(super) struct Commons {
     /// Whether that is shown: only while the maker's list says where it all lies.
     there: bool,
     looks: Looks,
-    busy: bool,
+    pub(super) busy: bool,
     /// What he takes over from there now, by its id.
     takes: Option<String>,
     write_at: Instant, fails: u32, /// And what there was no place for.
@@ -246,7 +246,7 @@ fn walked(net: &dyn Net, to: &str, me: &Me, at: Option<&std::path::Path>, mut do
     for (b, d) in me.back.iter().zip(gone) { if d["ok"] == 1 || !all::goes_by(d["why"].as_str().unwrap_or("?")) { r.back.push(b.clone()); } else { r.later = true; } }
     Ok(r)
 }
-fn after(fails: u32) -> Duration { about_(FAILED.saturating_mul(1 << fails.saturating_sub(1).min(8)).min(LONGEST)) }
+pub(super) fn after(fails: u32) -> Duration { about_(FAILED.saturating_mul(1 << fails.saturating_sub(1).min(8)).min(LONGEST)) }
 
 pub(super) fn land(open: &Option<Open>) -> Option<(&Host, &Open)> { open.as_ref().and_then(Open::land) }
 
@@ -471,6 +471,7 @@ impl Program {
         let found: Vec<String> = l.asks.iter().filter(|a| !a.1.out && hub.got_since(a.0.trim_start_matches('@'), a.1.since)).map(|a| a.0.clone()).collect();
         for a in found { l.found(&a); }
         hub.light(marks.iter().map(|m| &**m).filter(|m| !m.sign().is_empty()), &mine);
+        hub.voices(if on { voices(c.kept.1.unders().map(|u| (u.place.clone(), u.says.clone())).chain(marks.iter().map(|m| (mine.get(&m.id).unwrap_or(&m.id).clone(), m.says.clone()))), l.says.iter().map(|s| (s, s.of.strip_prefix('@').or_else(|| mine.get(&s.of).map(String::as_str)).unwrap_or(&s.of))), &c.me.name) } else { BTreeMap::new() });
         hub.beside(beside);
         hub.led_by_others(ways);
     }
@@ -1145,5 +1146,43 @@ impl Program {
         });
         self.commons.files = Some((self.commons.version, looks, name.clone()));
         name
+    }
+}
+
+/// What is said of each place, as the list has it: the most useful first. `lists`: what is said under a place, or under what is that
+/// place for the others. `own`: what he has said himself and of which place; what of it is not in the list yet comes last, under his
+/// `name`. A question is no answer, and a picture alone says nothing here.
+fn voices<'a>(lists: impl Iterator<Item = (String, Vec<all::Said>)>, own: impl Iterator<Item = (&'a all::Say, &'a str)>, name: &str) -> BTreeMap<String, Vec<crate::hub::Voice>> {
+    let mut said: BTreeMap<String, Vec<(String, crate::hub::Voice)>> = BTreeMap::new();
+    for (place, says) in lists {
+        said.entry(place).or_default().extend(says.into_iter().filter(|s| !s.asks && !s.words.is_empty()).map(|s| (s.id, crate::hub::Voice { who: s.who, by: if s.by.is_empty() { "玩家".into() } else { s.by }, words: s.words })));
+    }
+    for (s, place) in own.filter(|s| !s.0.out && !s.0.asks && !s.0.words.is_empty()) {
+        let to = said.entry(place.to_string()).or_default();
+        if !to.iter().any(|v| v.0 == s.id) { to.push((s.id.clone(), crate::hub::Voice { who: String::new(), by: if name.is_empty() { "我".into() } else { name.into() }, words: s.words.clone() })); }
+    }
+    said.into_iter().filter(|s| !s.1.is_empty()).map(|(place, l)| (place, l.into_iter().map(|v| v.1).collect())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The card beside the game gets what can be read in a line: what others and he himself have said of a place, each once, in the
+    /// order of the list, and neither a question nor a picture without words.
+    #[test]
+    fn what_is_said_of_a_place_for_the_card() {
+        let said = |id: &str, by: &str, words: &str, asks: bool| all::Said { id: id.into(), who: format!("w{id}"), by: by.into(), words: words.into(), asks, ..Default::default() };
+        let say = |id: &str, of: &str, words: &str, v: Value| { let mut s: all::Say = serde_json::from_value(v).unwrap(); (s.id, s.of, s.words) = (id.into(), of.into(), words.into()); s };
+        let lists = vec![
+            ("C1".to_string(), vec![said("1", "甲", "从梯子上去", false), said("2", "乙", "在哪", true), said("3", "", "", false), said("4", "", "门要先开", false)]),
+            ("C2".to_string(), vec![said("5", "丙", "", false)]),
+        ];
+        let own = [say("1", "@C1", "从梯子上去", json!({})), say("9", "@C1", "晚上才有", json!({})), say("8", "@C1", "撤回了的", json!({ "out": true })), say("7", "m1", "我的标记旁", json!({})), say("6", "@C3", "有人知道吗", json!({ "asks": true }))];
+        let all = voices(lists.into_iter(), own.iter().map(|s| (s, s.of.strip_prefix('@').unwrap_or("M1"))), "");
+        let of = |p: &str| all.get(p).map(|l| l.iter().map(|v| format!("{} {}", v.by, v.words)).collect::<Vec<_>>());
+        assert_eq!(of("C1"), Some(vec!["甲 从梯子上去".into(), "玩家 门要先开".into(), "我 晚上才有".into()]));
+        assert_eq!((of("C2"), of("C3"), of("M1")), (None, None, Some(vec!["我 我的标记旁".into()])));
+        assert_eq!(all["C1"][0].who, "w1", "his head has the tone of who he is, also under another name");
     }
 }

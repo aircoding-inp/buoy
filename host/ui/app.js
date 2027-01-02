@@ -99,7 +99,8 @@ const ZONE = 450, zoned = () => S.view === 'zone' && !phone;
 function lays(on, was, whole = false) {
   PAGES[S.view]?.gone?.(); tip(); S.view = on ? 'zone' : PAGES[was] && was !== 'zone' ? was : 'home'; if (!on && S.view !== 'home') PAGES[S.view].begin?.();
   document.documentElement.classList.toggle('zoned', zoned());
-  if (!phone) tell({ do: 'zone', on, ...whole && { whole } });
+  // It opens where the panel stands that shows some of it.
+  if (!phone) tell({ do: 'zone', on, ...whole && { whole }, ...on && { at: M.open?.shots?.come?.at } });
   tell({ do: 'at', page: S.view }); draw(); size();
 }
 const unlaid = () => zone.leave(lays);

@@ -35,6 +35,9 @@ pub struct Free { pub size: f32, pub weight: i32, pub edge: Color, pub edge_widt
 pub struct Text { pub font: Vec<String>, pub size: f32, pub weight: i32, pub color: Color }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Key { #[serde(flatten)] pub text: Text, pub fill: Color, pub corner: f32 }
+/// Who says something: a letter on a disc, in the tone of that name.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Head { #[serde(flatten)] pub text: Text, pub disc: f32, pub gap: f32, pub tones: Vec<Color> }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Line { pub color: Color, pub width: f32 }
 #[derive(Clone, Debug, Deserialize)]
@@ -63,12 +66,12 @@ pub struct Window { pub title: Vec<String>, pub number: Vec<String>, pub text: V
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Skin {
-    pub plate: Plate, pub free: Free, pub text: Text, pub title: Text, pub note: Text, pub number: Text, pub good: Text, pub warn: Text, pub key: Key,
+    pub plate: Plate, pub free: Free, pub text: Text, pub title: Text, pub note: Text, pub number: Text, pub good: Text, pub warn: Text, pub key: Key, pub head: Head,
     pub line: Line, pub icon: Icon, pub lamp: Lamp, pub photo: Photo, pub arrow: Arrow, pub pick: Outline, pub drop: Outline, pub path: Path, pub veil: Veil, pub stop: Mark, pub next: Mark, pub way: Mark, pub maybe: Mark, pub window: Window,
 }
 
 const PLAIN: &str = include_str!("../../../interface/skin.toml");
-const TEXTS: [&str; 6] = ["title", "note", "number", "good", "warn", "key"];
+const TEXTS: [&str; 7] = ["title", "note", "number", "good", "warn", "key", "head"];
 
 impl Default for Skin { fn default() -> Skin { Skin::read("").expect("interface/skin.toml is in order") } }
 
@@ -101,11 +104,12 @@ impl Skin {
     /// Sizes that no drawing can mean would cost memory or show nothing.
     fn sane(&self) -> Result<(), String> {
         let (p, a) = (&self.plate, &self.path);
-        let texts = [&self.text, &self.title, &self.note, &self.number, &self.good, &self.warn, &self.key.text];
+        let texts = [&self.text, &self.title, &self.note, &self.number, &self.good, &self.warn, &self.key.text, &self.head.text];
+        if self.head.tones.is_empty() { return Err("[head]: `tones` has a colour at least".into()); }
         if texts.iter().any(|t| !(4.0..=200.0).contains(&t.size) || !(1..=999).contains(&t.weight)) || !(1..=999).contains(&self.free.weight) { return Err("a text's `size` is from 4 to 200 and its `weight` from 1 to 999".into()); }
         let marks = [&self.stop, &self.next, &self.way, &self.maybe];
-        let seen = [self.icon.size, self.lamp.size, self.arrow.size, self.stop.size, self.next.size, self.way.size, self.maybe.size];
-        let rest = [p.corner, p.frame_in, p.frame_width, p.pad.0, p.pad.1, p.gap.0, p.gap.1, self.key.corner, self.line.width, self.photo.corner, self.photo.gap, self.pick.width, self.drop.width, a.width, a.edge_width, self.free.edge_width, self.free.ring_width, self.lamp.width];
+        let seen = [self.icon.size, self.lamp.size, self.head.disc, self.arrow.size, self.stop.size, self.next.size, self.way.size, self.maybe.size];
+        let rest = [p.corner, p.frame_in, p.frame_width, p.pad.0, p.pad.1, p.gap.0, p.gap.1, self.key.corner, self.line.width, self.photo.corner, self.photo.gap, self.head.gap, self.pick.width, self.drop.width, a.width, a.edge_width, self.free.edge_width, self.free.ring_width, self.lamp.width];
         if seen.iter().any(|n| !(4.0..=200.0).contains(n)) { return Err("a `size` is from 4 to 200".into()); }
         if rest.iter().copied().chain(marks.map(|m| m.width)).any(|n| !(0.0..=100.0).contains(&n)) { return Err("a length is from 0 to 100".into()); }
         if !(0.5..=3.0).contains(&self.free.size) { return Err("[free]: `size` goes from 0.5 to 3".into()); }

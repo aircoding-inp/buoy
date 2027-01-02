@@ -1,5 +1,6 @@
-//! What happened while the program ran, for whoever has to find out later what went wrong on somebody else's PC. It stays on the
-//! player's PC until the player sends it, see program/feedback.rs; `runs` says what there is to send.
+//! What happened while the program ran, for whoever has to find out later what went wrong on somebody else's PC. Its text goes to our
+//! service once the run is over, if the player has not turned that off: program/usage.rs, `Past`. All else stays on his PC until he
+//! sends it, see program/feedback.rs; `runs` says what there is to send.
 //!
 //! Each run has a folder of its own in `data/logs`, named after its beginning, with `log.txt` and a folder for each moment that was
 //! kept: small pictures of what the plugins read, `kept.csv` that says when and where each was, and `play.txt`, so that
@@ -9,7 +10,8 @@
 //! Beside it, in `data/routes`, each run has the way that the player went, with pictures of its own: route.rs.
 //!
 //! Never in it: a picture of the whole screen, the name of the player's account in Windows, where the program lies, what he has written
-//! himself, such as the name of a route, not even how long it is, and where the online service is.
+//! himself, such as the name of a route, not even how long it is, where the online service is, where a file of his lies, and an address
+//! in a network.
 //! A run that is over is packed, and old ones go away by themselves.
 
 use crate::machine;
@@ -49,6 +51,8 @@ const BEFORE_IT: &str = "log-before.txt";
 const KEPT_FILE: &str = "log-kept.txt";
 const TOLD_FILE: &str = "told.jsonl";
 const TRACKS: &str = "tracks.txt";
+/// In a run whose text may go to our service, until it has: the number of this installation. One of an older version has none.
+const GOES: &str = "goes";
 /// The end of a file's name that is packed.
 const PACKED: &str = ".gz";
 /// The last line of a run that has ended as it should.
@@ -136,7 +140,7 @@ impl Journal {
     pub fn way(&self, at: u64, text: String) { self.send(Line::Way { at, text }); }
     pub fn stray(&self, at: u64, shot: Shot) { self.send(Line::Stray { at, shot }); }
     pub fn scene(&self, at: u64, shot: Shot) { self.send(Line::Scene { at, shot }); }
-    pub fn visit(&self, at: u64, place: &str, how: &'static str) { self.send(Line::Visit { at, place: place.into(), how }); }
+    pub fn visit(&self, at: u64, place: &str, how: &'static str) { self.send(Line::Visit { at, place: id(place), how }); }
     fn wait(&self, l: impl FnOnce(Sender<()>) -> Line) { if self.on() { let (done, heard) = channel(); self.send(l(done)); let _ = heard.recv_timeout(Duration::from_secs(2)); } }
     /// All that was said until now is on the disk when this returns.
     pub fn flush(&self) { self.wait(Line::Flush); }
@@ -158,7 +162,7 @@ impl Journal {
             files.extend(Some(way.join(route::FILE)).filter(|f| f.is_file()).map(|f| (name(&f), f)));
             files.extend(tracks(&r).into_iter().enumerate().map(|(i, f)| (if i == 0 { "track.jsonl".into() } else { format!("track-{i}.jsonl") }, f)));
             // What he was told and has collected is for whoever looks here, and goes nowhere.
-            files.retain(|f| f.0 != TRACKS && !f.0.starts_with(TOLD_FILE));
+            files.retain(|f| f.0 != TRACKS && f.0 != GOES && !f.0.starts_with(TOLD_FILE));
             for f in &mut files { if let Some(n) = f.0.strip_suffix(PACKED) { f.0 = n.into(); } }
             let mut scenes: Vec<_> = route::pictures(&way).into_iter().rev().take_while(|p| { seen += p.metadata().map_or(0, |m| m.len()); seen <= most }).map(|p| (name(&p), p)).collect();
             scenes.reverse();
@@ -167,12 +171,26 @@ impl Journal {
         }).enumerate().take_while(|(i, r)| { sum += r.size; *i == 0 || sum <= most }).map(|r| r.1).collect()
     }
 
+    /// The text of this run goes to our service once it is over, under this number; or it does not.
+    pub fn goes(&self, number: Option<&str>) {
+        let Some(at) = self.folder().map(|f| f.join(GOES)) else { return };
+        let _ = match number { Some(n) => std::fs::write(at, n), None => std::fs::remove_file(at) };
+    }
+    /// No run there is goes any more.
+    pub fn none_goes(&self) { for r in self.0.iter().flat_map(|d| runs(&d.all)) { let _ = std::fs::remove_file(r.join(GOES)); } }
+    /// The newest run that is over and has still to go, of this installation.
+    pub fn past(&self, number: &str) -> Option<Past> {
+        let d = self.0.as_ref()?;
+        let run = runs(&d.all).into_iter().rev().find(|r| *r != d.own && std::fs::read_to_string(r.join(GOES)).is_ok_and(|n| n == number) && !(r.join(LOG).is_file() && machine::appended(&r.join(LOG))))?;
+        Some(Past { name: name(&run), way: d.routes.join(name(&run)), run })
+    }
+
     /// From now on what makes the program end by itself is written down too.
     pub fn guard(&self) {
         let (me, before) = (self.clone(), std::panic::take_hook());
         std::panic::set_hook(Box::new(move |i| {
             let what = i.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| i.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
-            me.say(|| format!("PANIC in {}: {what}, at {}", std::thread::current().name().unwrap_or("a thread"), i.location().map(|l| l.to_string()).unwrap_or_default()));
+            me.say(|| format!("PANIC in {}: {what}, at {}", std::thread::current().name().unwrap_or("a thread"), i.location().map(|l| source(&l.to_string()).to_string()).unwrap_or_default()));
             // The thread that writes cannot wait for itself.
             if std::thread::current().name() != Some(WRITER) { me.flush(); }
             before(i);
@@ -185,6 +203,24 @@ impl Journal {
 
 /// Its name is its beginning; each log file, and the route pictures apart, the oldest first.
 pub struct Run { pub name: String, pub files: Vec<(String, PathBuf)>, pub size: u64, pub scenes: Vec<(String, PathBuf)> }
+/// A run that is over, and the folder with the player's way in it.
+pub struct Past { pub name: String, run: PathBuf, way: PathBuf }
+impl Past {
+    /// What goes: its text. What he shares stands on the lists under the id that it has in the log, so here each such id is another
+    /// word, the same in the whole run, made with a number that nobody keeps.
+    pub fn text(&self) -> Result<BTreeMap<&'static str, String>, String> {
+        let salt = crate::seal::random()?;
+        let mut all = BTreeMap::new();
+        for (n, at) in [(LOG, &self.run), (BEFORE_IT, &self.run), (KEPT_FILE, &self.run), (route::FILE, &self.way)] {
+            let Some(b) = [at.join(n), at.join(format!("{n}{PACKED}"))].iter().find_map(|f| read(f).ok()) else { continue };
+            // Which places the map had is no id of his.
+            all.insert(n, String::from_utf8_lossy(&b).split_inclusive('\n').map(|l| if n == route::FILE && l.split(' ').nth(1) == Some("places") { l.into() } else { nameless(l, &salt) }).collect());
+        }
+        Ok(all)
+    }
+    /// It has gone, or never will.
+    pub fn done(&self) { let _ = std::fs::remove_file(self.run.join(GOES)); }
+}
 /// This moment as it stands before a line of a log, by a clock so many milliseconds ahead of Greenwich.
 pub fn stamp(ahead: i64, at: u64) -> String { Clock(ahead).line(at) }
 /// This moment, as folders and files are named.
@@ -281,6 +317,93 @@ pub fn owned(v: Value) -> Value {
     }
 }
 
+/// The same for a page's or a plugin's JSON: what is no id or number stands there as `HIDDEN`.
+pub fn ids(v: Value) -> Value {
+    match v {
+        Value::String(s) => id(&s).into(),
+        Value::Array(l) => l.into_iter().map(ids).collect(),
+        Value::Object(o) => o.into_iter().map(|(k, v)| (id(&k), ids(v))).collect(),
+        v => v,
+    }
+}
+/// Its beginning; half an id at the end would no longer be known as one.
+pub fn cut(t: &str, letters: usize) -> &str {
+    let Some((at, next)) = t.char_indices().nth(letters) else { return t };
+    if next.is_ascii_hexdigit() { t[..at].trim_end_matches(|c: char| c.is_ascii_hexdigit()) } else { &t[..at] }
+}
+/// Each id by which something of his is known, as another word.
+fn nameless(t: &str, salt: &[u8]) -> String {
+    let b = t.as_bytes();
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    while i < b.len() {
+        let long = b[i..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+        // Behind a point it is the rest of a number.
+        if (16..=32).contains(&long) && b[i..i + long].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && (i == 0 || b[i - 1] != b'.') {
+            out.push_str(&t[from..i]);
+            out.push('~');
+            out.push_str(&crate::seal::hex(&Sha256::new().chain_update(salt).chain_update(&b[i..i + long]).finalize()[..4]));
+            from = i + long;
+        }
+        i += long.max(1);
+    }
+    out + &t[from..]
+}
+/// Without addresses in a network: the system's words for what went wrong may tell his own.
+pub fn unaddressed(t: &str) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let of = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    // `126.0.0.0` is how a browser writes its version.
+    let v4 = |a: Ipv4Addr| a.octets()[1..] != [0; 3];
+    let is = |w: &str| w.parse::<Ipv4Addr>().is_ok_and(v4) || w.parse::<SocketAddr>().is_ok_and(|a| match a.ip() { IpAddr::V4(a) => v4(a), _ => true }) || w.bytes().any(|b| b.is_ascii_hexdigit()) && w.parse::<Ipv6Addr>().is_ok()
+        || w.len() == 17 && w.split(':').count() == 6 && w.split(':').all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (mut out, mut rest) = (String::new(), t);
+    while let Some(at) = rest.find(of) {
+        let long = rest[at..].find(|c: char| !of(c)).unwrap_or(rest.len() - at);
+        let (word, after) = (&rest[at..at + long], &rest[at + long..]);
+        out.push_str(&rest[..at]);
+        // What belongs to the sentence around it stays.
+        let short = word.trim_end_matches('.');
+        let found = [short, short.trim_end_matches(':'), short.trim_start_matches(':')].into_iter().find(|w| is(w));
+        let alone = !out.ends_with(|c: char| c.is_ascii_alphanumeric()) && !after.starts_with(|c: char| c.is_ascii_alphanumeric());
+        rest = after;
+        match found.filter(|_| alone) {
+            Some(w) => {
+                out.push_str(&word.replacen(w, "<address>", 1));
+                // By which of his cards.
+                if let Some(r) = after.strip_prefix('%') { rest = r.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'); }
+            }
+            None => out.push_str(word),
+        }
+    }
+    out + rest
+}
+/// Without places on his disk or on another PC: each folder there may be a name. A path ends where none can go on, so more may go with it.
+/// What lies with the program stands behind `<buoy>` or `<program>` by now, and stays.
+fn unplaced(t: &str) -> String {
+    const ROOTS: [&str; 9] = ["/storage/", "/sdcard", "/data/", "/mnt/", "/home/", "/Users/", "/media/", "content://", "file://"];
+    const USER: &str = "<user>";
+    let t = t.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
+    let (b, mut out, mut at) = (t.as_bytes(), String::new(), 0);
+    while let Some(c) = t[at..].chars().next() {
+        let rest = &t[at..];
+        let before = out.chars().next_back();
+        let behind = |more: &str| before.is_some_and(|c| c.is_ascii_alphanumeric() || more.contains(c));
+        let slash = |i: usize| b.get(at + i).is_some_and(|c| b"\\/".contains(c));
+        let drive = c.is_ascii_alphabetic() && b.get(at + 1) == Some(&b':') && slash(2) && !behind("");
+        let other = rest.starts_with(r"\\") && rest.trim_start_matches('\\').starts_with(|c: char| c.is_alphanumeric()) && !behind(">:\\/");
+        let root = ROOTS.iter().any(|r| rest.starts_with(r)) && !behind(">._-~/");
+        let user = rest.starts_with(USER) && slash(USER.len());
+        if !(drive || other || root || user) { out.push(c); at += c.len_utf8(); continue; }
+        out.push_str(if user { USER } else { "<path>" });
+        at += if user { USER.len() } else { 2 };
+        // A colon is the end of it, unless another path begins there.
+        while let Some(c) = t[at..].chars().next().filter(|c| !"*?\"<>|\r\n".contains(*c) && (*c != ':' || b.get(at + 1).is_some_and(|c| b"\\/".contains(c)))) { at += c.len_utf8(); }
+    }
+    out
+}
+/// Where in a source a mistake was: of a library only its own folder, not where it lay on the PC that built this.
+fn source(at: &str) -> &str { at.split_once("index.crates.io-").and_then(|r| r.1.split_once(['/', '\\'])).map_or(at, |r| r.1) }
+
 /// Each with what stands for it, the longest first.
 #[derive(Clone)]
 struct Clean(Vec<(String, &'static str)>);
@@ -299,9 +422,13 @@ impl Clean {
         self.0.push((what, is));
         self.0.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     }
+    /// Folders first: what lies in another one goes as a whole, and a name in it with it.
     fn of(&self, text: &str) -> String {
-        let mut t = text.to_string();
-        for (what, is) in &self.0 {
+        let folder = |is: &str| ["<buoy>", "<program>", "<user>"].contains(&is);
+        self.put(unaddressed(&unplaced(&self.put(text.into(), folder))), |is| !folder(is))
+    }
+    fn put(&self, mut t: String, which: impl Fn(&str) -> bool) -> String {
+        for (what, is) in self.0.iter().filter(|a| which(a.1)) {
             // As long as before, so that places in it stay the same.
             let (small, what) = (t.to_ascii_lowercase(), what.to_ascii_lowercase());
             if !small.contains(&what) { continue; }
@@ -418,8 +545,8 @@ impl Writer {
     }
     fn more(&mut self, s: Same) {
         if s.times == 0 { return; }
-        let short: String = s.text.lines().next().unwrap_or_default().chars().take(60).collect();
-        self.line(s.to, &s.who, &format!("{} times more in {:.0} s: {short}", s.times, s.to.saturating_sub(s.from) as f64 / 1000.0));
+        let text = self.clean.of(s.text.lines().next().unwrap_or_default());
+        self.line(s.to, &s.who, &format!("{} times more in {:.0} s: {}", s.times, s.to.saturating_sub(s.from) as f64 / 1000.0, cut(&text, 60)));
     }
     fn data(&self) -> Option<&Path> { self.own.parent()?.parent() }
     fn add(&self, file: &str, text: &str) -> std::io::Result<()> { File::options().create(true).append(true).open(self.own.join(file))?.write_all(text.as_bytes()) }
@@ -431,7 +558,7 @@ impl Writer {
     }
     fn line(&mut self, at: u64, who: &str, text: &str) {
         let text = self.clean.of(text);
-        let short: String = text.chars().take(LONG).collect();
+        let short = cut(&text, LONG);
         let more = if short.len() < text.len() { format!(" … ({} letters)", text.chars().count()) } else { String::new() };
         // A second line is part of the first.
         let short = short.trim_end().replace('\r', "").replace('\n', "\n    ");
@@ -622,11 +749,65 @@ mod tests {
         let f = folder("clean");
         let j = Journal::begin(&f, Path::new("D:\\Games\\Buoy")).unwrap();
         let (user, name) = (std::env::var("USERPROFILE").unwrap(), std::env::var("USERNAME").unwrap());
-        j.say(|| format!("d:/games/buoy/data/x, D:\\\\Games\\\\Buoy\\\\y, {user}\\Desktop\\图.png, {}/z, {}", user.to_uppercase().replace('\\', "/"), name.to_uppercase()));
+        j.say(|| format!("d:/games/buoy/data/x, D:\\\\Games\\\\Buoy\\\\y, {user}\\Desktop\\图.png, {}/z", user.to_uppercase().replace('\\', "/")));
+        j.say(|| format!("by {}", name.to_uppercase()));
         let t = text(&j);
-        assert!(t.contains("<buoy>/data/x, <buoy>\\\\y, <user>\\Desktop\\图.png, <user>/z, <name>"), "{t}");
-        assert!(!t.to_lowercase().contains(&name.to_lowercase()) && t.starts_with(&format!("buoy {} interface ", env!("CARGO_PKG_VERSION"))), "{t}");
+        assert!(t.contains("<buoy>/data/x, <buoy>\\\\y, <user><user>\n"), "{t}");
+        assert!(t.contains("by <name>\n") && !t.to_lowercase().contains(&name.to_lowercase()) && t.starts_with(&format!("buoy {} interface ", env!("CARGO_PKG_VERSION"))), "{t}");
         j.end();
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn no_address_and_no_place_of_his_stands_in_a_line() {
+        let c = Clean::new(Path::new("D:\\Games\\Buoy"), None);
+        for (said, is) in [
+            ("failed to connect to shop.test/203.0.113.7 (port 443) from /192.168.31.20 (port 40112) after 8000ms", "failed to connect to shop.test/<address> (port 443) from /<address> (port 40112) after 8000ms"),
+            ("from /fe80:0:0:0:1a2b:3cff:fe4d:5e6f%wlan0 (port 1), [2001:db8::1]:443, 10.0.0.5:8080.", "from /<address> (port 1), [<address>]:443, <address>."),
+            ("card aa:bb:cc:dd:ee:0f", "card <address>"),
+            ("open D:\\照片\\老王 家\\a.png: not found", "open <path>: not found"), ("到 \\\\?\\C:\\x y, E:/z", "到 <path>"), (r"\\LAOWANG-PC\share\a", "<path>"),
+            ("\"content://media/external/images/12\" and /storage/emulated/0/Pictures/a.jpg: EACCES", "\"<path>\" and <path>: EACCES"),
+        ] { assert_eq!(c.of(said), is); }
+        // And what only looks like one stays.
+        for t in ["windows 10.0.26300, driver 32.0.15.7283, browser 126.0.0.0", "at src\\hub.rs:12:5, std::fs::read, 12:00:01.250", "<buoy>/data/me.json, games/data/x", "net https://a.test/data/b", "a: /b, 1.5: 2"] { assert_eq!(c.of(t), t); }
+        assert_eq!(source(r"D:\x\registry\src\index.crates.io-1949cf8c6b5b557f\wry-0.1.0\src\a.rs:3:4"), r"wry-0.1.0\src\a.rs:3:4");
+    }
+
+    /// Whatever a player is known by, said in a run, is not in what goes to the service.
+    #[test]
+    fn what_goes_tells_nobody_who_he_is() {
+        let f = folder("goes");
+        let number = "5".repeat(32);
+        let older = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        older.end();
+        let j = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        assert!(j.past(&number).is_none(), "one that an older version has written");
+        j.goes(Some(&number));
+        let (mark, pc) = ("0123456789abcdef", std::env::var("COMPUTERNAME").unwrap());
+        let long = format!("{}{mark}", "-".repeat(LONG - 9));
+        j.say(|| format!("map set marks/{mark}, 0.9876543210987654, on {pc}, from /192.168.1.7, at C:\\老王\\x.png"));
+        j.say(|| long.clone());
+        j.say(|| long.clone());
+        j.note(now_ms() + MINUTE, "p", || "later".into());
+        j.say(|| ids(serde_json::json!({ "set": "老王家", "老王": [mark, 7, "S7"] })).to_string());
+        j.visit(now_ms(), mark, "near");
+        j.visit(now_ms(), "0123456789abcdef/老王家", "left");
+        j.way(now_ms(), "places aaaaaaaaaaaaaaaa".into());
+        assert!(j.past(&number).is_none(), "it still goes on");
+        j.end();
+        let next = Journal::begin(&f, Path::new("D:\\Buoy")).unwrap();
+        next.flush();
+        assert!(next.past(&"6".repeat(32)).is_none(), "the number is another by now");
+        let run = next.past(&number).unwrap();
+        let t = run.text().unwrap();
+        assert_eq!(t.keys().copied().collect::<Vec<_>>(), [LOG, route::FILE]);
+        let all = t.values().cloned().collect::<String>();
+        for no in [mark, "0123456", "老王", "192.168", &pc] { assert!(!all.contains(no), "{no}: {all}"); }
+        assert!(all.contains("marks/~") && all.contains("0.9876543210987654") && all.contains("places aaaaaaaaaaaaaaaa") && all.contains(",7,\"S7\"]") && all.contains("visit near - ~"), "{all}");
+        assert!(!next.runs(1 << 20)[1].files.iter().any(|f| f.0 == GOES), "nor does a report say that number");
+        run.done();
+        assert!(next.past(&number).is_none());
+        next.end();
         std::fs::remove_dir_all(f).unwrap();
     }
 

@@ -1,10 +1,10 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.20"
-interface = "0.3.16"
+version = "0.2.21"
+interface = "0.3.17"
 
 needs = ["position@1", "places@1"]
-uses = ["taken@1", "known@1", "count@1", "map@1", "route@1", "ways@1", "loading@1"]
+uses = ["taken@1", "known@1", "count@1", "map@1", "photos@1", "route@1", "ways@1", "loading@1"]
 gives = ["collected@1", "led@1", "collect.leads@1"]
 awake-on = ["*:walking", "*:map"]
 
@@ -52,7 +52,21 @@ name = "指引"
 
 [[panel]]
 id = "photo"
-name = "提示"
+name = "实景提示"
+
+[[setting]]
+id = "far"
+panel = "photo"
+name = "20 米以外"
+choices = [["photo", "带照片", "photos@1"], ["text", "仅文字"], ["none", "不显示"]]
+default = "text"
+
+[[setting]]
+id = "near"
+panel = "photo"
+name = "20 米以内"
+choices = [["photo", "带照片", "photos@1"], ["text", "仅文字"], ["none", "不显示"]]
+default = "photo"
 
 [[setting]]
 id = "taken"

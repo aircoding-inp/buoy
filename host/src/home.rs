@@ -207,6 +207,8 @@ impl Take {
             }
             self.merge("origins.json", |own, more| lacks(own, more))?;
             self.merge("program.json", |own, mut more| {
+                // Turned off over there is turned off.
+                if more.get("usage").is_some_and(|u| u["off"] == true) { own.insert("usage".into(), serde_json::json!({ "off": true })); }
                 let plugins = more.get_mut("plugins").and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
                 if !plugins.is_empty() && let Some(own) = own.entry("plugins").or_insert_with(|| Map::new().into()).as_object_mut() { lacks(own, plugins); }
                 let Some(games) = more.get_mut("games").and_then(Value::as_object_mut).map(std::mem::take) else { return };

@@ -161,6 +161,7 @@ impl minimap::Game for Nikki {
         metres: &[0.331, 0.270], first: 2,
         sign: |[r, g, b]| r.min(g).min(b) >= 235,
         left: 0.0, light: minimap::light, lines: None, tint: None,
+        veil: None, sector: None,
         arrow: Arrow { shapes: &[
             Shape { parts: &[&[(0.0, -17.0), (14.3, 13.0), (0.0, 5.3), (-14.3, 13.0)]], edge: 2.8, light: |[r, g, b]| (g.min(b) - r).clamp(0, 45), points: true },
             // The pin that is there instead at times, as while she sits or after a fight.

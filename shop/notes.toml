@@ -6,6 +6,36 @@
 # with what it is `of`. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+program = "0.4.4"
+on = "pc"
+title = "Buoy 0.4.4"
+date = "2027-01-03"
+new = [
+    { of = "快速开始", text = "新增「重新收集」和「全部标为已收集」" },
+    { of = "区域", text = "大地区里可以只选几个小地区" },
+    { of = "实景提示", text = "卡片全程显示，走近换成照片和留言" },
+    { of = "设置", text = "新增「发送使用记录」，帮助改进 Buoy" },
+]
+better = [
+    { of = "位置", text = "新联邦更容易认出位置（鸣潮）" },
+]
+
+[[note]]
+program = "0.4.4"
+on = "phone"
+title = "Buoy 0.4.4"
+date = "2027-01-03"
+new = [
+    { of = "快速开始", text = "新增「重新收集」和「全部标为已收集」" },
+    { of = "区域", text = "大地区里可以只选几个小地区" },
+    { of = "实景提示", text = "卡片全程显示，走近换成照片和留言" },
+    { of = "设置", text = "新增「发送使用记录」，帮助改进 Buoy" },
+]
+better = [
+    { of = "位置", text = "新联邦更容易认出位置（鸣潮）" },
+]
+
+[[note]]
 on = "pc"
 title = "更新不了时，重新下载一次"
 date = "2027-01-02"

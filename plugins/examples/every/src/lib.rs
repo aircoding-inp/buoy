@@ -74,6 +74,7 @@ fn draw() {
     p.arrow(90.0, "arrow");
     p.key("go");
     for look in ["pick", "drop"] { p.outline(look); }
+    p.said("nowhere", 2, 0);
     p.show();
     overlay::Panel::new("q", AREA, false).show();
     overlay::hide("q");

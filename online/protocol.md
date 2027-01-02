@@ -40,6 +40,10 @@ A mark whose picture is refused is refused as a whole: the program sends it agai
 
 `/commons/walk` and `/commons/lost` are as before. A way is refused with `near` when one network has in a day brought more places that were not known there than it may: `places_net_day` in all, `places_net_near` within one square of 64 m, `finds_net_day` that no map has. That holds until the day is over, so the program does not send it again and goes on with the next; after `often` and `room` it waits and sends it again.
 
+## The text of a run
+
+`POST /commons/log` with `{"log": [{"of": <32 hex>, "run": "20270102-120000", "text": <base64 of gzip of {"log.txt": …, "log-before.txt": …, "log-kept.txt": …, "route.txt": …}>}]}`, one at a time; the answer is `{"did": [{"ok": 1}]}`, or `{"ok": 0, "why": …}` with `run`, `text`, `large`, `often` or `room`. Only these files, `log.txt` always, each beginning as the program begins it; 384 KB as it comes and 3 MB unpacked. The same run again is taken as known. Bounds are `logs_*` in `numbers.json`: of one installation a day, of one address and one network an hour, of all an hour, all together, and days.
+
 ## Against harm
 
 Here, and in `down`, a vote, a report or a change counts once for each net, and only from numbers a day old (`settled_hours`) that are not shut out; `up` and `lost` in the lists take up to 4 players of one net (`net_each`), also new ones. A thing is thanked by `up` and by `led`; where things are weighed against each other (which signs of a spot are shown, which comment stands first, which makes room when a place has `says_most`) thanks from the net of its maker do not count.
@@ -60,6 +64,7 @@ Never an address, but keyed hashes of networks (IPv4 /24, IPv6 /48). Who has bot
 - **Changes**: the number, and a hash that is another for each place, as long as they stand. One that we have put back keeps it for 30 days, also when he takes it back or all of his, but what it said only for an hour, or until he does. Other things keep none.
 - **What we have taken away or put back**: its `id`, what it was, where, when and the number, until he takes it back or all of his, for otherwise his program would put it there again by itself. Its words, picture and content go after an hour, and what others said of it after 30 days.
 - **Ways walked and moments in which somebody was lost** carry no number, and their hashes are others at each entrance: they cannot be joined with any of this.
+- **The text of a run**, for 30 days (`logs_days`): the number of the installation, which stands nowhere else here, the time at which the run began, and the day it came. No number of a player and no hash of a network.
 - **A network that is shut out**: its hash, without a number, until it opens.
 - **A number that is shut out**, until the owner lets it in; one that only waits goes when nothing of his is left, here or above.
 
@@ -100,4 +105,4 @@ It is made once a day, at 20:00 UTC, by the service itself: what 3 different net
 
 A database of an older service is laid anew by the new one at its first start, by itself and as a whole or not at all: columns that are missing come, and of each map what the owner sees of it is made. By hand: stop the service, copy `commons.db*` from its data folder, put the new files and `numbers.json` there, start it. An older service does not read the accounts of a newer database, so the way back is the copy.
 
-nginx: the lines for `/commons/write`, `walk` and `lost` take away `X-Who` and `X-Net`; the server block needs `ssl_client_certificate` and `ssl_verify_client on` with a certificate of our own, which is given to Cloudflare first.
+nginx: the lines for `/commons/write`, `walk`, `lost` and `log` take away `X-Who` and `X-Net`; the server block needs `ssl_client_certificate` and `ssl_verify_client on` with a certificate of our own, which is given to Cloudflare first.
