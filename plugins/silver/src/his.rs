@@ -20,6 +20,14 @@ impl His {
     }
     /// Nobody knows who plays.
     pub fn open(&self) -> bool { self.since.is_some() }
+    /// Toggle quick-skip mode on both active and pending account state.
+    pub fn set_quick_skip(&mut self, on: bool) {
+        self.signs.set_quick_skip(on);
+        if let Some(s) = &mut self.since {
+            s.signs.set_quick_skip(on);
+            s.before.0.set_quick_skip(on);
+        }
+    }
     /// The list of places came anew: only where there was no sign is still known.
     pub fn places(&mut self, read: impl Fn(&BTreeSet<String>) -> Signs) {
         self.signs = read(self.since.as_ref().map_or(&self.signs.empty, |s| &s.before.0.empty));

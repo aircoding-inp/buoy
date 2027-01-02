@@ -114,3 +114,8 @@ list = "photos.txt"
 
 [lines]
 taken = "宝箱、邮筒、包裹和 4 种解谜"
+
+[[setting]]
+id = "quick_skip"
+name = "小地图无图标自动跳过"
+default = false

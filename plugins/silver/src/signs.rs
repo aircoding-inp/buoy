@@ -40,6 +40,10 @@ const CROWDED: f64 = 4.0;
 /// How often a place has to look alike, and for how long.
 const LEFT: u32 = 3;
 const TAKEN: (u32, u64) = (6, 1200);
+/// Quick-skip: 3-frame / 400ms confirmation with no fixed minimum distance gate.
+const QUICK_TAKEN: (u32, u64) = (3, 400);
+/// Pixels from the player within which his golden arrow (radius ~19px) can touch the ±ROUND sampling box.
+const UNDER_ARROW: f64 = 30.0;
 pub const EVERY_MS: u64 = 200;
 /// Seen with a sign at two places or more, in our recordings and in what players have sent. What the game shows is the same for everybody:
 /// who has taken nearly all of a kind would never see two of them. Of each of these players have also seen a sign go once it was taken: in 82
@@ -47,12 +51,12 @@ pub const EVERY_MS: u64 = 200;
 const SHOWN: [&str; 12] = ["chest_white", "chest_white inside", "Chest_Medium", "chest_sky", "chest_gold", "chest_safe inside", "MailBox", "explore_LostPackage", "explore_grid", "explore_scene", "explore_repair", "explore_wallgame"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Look { Sign, Free, Unclear }
+pub enum Look { Sign, Disc, Free, Unclear }
 #[derive(Clone, Copy, PartialEq)]
-enum Sign { Badge, Card }
+enum Sign { Badge, Card, Red, Grid }
 
 #[derive(Clone)]
-struct Place { id: String, kind: String, sign: Sign, x: f64, y: f64, crowded: bool, opened_by: Option<String> }
+struct Place { id: String, kind: String, sign: Sign, x: f64, y: f64, crowded: bool, opened_by: Option<String>, opened_by_idx: Option<usize> }
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Is { #[default] Unknown, Left, Free }
 #[derive(Clone, Copy, Default)]
@@ -77,6 +81,9 @@ pub struct Signs {
     pub empty: BTreeSet<String>,
     /// For the log: why places that he was at and has left are not taken. `why`: what was said of each last.
     pub held: Vec<String>, why: BTreeMap<usize, String>,
+    /// Opt-in aggressive minimap auto-skip mode: removes cold-start and distance gates, tracks explore_grid yellow discs,
+    /// and tolerates blue water, far sunlit pavement, and adjacent black-and-white shop icons.
+    quick_skip: bool,
 }
 
 /// The game shows nothing for paintings, papers, plants, dangers, rumours, suspicious areas and locked doors, and nobody has seen any for tasks and talks; what stands at a pin stays once he
@@ -84,6 +91,8 @@ pub struct Signs {
 fn sign(kind: &str) -> Option<Sign> {
     match kind {
         "explore_LostPackage" => Some(Sign::Card),
+        "explore_boss" => Some(Sign::Red),
+        "explore_grid" => Some(Sign::Grid),
         k if ["explore_danger", "explore_rumor", "explore_suspect", "explore_doorlock", "explore_pin"].contains(&k) => None,
         k if ["chest", "Chest", "MailBox", "explore"].iter().any(|s| k.starts_with(s)) => Some(Sign::Badge),
         _ => None,
@@ -103,11 +112,13 @@ impl Signs {
             let (Some(sign), Some(x), Some(y)) = (sign(&t(p, "kind")), p["x"].as_f64(), p["y"].as_f64()) else { continue };
             let inside = p["by"].is_string() || rooms.contains(&t(p, "area")) || indoors.contains(&t(p, "id"));
             let id = t(p, "id");
-            s.places.push(Place { kind: t(p, "kind") + if inside { " inside" } else { "" }, sign, x, y, crowded: false, opened_by: opened.get(id.as_str()).cloned(), id });
+            s.places.push(Place { kind: t(p, "kind") + if inside { " inside" } else { "" }, sign, x, y, crowded: false, opened_by: opened.get(id.as_str()).cloned(), opened_by_idx: None, id });
         }
+        let by_id: BTreeMap<String, usize> = s.places.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
         for i in 0..s.places.len() {
             let (x, y) = (s.places[i].x, s.places[i].y);
             s.places[i].crowded = s.places.iter().enumerate().any(|(j, o)| i != j && buoy::far(o.x - x, o.y - y) < CROWDED);
+            s.places[i].opened_by_idx = s.places[i].opened_by.as_deref().and_then(|id| by_id.get(id).copied());
         }
         s.empty = empty.as_array().into_iter().flatten().filter_map(|i| Some(i.as_str()?.to_string())).collect();
         s.states = vec![State::default(); s.places.len()];
@@ -117,8 +128,10 @@ impl Signs {
         s
     }
 
+    pub fn set_quick_skip(&mut self, on: bool) { self.quick_skip = on; }
+
     /// The same places, and nothing seen of them; but which kinds the game shows is the same for everybody.
-    pub fn blank(&self) -> Signs { Signs { places: self.places.clone(), states: vec![State::default(); self.places.len()], shown: self.shown.clone(), ..Signs::default() } }
+    pub fn blank(&self) -> Signs { Signs { places: self.places.clone(), states: vec![State::default(); self.places.len()], shown: self.shown.clone(), quick_skip: self.quick_skip, ..Signs::default() } }
     /// These had no sign on another day.
     pub fn add(&mut self, mut empty: BTreeSet<String>) {
         for (p, _) in self.places.iter().zip(&self.states).filter(|(_, s)| s.is == Is::Left) { empty.remove(&p.id); }
@@ -134,7 +147,7 @@ impl Signs {
             let p = &self.places[i];
             let (dx, dy) = turned(((p.x - x) / sight, (p.y - y) / sight), -turn);
             let away = buoy::far(dx, dy);
-            let puzzle = p.kind.starts_with("explore") && p.sign == Sign::Badge;
+            let puzzle = p.kind.starts_with("explore") && matches!(p.sign, Sign::Badge | Sign::Grid);
             if away < PUZZLE.0 { self.states[i].close = true; } else if away > PUZZLE.1 { self.states[i].close = false; }
             let s = &mut self.states[i];
             let there = if puzzle { away < PUZZLE.0 } else { away * sight <= THERE };
@@ -147,23 +160,34 @@ impl Signs {
                 new |= std::mem::take(&mut s.here);
                 continue;
             }
-            let look = look(px, light, ((middle.0 + dx).round() as i32, (middle.1 + dy).round() as i32), p.sign);
+            let look = look(px, light, ((middle.0 + dx).round() as i32, (middle.1 + dy).round() as i32), p.sign, away, self.quick_skip);
             let shown = self.shown.get(&p.kind);
-            // Close to a puzzle its sign is gone; of the others it is seen whether that is so.
+            // Close to a puzzle its sign is gone; in quick_skip mode, remove the distance lock so finished puzzles
+            // advance immediately (while explore_grid's yellow disc holds Sign::Grid as Look::Disc until solved).
             let most = if SHOWN.contains(&p.kind.as_str()) && !p.kind.ends_with(" inside") { SURE } else { USUAL };
-            let least = if !puzzle { shown.map_or(most, |s| s.near - MARGIN).clamp(NEAR, most) } else if self.states[i].close { PUZZLE.1 } else { PUZZLE.0 };
-            let n = match look { Look::Sign => 0, Look::Free if away >= least => 1, Look::Free => 2, Look::Unclear => 3 };
+            let least = if self.quick_skip { 0.0 } else if !puzzle { shown.map_or(most, |s| s.near - MARGIN).clamp(NEAR, most) } else if self.states[i].close { PUZZLE.1 } else { PUZZLE.0 };
+            let n = match look { Look::Sign | Look::Disc => 0, Look::Free if away >= least => 1, Look::Free => 2, Look::Unclear => 3 };
             let s = &mut self.states[i];
             if away >= NEAR { s.visit.looks[n] += 1; if n < 3 { s.visit.last = Some(n); } }
-            let free = match n { 0 if !p.crowded => false, 1 => true, _ => continue };
+            let free = match look { Look::Disc => false, Look::Sign if !p.crowded => false, Look::Free if away >= least => true, _ => continue };
+            // While a parent puzzle is still active/unsolved, any reward chest it opens has not spawned yet; do not pre-mark it free.
+            if self.quick_skip && free && p.opened_by_idx.is_some_and(|j| self.states[j].is == Is::Left) {
+                self.states[i].look = 0;
+                continue;
+            }
+            let just_opened = p.opened_by_idx.is_some_and(|j| self.states[j].done);
+            let s = &mut self.states[i];
             if s.look == 0 || s.free != free { (s.look, s.free, s.since) = (0, free, now); }
             s.look = (s.look + 1).min(1000);
             if !free { s.sign = now; }
-            let is = match free { true if s.look >= TAKEN.0 && now >= s.since + TAKEN.1 => Is::Free, false if s.look >= LEFT => Is::Left, _ => continue };
+            let (taken_n, taken_ms) = if self.quick_skip && !just_opened { QUICK_TAKEN } else { TAKEN };
+            let is = match free { true if s.look >= taken_n && now >= s.since + taken_ms => Is::Free, false if s.look >= LEFT => Is::Left, _ => continue };
             let s = *s;
             if s.is == is && s.here == (is == Is::Left) { if !free { self.off = None; } } else {
-                let together = |o: &State| o.here && o.free && o.look >= LEFT && o.since.abs_diff(s.since) <= TOGETHER_MS;
-                let went = || s.here && (!s.there && s.since <= s.sign + TOGETHER_MS || self.states.iter().enumerate().any(|(j, o)| i != j && together(o)));
+                let min_other = if self.quick_skip { QUICK_TAKEN.0 - 1 } else { LEFT };
+                let together = |o: &State| o.here && o.free && o.look >= min_other && o.since.abs_diff(s.since) <= TOGETHER_MS;
+                let single_far_vanish = !self.quick_skip && !s.there && s.since <= s.sign + TOGETHER_MS;
+                let went = || s.here && (single_far_vanish || self.states.iter().enumerate().any(|(j, o)| i != j && together(o)));
                 self.off = if is == Is::Left { None } else { self.off.or_else(|| went().then_some(i)) };
                 let known = self.off.is_none();
                 if !known && s.is == Is::Unknown { continue; }
@@ -181,7 +205,23 @@ impl Signs {
                 if away < k.near - 1.0 { k.near = away; }
             }
         }
-        if self.sure() { for (p, s) in self.places.iter().zip(&self.states) { if s.is == Is::Free && !self.empty.contains(&p.id) { self.empty.insert(p.id.clone()); new = true; } } }
+        if self.quick_skip {
+            for i in 0..self.places.len() {
+                if self.places[i].opened_by_idx.is_some_and(|j| self.states[j].is == Is::Left) {
+                    if self.states[i].is == Is::Free {
+                        self.states[i].is = Is::Unknown;
+                        self.states[i].look = 0;
+                        new = true;
+                    }
+                    if self.empty.remove(&self.places[i].id) { new = true; }
+                }
+            }
+        }
+        if self.sure() || (self.quick_skip && self.off.is_none()) {
+            for (p, s) in self.places.iter().zip(&self.states) {
+                if s.is == Is::Free && !self.empty.contains(&p.id) { self.empty.insert(p.id.clone()); new = true; }
+            }
+        }
         self.tell(gone);
         Some(new)
     }
@@ -227,10 +267,14 @@ impl Signs {
         json!({ "left": left, "taken": self.taken() })
     }
     pub fn taken(&self) -> BTreeSet<&str> {
-        // They may have been off from the start: while none was seen, none missing says nothing but what was known before.
-        let empty = |i: &usize| { let is = self.states[*i].is; is == Is::Free && self.any || is != Is::Left && self.empty.contains(&self.places[*i].id) };
+        // They may have been off from the start: while none was seen, none missing says nothing unless quick_skip is enabled.
+        let empty = |i: &usize| {
+            let is = self.states[*i].is;
+            let free_ok = if self.quick_skip { self.off.is_none() } else { self.any };
+            is == Is::Free && free_ok || is != Is::Left && self.empty.contains(&self.places[*i].id)
+        };
         let mut taken: BTreeMap<&str, Option<&str>> = (0..self.places.len()).filter(empty).map(|i| (&self.places[i], self.states[i].done))
-            .filter(|(p, done)| *done || self.shows(&p.kind)).map(|(p, done)| (p.id.as_str(), p.opened_by.as_deref().filter(|_| !done))).collect();
+            .filter(|(p, done)| self.quick_skip || *done || self.shows(&p.kind)).map(|(p, done)| (p.id.as_str(), p.opened_by.as_deref().filter(|_| !done))).collect();
         let done: BTreeSet<&str> = taken.keys().copied().collect();
         taken.retain(|_, by| by.is_none_or(|b| done.contains(b)));
         taken.into_keys().collect()
@@ -249,27 +293,56 @@ fn light(px: &[u8], (x, y): (f64, f64)) -> Option<i32> {
     (bright >= ARROW.1).then(|| (ARROW.0 * 256 / bright).max(256))
 }
 
-fn look(px: &[u8], light: i32, (x, y): (i32, i32), sign: Sign) -> Look {
+fn look(px: &[u8], light: i32, (x, y): (i32, i32), sign: Sign, away: f64, quick_skip: bool) -> Look {
     let side = SIDE as i32;
     if x < WIDE || y < WIDE || x + WIDE >= side || y + WIDE >= side { return Look::Unclear; }
-    let (mut blue, mut white, mut cyan, mut gold, mut at, mut n) = (0, 0, 0, 0, (0, 0), 0);
+    let (mut blue, mut white, mut cyan, mut gold, mut dark_red, mut amber, mut at, mut n) = (0, 0, 0, 0, 0, 0, (0, 0), 0);
     for (dx, dy) in (-WIDE..=WIDE).flat_map(|dy| (-WIDE..=WIDE).map(move |dx| (dx, dy))) {
         let i = (((y + dy) * side + x + dx) * 4) as usize;
         let [r, g, b] = [0, 1, 2].map(|c| (px[i + c] as i32 * light >> 8).min(255));
         let is_blue = b - r >= 30 && (95..=215).contains(&b) && b >= g + 12 && r <= 130;
         let is_white = r.min(g).min(b) >= 205;
-        if is_blue || is_white { (at, n) = ((at.0 + dx, at.1 + dy), n + 1); }
+        let is_dark_red = r >= 55 && r - g >= 15 && r - b >= 15;
+        let belongs = match sign { Sign::Red => is_white || is_dark_red, _ => is_blue || is_white };
+        if belongs { (at, n) = ((at.0 + dx, at.1 + dy), n + 1); }
         if dx.abs().max(dy.abs()) > ROUND { continue; }
         blue += is_blue as i32;
         white += is_white as i32;
         cyan += (b >= 170 && b - r >= 50) as i32;
         gold += (r >= 190 && g >= 165 && r - b >= 32) as i32;
+        dark_red += is_dark_red as i32;
+        // Translucent amber/yellow disc shown when entering an explore_grid area (brightness-scaled so dark shadowed discs also match).
+        amber += ((6..=35).contains(&(r - g)) && r - b >= 30 && g - b >= 20 && (r - b) * 100 >= 31 * r.max(1) && (g - b) * 100 >= 22 * g.max(1)) as i32;
     }
     let part = |n: i32| n as f32 / ((2 * ROUND + 1) * (2 * ROUND + 1)) as f32;
-    if part(white) < 0.01 && part(blue) < 0.03 && part(cyan) < 0.01 && part(gold) < 0.05 { return Look::Free; }
+    // White-and-red combat/boss icons (wolf head, demon skull) carry both white diamond and crimson/burgundy pixels.
+    let red_white_icon = part(white) >= 0.06 && part(dark_red) >= 0.08;
+    let yellow_disc = part(amber) >= 0.65;
+    let gold_ok = !quick_skip || away >= UNDER_ARROW || part(gold) < 0.05;
+    let blue_ok = part(blue) < 0.02 || (part(white) < 0.01 && part(blue) < 0.12);
+    let is_free = if quick_skip {
+        match sign {
+            // Blue badges cannot exist without blue; allow adjacent black-and-white shop/vortex icons (<45% white, 0% blue) and pure blue water without white, while blocking red-and-white combat icons.
+            Sign::Badge => part(white) < 0.45 && blue_ok && part(cyan) < 0.02 && gold_ok && !red_white_icon,
+            // Power grid switches from blue lightbulb to an amber yellow disc on entry; only free once both icon and yellow disc are gone.
+            Sign::Grid => !yellow_disc && part(white) < 0.45 && blue_ok && part(cyan) < 0.02 && gold_ok && !red_white_icon,
+            // LostPackage is a pure white square card (zero blue); allow blue fountain water when white is absent.
+            Sign::Card => part(white) < 0.08 && part(blue) < 0.12 && part(cyan) < 0.02 && gold_ok,
+            // Red-and-white boss diamond always has a white diamond background; without white (<4%) it is gone.
+            Sign::Red => part(white) < 0.04 && blue_ok && part(cyan) < 0.02 && gold_ok && !red_white_icon,
+        }
+    } else {
+        part(white) < 0.01 && part(blue) < 0.03 && part(cyan) < 0.01 && part(gold) < 0.05 && !red_white_icon
+    };
+    if is_free { return Look::Free; }
+    if quick_skip && sign == Sign::Grid && yellow_disc && part(cyan) < 0.09 { return Look::Disc; }
     // A sign lies right on its place; one of something else that reaches in does not. Signs of tasks are cyan and white.
     let right = at.0.abs().max(at.1.abs()) <= 3 * n;
-    let like = match sign { Sign::Badge => part(blue) >= 0.08 && part(white) >= 0.08, Sign::Card => part(white) >= 0.15 && part(blue) < 0.05 };
+    let like = match sign {
+        Sign::Badge | Sign::Grid => part(blue) >= 0.08 && part(white) >= 0.08,
+        Sign::Card => part(white) >= 0.15 && part(blue) < 0.05,
+        Sign::Red => part(white) >= 0.08 && part(dark_red) >= 0.10 && part(blue) < 0.05,
+    };
     if right && like && part(cyan) < 0.09 { Look::Sign } else { Look::Unclear }
 }
 
@@ -615,5 +688,190 @@ mod tests {
         w.signs[0] = (30.0, 0.0, false);
         w.at(0.0, 20);
         assert_eq!(w.told(), (texts(&["L"]), vec![]));
+    }
+
+    #[test]
+    fn quick_skip_marks_close_non_puzzle_without_cold_start_and_arrow_protects_underfoot() {
+        let places = json!([
+            chest("UNDER", 0.0),
+            chest("CLOSE", 6.4),
+            { "id": "IN", "kind": "chest_white", "chart": "surface", "by": "door", "x": 16.0, "y": 0.0 }
+        ]);
+        let mut w = Walk::new(places, json!({}));
+        w.s.set_quick_skip(true);
+        w.at(0.0, 2);
+        assert_eq!(w.told().1, texts(&[]), "needs 3 frames / 400ms");
+        w.at(0.0, 1);
+        assert_eq!(w.told().1, texts(&["CLOSE", "IN"]));
+    }
+
+    #[test]
+    fn quick_skip_marks_already_solved_puzzle_and_chest_close_up() {
+        let places = json!([
+            { "id": "P", "kind": "explore_grid", "chart": "surface", "x": 18.0, "y": 0.0, "opens": ["A"] },
+            { "id": "A", "kind": "Chest_Medium", "chart": "surface", "x": 18.3, "y": 0.0 }
+        ]);
+        let mut w = Walk::new(places, json!({}));
+        w.s.set_quick_skip(true);
+        w.at(0.0, 2);
+        assert_eq!(w.told().1, texts(&[]));
+        w.at(0.0, 1);
+        assert_eq!(w.told().1, texts(&["A", "P"]));
+    }
+
+    #[test]
+    fn quick_skip_marks_finished_puzzle_close_up_without_distance_lock() {
+        let places = json!([
+            { "id": "P", "kind": "explore_scene", "chart": "surface", "x": 30.0, "y": 0.0, "opens": ["A"] },
+            { "id": "A", "kind": "chest_white", "chart": "surface", "x": 24.0, "y": 20.0 }
+        ]);
+        let mut w = Walk::new(places, json!({}));
+        w.s.set_quick_skip(true);
+        w.signs = vec![(30.0, 0.0, true)];
+        w.at(0.0, 5);
+        assert_eq!(w.told().0, texts(&["P"]));
+        w.signs.clear();
+        w.at(12.0, 2);
+        assert_eq!(w.told().1, texts(&[]));
+        // P finishes immediately in 3 frames; A waits for its own confirmation after P finishes so a spawning reward chest is not skipped.
+        w.at(12.0, 1);
+        assert_eq!(w.told().1, texts(&["P"]));
+        w.at(12.0, 7);
+        assert_eq!(w.told().1, texts(&["A", "P"]));
+        w.signs = vec![(30.0, 0.0, true)];
+        w.at(0.0, 3);
+        assert_eq!(w.told().0, texts(&["P"]));
+    }
+
+    #[test]
+    fn red_boss_icon_is_recognized_and_protected() {
+        let mut px = [90u8, 80, 70, 255].repeat((SIDE * SIDE) as usize);
+        let (cx, cy) = (150i32, 106i32);
+        for dy in -10i32..=-6 {
+            for dx in -4i32..=4 {
+                let i = (((cy + dy) * SIDE as i32 + (cx + dx)) * 4) as usize;
+                px[i..i + 3].copy_from_slice(&[240, 240, 240]);
+            }
+        }
+        assert_eq!(look(&px, 256, (cx, cy), Sign::Badge, 44.0, false), Look::Unclear);
+        assert_eq!(look(&px, 256, (cx, cy), Sign::Badge, 44.0, true), Look::Free);
+        assert_eq!(look(&px, 256, (cx, cy), Sign::Card, 44.0, true), Look::Unclear);
+
+        let mut boss_px = [90u8, 80, 70, 255].repeat((SIDE * SIDE) as usize);
+        for dy in -9i32..=9 {
+            for dx in -9i32..=9 {
+                let i = (((cy + dy) * SIDE as i32 + (cx + dx)) * 4) as usize;
+                let red_wolf = dx.abs() <= 5 && dy.abs() <= 5;
+                boss_px[i..i + 3].copy_from_slice(if red_wolf { &[145, 55, 55] } else { &[235, 235, 235] });
+            }
+        }
+        assert_eq!(look(&boss_px, 256, (cx, cy), Sign::Red, 44.0, false), Look::Sign);
+        assert_eq!(look(&boss_px, 256, (cx, cy), Sign::Red, 44.0, true), Look::Sign);
+        assert_eq!(look(&boss_px, 256, (cx, cy), Sign::Badge, 44.0, true), Look::Unclear);
+    }
+
+    #[test]
+    fn quick_skip_grid_stays_left_on_yellow_disc_and_finishes_when_disc_clears() {
+        let (cx, cy) = (150i32, 106i32);
+        let bare = [147u8, 138, 113, 255].repeat((SIDE * SIDE) as usize);
+        assert_eq!(look(&bare, 256, (cx, cy), Sign::Grid, 44.0, true), Look::Free);
+
+        let disc = [138u8, 118, 78, 255].repeat((SIDE * SIDE) as usize);
+        assert_eq!(look(&disc, 256, (cx, cy), Sign::Grid, 44.0, true), Look::Disc);
+        assert_eq!(look(&disc, 256, (cx, cy), Sign::Badge, 44.0, true), Look::Free);
+
+        let dark_disc = [105u8, 92, 67, 255].repeat((SIDE * SIDE) as usize);
+        assert_eq!(look(&dark_disc, 256, (cx, cy), Sign::Grid, 44.0, true), Look::Disc);
+
+        let places = json!([
+            { "id": "PG", "kind": "explore_grid", "chart": "surface", "x": 16.0, "y": 0.0, "opens": ["FC"] },
+            { "id": "FC", "kind": "Chest_Medium", "chart": "surface", "x": 18.0, "y": 0.0 }
+        ]);
+        let mut s = Signs::read(&json!({ "places": places }), &Value::Null, &Value::Null);
+        s.set_quick_skip(true);
+        let mut px_disc = [138u8, 118, 78, 255].repeat((SIDE * SIDE) as usize);
+        let mut px_bare = [147u8, 138, 113, 255].repeat((SIDE * SIDE) as usize);
+        for img in [&mut px_disc, &mut px_bare] {
+            for (x, y) in (100..112).flat_map(|y| (100..112).map(move |x| (x, y))) {
+                img[(y * SIDE as usize + x) * 4..][..3].copy_from_slice(&[247, 239, 190]);
+            }
+        }
+        let mut now = 0u64;
+        for _ in 0..8 {
+            now += EVERY_MS;
+            s.look(now, (0.0, 0.0), (106.0, 106.0), PER, 0.0, &px_disc);
+        }
+        let f = s.fact();
+        assert_eq!(f["left"], json!(["PG"]));
+        assert_eq!(f["taken"], json!([]));
+        for _ in 0..3 {
+            now += EVERY_MS;
+            s.look(now, (0.0, 0.0), (106.0, 106.0), PER, 0.0, &px_bare);
+        }
+        assert_eq!(s.fact()["taken"], json!(["PG"]));
+        for _ in 0..7 {
+            now += EVERY_MS;
+            s.look(now, (0.0, 0.0), (106.0, 106.0), PER, 0.0, &px_bare);
+        }
+        assert_eq!(s.fact()["taken"], json!(["FC", "PG"]));
+    }
+
+    #[test]
+    fn quick_skip_card_ignores_blue_water_and_far_sunlit_gold() {
+        let (cx, cy) = (150i32, 106i32);
+        let mut water = [95u8, 102, 112, 255].repeat((SIDE * SIDE) as usize);
+        for dy in -3i32..=3 {
+            for dx in -2i32..=2 {
+                let i = (((cy + dy) * SIDE as i32 + (cx + dx)) * 4) as usize;
+                water[i..i + 3].copy_from_slice(&[90, 115, 145]);
+            }
+        }
+        assert_eq!(look(&water, 256, (cx, cy), Sign::Card, 38.0, true), Look::Free);
+
+        let sunlit = [205u8, 185, 150, 255].repeat((SIDE * SIDE) as usize);
+        assert_eq!(look(&sunlit, 256, (cx, cy), Sign::Card, 35.0, true), Look::Free);
+        assert_eq!(look(&sunlit, 256, (cx, cy), Sign::Card, 15.0, true), Look::Unclear);
+        assert_eq!(look(&sunlit, 256, (cx, cy), Sign::Badge, 35.0, true), Look::Free);
+        assert_eq!(look(&sunlit, 256, (cx, cy), Sign::Badge, 15.0, true), Look::Unclear);
+
+        // Adjacent black-and-white shop/vortex icon (~34% white, 0% blue) must not block Sign::Badge.
+        let mut vortex = [90u8, 90, 95, 255].repeat((SIDE * SIDE) as usize);
+        for dy in -6i32..=6 {
+            for dx in -6i32..=6 {
+                if dx.abs().max(dy.abs()) >= 3 {
+                    let i = (((cy + dy) * SIDE as i32 + (cx + dx)) * 4) as usize;
+                    vortex[i..i + 3].copy_from_slice(&[240, 240, 240]);
+                }
+            }
+        }
+        assert_eq!(look(&vortex, 256, (cx, cy), Sign::Badge, 44.0, true), Look::Free);
+    }
+
+    #[test]
+    fn quick_skip_switched_off_requires_two_and_preserves_across_his_blank() {
+        // Single chest vanishing from >15m must not freeze quick_skip.
+        let mut w = Walk::new(json!([chest("FC", 16.8)]), json!({}));
+        w.s.set_quick_skip(true);
+        w.signs = vec![(16.8, 0.0, true)];
+        w.at(0.0, 4);
+        assert_eq!(w.told().0, texts(&["FC"]));
+        w.signs.clear();
+        w.at(0.0, 3);
+        assert!(w.s.off.is_none(), "single far vanish in quick_skip must not freeze auto-skip");
+        assert_eq!(w.told().1, texts(&["FC"]));
+
+        // Two chests vanishing simultaneously still trips self.off until a sign reappears.
+        let mut w = Walk::new(json!([chest("A", 12.0), chest("B", 24.0)]), json!({}));
+        w.s.set_quick_skip(true);
+        assert!(w.s.blank().quick_skip, "blank() must preserve quick_skip for His");
+        w.signs = vec![(12.0, 0.0, true), (24.0, 0.0, true)];
+        w.at(0.0, 5);
+        assert_eq!(w.told().0, texts(&["A", "B"]));
+        w.signs.clear();
+        w.at(0.0, 10);
+        assert_eq!(w.told().1, texts(&[]), "must pause when signs are switched off");
+        w.signs = vec![(24.0, 0.0, true)];
+        w.at(0.0, 10);
+        assert_eq!(w.told(), (texts(&["B"]), texts(&["A"])));
     }
 }
