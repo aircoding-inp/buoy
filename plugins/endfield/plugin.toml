@@ -1,6 +1,6 @@
 id = "endfield"
 name = "明日方舟：终末地"
-version = "0.1.6"
+version = "0.1.7"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "count@1", "taken@1"]
@@ -66,6 +66,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
     "https://fastly.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
     "https://raw.githubusercontent.com/Lemon-miaow/Endfield-Map-CLS/62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+    "https://buoy.inprior.com/from/github/Lemon-miaow/Endfield-Map-CLS/62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
 ]
 list = "valley.txt"
 whole = true

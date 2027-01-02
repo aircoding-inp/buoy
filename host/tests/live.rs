@@ -349,3 +349,43 @@ fn the_whole_program() {
     assert_eq!(wide(&on), 0);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// A panel that is not with the game stays where he has put it on the screen when the game's window goes elsewhere. It takes the mouse only
+/// while he arranges the panels, and where the mouse lets it go is told as the place that puts it there.
+#[test]
+fn not_with_the_game() {
+    let Some(on) = on("Buoy stage apart") else { return };
+    let mut panes = Panes::new(on.sight.clone()).unwrap();
+    let mut scene = sample::scene(Default::default(), None);
+    (scene.views, scene.marks) = (vec![], vec![]);
+    scene.panels.retain(|p| p.1.id == "small");
+    let p = scene.panels[0].1.clone();
+    let hang = buoy::draw::layout::hang(&p, SIZE);
+    // A little beside where the plugin wants it.
+    let to = [on.game.x + hang.0 as i32 + 60, on.game.y + hang.1 as i32 - 40];
+    scene.own.insert((String::new(), p.id.clone()), Own { screen: Some(to), ..Own::default() });
+    let (_, at, pushed) = Painter::new().unwrap().alone(&scene, "", &p, SIZE).unwrap();
+    let mid = POINT { x: to[0] - (hang.0 + pushed.0).round() as i32 + at.x + at.w as i32 / 2, y: to[1] - (hang.1 + pushed.1).round() as i32 + at.y + at.h as i32 / 2 };
+    let ours = || { let (mut of, hit) = (0, unsafe { WindowFromPoint(mid) }); unsafe { GetWindowThreadProcessId(hit, Some(&mut of)); } (of == std::process::id()).then_some(hit) };
+    let lies = |h: HWND| { let mut r = RECT::default(); unsafe { GetWindowRect(h, &mut r).unwrap(); } r };
+    scene.arrange = true;
+    panes.update(&scene, &on.game).unwrap();
+    pump(300);
+    let h = ours().expect("while he arranges them it takes the mouse where he has put it");
+    let there = lies(h);
+    // The game's window goes elsewhere.
+    panes.update(&scene, &Rect { x: on.game.x + 50, y: on.game.y + 30, ..on.game }).unwrap();
+    pump(100);
+    assert_eq!(lies(h), there);
+    // Taken and let go: it is told to lie as far from where it was as its window has gone with the mouse since.
+    unsafe { for m in [WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP] { SendMessageW(h, m, None, None); } }
+    let (gone, now) = (panes.moved(), lies(h));
+    assert_eq!(gone, vec![(String::new(), p.id.clone(), [to[0] + now.left - there.left, to[1] + now.top - there.top])]);
+    scene.own.insert((String::new(), p.id.clone()), Own { screen: Some(gone[0].2), ..Own::default() });
+    scene.arrange = false;
+    panes.update(&scene, &on.game).unwrap();
+    pump(100);
+    assert!(ours().is_none() || (now.left, now.top) != (there.left, there.top), "a click goes through it again");
+    assert_eq!(lies(h), now);
+    drop(on.stage);
+}

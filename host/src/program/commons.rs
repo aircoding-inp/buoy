@@ -25,10 +25,11 @@ const NONE: Duration = Duration::from_secs(3600);
 const WALKS_AT_ONCE: usize = 20;
 const WALKS_SIZE: usize = 60 << 10;
 const BACK_AT_ONCE: usize = 500;
-/// Of the times in which he was lost: so many examples a day, so many bytes a day and in one.
+/// Of the times in which he was lost: so many examples a day, so many bytes a day and in one. One has up to 63 pictures of the minimap,
+/// 16 KB each on average and 35 KB on a screen of 3840 x 2160 (814 pictures that players sent, 2027-01-02), and a third more as letters.
 const LOST_A_DAY: usize = 5;
-const LOST_BYTES: u64 = 1 << 20;
-const LOST_LARGE: u64 = 512 << 10;
+const LOST_BYTES: u64 = 8 << 20;
+const LOST_LARGE: u64 = 4 << 20;
 /// So long he has to have left the game before one goes.
 const QUIET: Duration = Duration::from_secs(60);
 /// Who he is, and what he has given in one game.

@@ -86,6 +86,7 @@
 
   "samples": ["silver", "genshin", "endfield", "wuwa", "nikki", "starrail", "nte", "promilia", "yysls"],
   "samples_enough": 10,
+  "samples_nowhere": 100,
   "samples_days": 180,
   "samples_mb": 2048,
   "samples_address_hour": 20,

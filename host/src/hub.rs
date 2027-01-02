@@ -319,6 +319,8 @@ pub struct Hub {
     /// Where the player has put panels, by plugin and panel.
     places: Store,
     own: BTreeMap<(String, String), Own>,
+    /// He arranges the panels now: those of them that are not with the game, as they were last seen, and their pictures. See `arrange`.
+    arranged: Option<(Vec<(String, Arc<Panel>)>, Pictures)>,
     screens: Vec<ScreenDef>,
     screens_next: u64,
     /// How far the game's interface keeps away from the sides, how far it may, both as parts of the height, and when to look for it again.
@@ -447,7 +449,7 @@ impl Hub {
         let (records, told_of_records) = Records::open(me)?;
         let mut hub = Hub {
             maps, records, tracks: Default::default(), gaps: Default::default(), told: Default::default(), ground: None, lay_at: None, going: None, marks: Default::default(), now, live: false, falls: BTreeMap::new(), game: Game::Gone, size: (0, 0), ours: vec![], open: BTreeSet::new(), known: BTreeSet::new(), fixed: BTreeSet::new(), times: vec![], slots: BTreeMap::new(), facts: BTreeMap::new(), player: None, lost: BTreeMap::new(), kept, places, own: BTreeMap::new(), screens: vec![], screens_next: 0, inset: 0.0, reach: 0.0, aside_next: 0, looked_on: None,
-            jobs: VecDeque::new(), fetches: VecDeque::new(), later: BTreeMap::new(), wished: BTreeMap::new(), bulk: BTreeSet::new(), fetching: BTreeSet::new(), coming: BTreeMap::new(), failed: BTreeMap::new(), spoilt: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), plays: None, keys: Given::default(), journal: Journal::default(), photo: None, view: Default::default(), shots: vec![], shot_at: None, wish: None, moments: Moments::default(), trail: Trail::default(), visits: None, whole: false, moment: None, sign: None, said: BTreeMap::new(), came: 0,
+            jobs: VecDeque::new(), fetches: VecDeque::new(), later: BTreeMap::new(), wished: BTreeMap::new(), bulk: BTreeSet::new(), fetching: BTreeSet::new(), coming: BTreeMap::new(), failed: BTreeMap::new(), spoilt: BTreeMap::new(), again: None, awaited: BTreeMap::new(), keys_taken: BTreeSet::new(), arranged: None, plays: None, keys: Given::default(), journal: Journal::default(), photo: None, view: Default::default(), shots: vec![], shot_at: None, wish: None, moments: Moments::default(), trail: Trail::default(), visits: None, whole: false, moment: None, sign: None, said: BTreeMap::new(), came: 0,
             unwritten: None, strays: vec![], mended, serial: 0, drawn: 0, map_bytes: None, weighed: 0, pictures: Arc::default(), plain: Default::default(), shown: BTreeSet::new(), reports: vec![], trace: None, options,
         };
         for t in [told, told_too].into_iter().flatten().chain(told_of_maps).chain(told_of_records) { hub.report("", &t); }
@@ -460,6 +462,8 @@ impl Hub {
         hub.give_route();
         hub.give_ways();
         hub.own = hub.places.iter().filter_map(|(n, v)| Some((n.split_once('/').map(|(p, i)| (p.to_string(), i.to_string()))?, serde_json::from_slice::<Own>(v).ok()?.sane()))).collect();
+        // A phone's screen is the game.
+        if hub.options.phone { for o in hub.own.values_mut() { o.screen = None; } }
         for (name, v) in hub.kept.iter() {
             let Ok((by, at, payload)) = serde_json::from_slice::<(String, u64, String)>(v) else { continue };
             hub.serial += 1;
@@ -562,7 +566,8 @@ impl Hub {
         let (size, lost, journal) = (self.size, self.trail.lost(), self.journal.clone());
         let Some(shot) = self.unnamed(shot) else { return Ok(()) };
         // Who sleeps looks at nothing: what he gives then may be of a menu.
-        if self.giver("position@1") == Some(&*me.id) && self.slots.get(&*me.id).is_some_and(|s| s.awake) { let e = self.gaps.picture(now, &shot); self.gap(e); }
+        // Nor is a place that is missing while the map still comes an example of one that was not recognised.
+        if self.giver("position@1") == Some(&*me.id) && self.slots.get(&*me.id).is_some_and(|s| s.awake) && !self.facts.contains_key("loading@1") { let e = self.gaps.picture(now, &shot); self.gap(e); }
         if !self.logs() { return Ok(()); }
         let Some(s) = self.slot(me) else { return Ok(()) };
         s.gave = Some((now, shot.clone()));
@@ -860,6 +865,8 @@ impl Hub {
         // The last size stays while there is no window.
         if size.0 > 0 && size.1 > 0 { self.size = size; }
         if game == Game::Front { self.end_time(AWAY); } else { self.begin_time(AWAY); }
+        // What he arranges is shown only while he is not in the game.
+        if self.arranged.is_some() && (game == Game::Front) != (self.game == Game::Front) { self.drawn += 1; }
         self.game = game;
         self.told_all("game", || game.word().into());
         // A new one begins without any.
@@ -1026,7 +1033,7 @@ impl Hub {
     pub fn setting(&self, plugin: &str, id: &str) -> Option<&str> { self.slots.get(plugin)?.settings.get(id).map(String::as_str) }
     /// The player has moved a panel; None: back to where the plugin wants it.
     pub fn put(&mut self, plugin: &str, panel: &str, own: Option<Own>) -> Result<(), String> {
-        let own = own.map(Own::sane).filter(|o| *o != self.first());
+        let own = own.map(Own::sane).map(|o| if self.options.phone { Own { screen: None, ..o } } else { o }).filter(|o| *o != self.first());
         let bytes = own.map(|o| serde_json::to_vec(&o)).transpose().map_err(|e| e.to_string())?;
         self.places.set(&format!("{plugin}/{panel}"), bytes.as_deref())?;
         if self.places.changed() { self.note_unwritten(); }
@@ -1036,6 +1043,14 @@ impl Hub {
         Ok(())
     }
     pub fn own(&self, plugin: &str, panel: &str) -> Own { self.own.get(&(plugin.to_string(), panel.to_string())).copied().unwrap_or_else(|| self.first()) }
+    /// He arranges the panels now, or with None no longer. Given are those that are not with the game, as they are shown to him, and where
+    /// their pictures are: while he is not in the game they are on the screen all the same, and there he takes them with the mouse.
+    /// Whether that is news.
+    pub fn arrange(&mut self, loose: Option<(Vec<(String, Arc<Panel>)>, Pictures)>) -> bool {
+        let same = match (&self.arranged, &loose) { (Some(a), Some(b)) => a.0 == b.0 && a.1.keys().eq(b.1.keys()), (a, b) => a.is_none() && b.is_none() };
+        if !same { self.arranged = loose; self.drawn += 1; }
+        !same
+    }
     /// What a movable panel is until the player changes it. A phone is small: what is right on a monitor would be letters one millimetre high.
     pub fn first(&self) -> Own { Own { size: if self.options.phone { 1.5 } else { 1.0 }, ..Own::default() } }
     /// What the player presses for this key of a plugin; without a plugin, of the host itself.
@@ -1714,7 +1729,7 @@ impl Hub {
     }
     pub fn scene(&self) -> Scene {
         let skin = self.slots.values().find_map(|s| s.skin.clone()).unwrap_or_else(|| self.plain.clone());
-        let mut all = Scene { serial: self.drawn, player: self.player.clone(), skin, panels: vec![], views: vec![], marks: vec![], own: self.own.clone(), pictures: self.pictures.clone() };
+        let mut all = Scene { serial: self.drawn, player: self.player.clone(), skin, panels: vec![], views: vec![], marks: vec![], own: self.own.clone(), pictures: self.pictures.clone(), arrange: false };
         for s in self.slots.values().filter(|s| s.awake) {
             let id = s.me.id.to_string();
             // A key that does nothing is not shown, nor the words after it.
@@ -1733,6 +1748,11 @@ impl Hub {
         if let Some(says) = self.sign.as_ref().map(|s| s.1.as_str()).or_else(trouble) {
             let at = Area { origin: crate::contract::Corner::Bottom, x: -0.2, y: -0.2, w: 0.4, h: 0.08 };
             all.panels.push((String::new(), Arc::new(Panel { id: "noted".into(), at, movable: false, pieces: vec![Piece::Text(says.into(), "text")] })));
+        }
+        if let Some((loose, pictures)) = self.arranged.as_ref().filter(|_| self.game != Game::Front) {
+            all.arrange = true;
+            for (id, p) in loose { if !all.panels.iter().any(|q| q.0 == *id && q.1.id == p.id) { all.panels.push((id.clone(), p.clone())); } }
+            if !pictures.is_empty() { let mut found = (*all.pictures).clone(); for (k, v) in pictures { found.entry(k.clone()).or_insert_with(|| v.clone()); } all.pictures = Arc::new(found); }
         }
         all
     }

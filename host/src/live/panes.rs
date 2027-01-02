@@ -1,6 +1,9 @@
 //! The overlay itself: one window for each panel and each view with marks, put together by Windows from pieces that the
 //! processor has painted. Every window lets clicks through and never takes the focus. Painted is only what has changed;
 //! arrows turn and maps slide by themselves in between.
+//!
+//! A panel that is not with the game lies where the player has put it on the screen. While he arranges the panels, such a one takes the
+//! mouse and goes along with it; then clicks go through it again.
 
 use super::{Number, Sight};
 use crate::draw::layout::{Item, Spot};
@@ -9,18 +12,52 @@ use crate::draw::paint::Painter;
 use crate::motion::{Glide, Key, Seen, Under, alike, before, other, pace, short, wide};
 use crate::overlay::{Mark, Marks, Own, Panel, Piece, Scene, View, same};
 use crate::picture::{self, Rect};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::{Direct2D::Common::*, Direct2D::D2D1_ANTIALIAS_MODE_ALIASED, DirectComposition::*, Dxgi::Common::*};
+use windows::Win32::Graphics::{Direct2D::Common::*, Direct2D::D2D1_ANTIALIAS_MODE_ALIASED, DirectComposition::*, Dxgi::Common::*, Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect}};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 use windows_numerics::Matrix3x2;
 
+/// The windows that take the mouse now, the one that it holds and where in it, and those that it has let go since.
+#[derive(Default)]
+struct Hand { loose: BTreeSet<Number>, holds: Option<(Number, POINT)>, let_go: BTreeSet<Number> }
+thread_local! { static HAND: RefCell<Hand> = RefCell::default(); }
+
+/// What the mouse does on a window that takes it: the window goes along with it while the button is down. Whether that was for the hand.
+/// Nothing of the hand is held while Windows is called: it may tell the window something at once.
+fn hand(h: HWND, m: u32) -> bool {
+    let n = number(h);
+    let (loose, held) = HAND.with_borrow(|a| (a.loose.contains(&n), a.holds.filter(|o| o.0 == n).map(|o| o.1)));
+    if !loose && held.is_none() { return false; }
+    let (mut p, mut r) = (POINT::default(), RECT::default());
+    // SAFETY: plain calls on our own window, with places to write to.
+    unsafe {
+        match m {
+            WM_SETCURSOR => if let Ok(c) = LoadCursorW(None, IDC_SIZEALL) { SetCursor(Some(c)); },
+            WM_LBUTTONDOWN => if GetCursorPos(&mut p).is_ok() && GetWindowRect(h, &mut r).is_ok() {
+                HAND.with_borrow_mut(|a| a.holds = Some((n, POINT { x: p.x - r.left, y: p.y - r.top })));
+                SetCapture(h);
+            },
+            WM_MOUSEMOVE => if let Some(by) = held && GetCursorPos(&mut p).is_ok() { let _ = SetWindowPos(h, None, p.x - by.x, p.y - by.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); },
+            // Let go, or Windows has taken the mouse away.
+            _ => if held.is_some() {
+                HAND.with_borrow_mut(|a| { a.holds = None; a.let_go.insert(n); });
+                if m == WM_LBUTTONUP { let _ = ReleaseCapture(); }
+            },
+        }
+    }
+    true
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_MOUSEACTIVATE { return LRESULT(MA_NOACTIVATE as isize); }
+    if matches!(m, WM_SETCURSOR | WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED) && hand(h, m) { return LRESULT((m == WM_SETCURSOR) as isize); }
     // SAFETY: a plain call, with what Windows has just given.
     unsafe { DefWindowProcW(h, m, w, l) }
 }
@@ -39,6 +76,13 @@ struct Pane {
     drawn: Rect,
     under: Option<Under>,
     what: What,
+    /// It is not with the game: where on the screen the point lies from which it grows, and where that point is in the game's picture.
+    screen: Option<[i32; 2]>,
+    hang: (i32, i32),
+    /// The player has not fixed it where it is.
+    moves: bool,
+    /// It takes the mouse.
+    loose: bool,
 }
 enum What { Panel(PanelPane), View(ViewPane) }
 
@@ -55,6 +99,8 @@ pub struct Panes { painter: Painter, device: IDCompositionDesktopDevice, sight: 
 
 impl Drop for Pane {
     fn drop(&mut self) {
+        let n = number(self.hwnd);
+        HAND.with_borrow_mut(|a| { a.loose.remove(&n); a.let_go.remove(&n); if a.holds.is_some_and(|o| o.0 == n) { a.holds = None; } });
         // SAFETY: our own window, of this thread.
         unsafe { let _ = DestroyWindow(self.hwnd); }
         self.sight.cover(number(self.hwnd), None);
@@ -95,7 +141,7 @@ impl Panes {
                 let (target, root, visual) = (d.CreateTargetForHwnd(h, true)?, d.CreateVisual()?, d.CreateVisual()?);
                 target.SetRoot(&root)?;
                 root.AddVisual(&visual, true, None)?;
-                Ok(Pane { sight: self.sight.clone(), hwnd: h, _target: target, what: what(d, &root, &visual)?, root, visual, at: none, room: none, drawn: none, under: None })
+                Ok(Pane { sight: self.sight.clone(), hwnd: h, _target: target, what: what(d, &root, &visual)?, root, visual, at: none, room: none, drawn: none, under: None, screen: None, hang: (0, 0), moves: false, loose: false })
             })();
             if made.is_err() { let _ = DestroyWindow(h); }
             made
@@ -115,7 +161,7 @@ impl Panes {
             let key = Key { panel: true, plugin: plugin.clone(), id: p.id.clone() };
             if self.panel(&key, scene, p, &under, &new)? { keep.insert(key); }
         }
-        for p in self.all.values_mut() { p.place(game)?; }
+        for p in self.all.values_mut() { p.place(game, scene.arrange)?; }
         // SAFETY: see above.
         unsafe { self.device.Commit()?; }
         self.all.retain(|k, _| keep.contains(k));
@@ -129,6 +175,20 @@ impl Panes {
         for p in self.all.values() { unsafe { let _ = SetWindowPos(p.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); } }
         // What he reads and writes on the game lies above what is drawn there.
         super::keep_on_game();
+    }
+    /// The panels that the mouse has let go since, each with the place on the screen where it lies now.
+    pub fn moved(&mut self) -> Vec<(String, String, [i32; 2])> {
+        let gone = HAND.with_borrow_mut(|a| std::mem::take(&mut a.let_go));
+        let mut all = vec![];
+        for (k, p) in self.all.iter_mut().filter(|p| gone.contains(&number(p.1.hwnd))) {
+            let mut r = RECT::default();
+            // SAFETY: our own window, and a place to write to.
+            if unsafe { GetWindowRect(p.hwnd, &mut r) }.is_err() { continue; }
+            let to = [r.left - p.room.x + p.hang.0, r.top - p.room.y + p.hang.1];
+            (p.screen, p.at) = (Some(to), Rect { x: r.left, y: r.top, ..p.at });
+            all.push((k.plugin.clone(), k.id.clone(), to));
+        }
+        all
     }
     /// Whether all of them lie above this window: a game may have put itself on top since.
     pub fn above(&self, game: Number) -> bool {
@@ -147,13 +207,16 @@ impl Panes {
 
     /// False: there is nothing to see.
     fn panel(&mut self, key: &Key, scene: &Scene, p: &Arc<Panel>, under: &Under, new: &BTreeSet<(String, String)>) -> Result<bool> {
-        let (now, own) = (Instant::now(), scene.own(&key.plugin, p));
+        let (now, whole) = (Instant::now(), scene.own(&key.plugin, p));
+        // Where on the screen it lies is not painted: only its window goes there.
+        let (own, screen, moves) = (whole.laid(), whole.screen, !whole.locked);
         if !other(new, &key.plugin, p.images()) && let Some(pane) = self.all.get_mut(key) && pane.under.as_ref() == Some(under) && let What::Panel(w) = &mut pane.what && w.own == own && alike(&w.seen, p) {
             if !Arc::ptr_eq(&w.seen, p) {
                 let turns = p.pieces.iter().filter_map(|p| match p { Piece::Arrow(t, _) => Some(*t as f64), _ => None });
                 for (n, t) in w.needles.iter_mut().zip(turns) { n.turn(&self.device, t, now)?; }
                 w.seen = p.clone();
             }
+            (pane.screen, pane.moves) = (screen, moves);
             return Ok(true);
         }
         let laid = self.painter.lay(&key.plugin, p, under.size, &own)?;
@@ -197,6 +260,9 @@ impl Panes {
             pane.visual.SetOffsetX2((drawn.x - pane.room.x) as f32)?;
             pane.visual.SetOffsetY2((drawn.y - pane.room.y) as f32)?;
             (w.seen, w.own, pane.under) = (p.clone(), own, Some(under.clone()));
+            // The picture's edge may have pushed it: on the screen it lies where it would lie without that.
+            let hang = crate::draw::layout::hang(p, under.size);
+            (pane.screen, pane.moves, pane.hang) = (screen, moves, ((hang.0 + laid.pushed.0).round() as i32, (hang.1 + laid.pushed.1).round() as i32));
         }
         self.worked = true;
         Ok(true)
@@ -300,10 +366,31 @@ impl Panes {
 
 fn join(a: Rect, b: Rect) -> Rect { let (x, y) = (a.x.min(b.x), a.y.min(b.y)); Rect { x, y, w: (a.right().max(b.right()) - x) as u32, h: (a.bottom().max(b.bottom()) - y) as u32 } }
 
+/// Whether something of it is on a screen.
+fn in_sight(r: &Rect) -> bool {
+    let r = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+    // SAFETY: a plain call.
+    !unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
 impl Pane {
-    /// Where the game's picture is now, the window goes too.
-    fn place(&mut self, game: &Rect) -> Result<()> {
-        let on = |r: Rect| Rect { x: r.x + game.x, y: r.y + game.y, ..r };
+    /// Whether it takes the mouse: else every click goes through it.
+    fn loosen(&mut self, to: bool) {
+        if self.loose == to { return; }
+        let (n, through) = (number(self.hwnd), WS_EX_TRANSPARENT.0 as isize);
+        // SAFETY: our own window.
+        unsafe { let was = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE); SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if to { was & !through } else { was | through }); }
+        HAND.with_borrow_mut(|a| if to { a.loose.insert(n); } else { a.loose.remove(&n); });
+        self.loose = to;
+    }
+    /// Where the game's picture is now, the window goes too. One that is not with the game stays where he has put it on the screen; if the
+    /// screen it was on is gone, it is with the game until that is back. `arrange`: he arranges them now, and takes such a one with the mouse.
+    fn place(&mut self, game: &Rect, arrange: bool) -> Result<()> {
+        self.loosen(arrange && self.moves && self.screen.is_some());
+        // In the hand it is where the hand is.
+        if HAND.with_borrow(|a| a.holds.is_some_and(|o| o.0 == number(self.hwnd))) { return Ok(()); }
+        let from = self.screen.map(|s| (s[0] - self.hang.0, s[1] - self.hang.1)).filter(|f| in_sight(&Rect { x: self.drawn.x + f.0, y: self.drawn.y + f.1, ..self.drawn })).unwrap_or((game.x, game.y));
+        let on = |r: Rect| Rect { x: r.x + from.0, y: r.y + from.1, ..r };
         self.sight.cover(number(self.hwnd), Some(on(self.drawn)));
         let at = on(self.room);
         if self.at != at {

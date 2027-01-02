@@ -16,7 +16,7 @@ art = [
     { url = "https://silverpalace.elementagames.com/_nuxt/home_bg.nynm9_TJ.jpg", eye = "50% 29%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "silver-collect", name = "全收集指引", version = "0.4.1", parts = ["silver", "collect"], tags = ["collect"] }]
+packs = [{ id = "silver-collect", name = "全收集指引", version = "0.4.2", parts = ["silver", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "genshin"
@@ -29,7 +29,7 @@ art = [
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/genshin-impact-screen-01-ps4-en-02sep19?wid=1920", eye = "50% 45%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "genshin-collect", name = "全收集指引", version = "0.4.1", parts = ["genshin", "collect"], tags = ["collect"] }]
+packs = [{ id = "genshin-collect", name = "全收集指引", version = "0.4.2", parts = ["genshin", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "starrail"
@@ -42,7 +42,7 @@ art = [
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/HonkaiStarRail-4-2-hero-desktop-01-en-14apr26?wid=1920", eye = "60% 24%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "starrail-collect", name = "全收集指引", version = "0.4.1", parts = ["starrail", "collect"], tags = ["collect"] }]
+packs = [{ id = "starrail-collect", name = "全收集指引", version = "0.4.2", parts = ["starrail", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "wuwa"
@@ -52,7 +52,7 @@ by = "wuwa"
 map = { name = "库街区地图", size = 9_000_000 }
 art = [{ url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3513350/library_hero.jpg", eye = "51% 45%" }]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "wuwa-collect", name = "全收集指引", version = "0.4.1", parts = ["wuwa", "collect"], tags = ["collect"] }]
+packs = [{ id = "wuwa-collect", name = "全收集指引", version = "0.4.2", parts = ["wuwa", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "endfield"
@@ -65,7 +65,7 @@ art = [
     { url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/4732690/e6fd3ed94afdcad339b14af8cbcc4a6e8c9c4bad/ss_e6fd3ed94afdcad339b14af8cbcc4a6e8c9c4bad.1920x1080.jpg", eye = "50% 50%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "endfield-collect", name = "全收集指引", version = "0.4.1", parts = ["endfield", "collect"], tags = ["collect"] }]
+packs = [{ id = "endfield-collect", name = "全收集指引", version = "0.4.2", parts = ["endfield", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "nikki"
@@ -75,7 +75,7 @@ by = "nikki"
 map = { name = "官方大地图", size = 17_000_000 }
 art = [{ url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3164330/library_hero.jpg", eye = "36% 30%" }]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "nikki-collect", name = "全收集指引", version = "0.4.1", parts = ["nikki", "collect"], tags = ["collect"] }]
+packs = [{ id = "nikki-collect", name = "全收集指引", version = "0.4.2", parts = ["nikki", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "promilia"
@@ -85,7 +85,7 @@ by = "promilia"
 map = { name = "蓝色星原地图", size = 2_000_000 }
 art = [{ url = "https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/kv_poster-DmJ_mC8Q.jpg", eye = "58% 24%" }]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "promilia-collect", name = "全收集指引", version = "0.4.1", parts = ["promilia", "collect"], tags = ["collect"] }]
+packs = [{ id = "promilia-collect", name = "全收集指引", version = "0.4.2", parts = ["promilia", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "nte"
@@ -98,7 +98,7 @@ art = [
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/nte-neverness-to-everness-screenshot-03-ps5-en-04feb26?wid=1920", eye = "40% 30%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "nte-collect", name = "全收集指引", version = "0.4.1", parts = ["nte", "collect"], tags = ["collect"] }]
+packs = [{ id = "nte-collect", name = "全收集指引", version = "0.4.2", parts = ["nte", "collect"], tags = ["collect"] }]
 
 [[game]]
 id = "yysls"
@@ -111,4 +111,4 @@ art = [
     { url = "https://gmedia.playstation.com/is/image/SIEPDC/where-winds-meet-hero-01-en-5june24?wid=1920", eye = "70% 30%" },
 ]
 plugins = [{ id = "collect", tags = ["collect"] }]
-packs = [{ id = "yysls-collect", name = "全收集指引", version = "0.4.1", parts = ["yysls", "collect"], tags = ["collect"] }]
+packs = [{ id = "yysls-collect", name = "全收集指引", version = "0.4.2", parts = ["yysls", "collect"], tags = ["collect"] }]

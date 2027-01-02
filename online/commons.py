@@ -27,7 +27,8 @@ HOUR, DAY = 3600, 86400
 HERE = pathlib.Path(__file__).resolve().parent
 SMALL, WALKS = 256 << 10, 64 << 10         # a request, one with ways walked; one with a map is as much larger as `map_kb` says
 BOX = 224                                  # letters of what a password opens
-SAMPLE = 512 << 10                         # one example of a moment in which a player was lost
+SAMPLE = 4 << 20                           # one example of a moment in which a player was lost: program/commons.rs has the same
+SHOTS = 64                                 # its pictures at most: two before, a minute of it a second apart, one after (lost.rs)
 WALK = 8 << 10                             # one way
 AT_ONCE = 12
 ORDERS = 50                                # in one request
@@ -334,17 +335,17 @@ def way(o, games):
     if len(dump(out)) > WALK: raise No(413, 'large')
     return out
 
-WHYS = ('lost', 'jump', 'differs', 'noted')
+WHYS = ('lost', 'never', 'jump', 'differs', 'noted')
 SQUARE = 50                                # lost.rs has the same
 def sample(o, games):
-    """One moment in which somebody was lost: small square pictures of his minimap, and where he was before and after. Nothing else is taken."""
+    """One moment in which somebody was lost: small square pictures of his minimap, a second apart, and where he was before and after. Nothing else is taken."""
     v = {'game': o.get('game'), 'plugin': plugin(o.get('plugin')), 'map': version(o.get('map')), 'by': plugin(o.get('by')), 'why': o.get('why'), 'found': o.get('found') is True, 'phone': o.get('phone') is True}
     if not isinstance(v['game'], str) or v['game'] not in games: raise No(404, 'game')
     if v['why'] not in WHYS or not isinstance(o.get('gone'), str) or not re.fullmatch('[0-9a-f]{64}', o['gone']): raise No(400, 'sample')
     v['size'] = [int(number(n, 1e5)) for n in items(o.get('size'), 2, 2)]
     if o.get('drift') is not None: v['drift'] = number(o['drift'])
     v['shots'], before = [], 0
-    for s in items(o.get('shots'), 8, 3):
+    for s in items(o.get('shots'), SHOTS, 3):
         if not isinstance(s, dict) or not isinstance(t := s.get('t'), int) or isinstance(t, bool) or not before <= t <= DAY * 1000: raise No(400, 'shot')
         try: b = picture(base64.b64decode(s.get('jpg'), validate=True), 800, True)
         except (TypeError, ValueError): raise No(400, 'picture')
@@ -1154,6 +1155,9 @@ class Commons:
         if not l and not b: raise No(400, 'list')
         return {'did': [self.tried(self.keep_lost, net, o) for o in l], 'back': [self.tried(self.take_back, o) for o in b]}
 
+    def enough(self, square):
+        """Of one square. Where no picture of an example has a place all of a plugin's version count as one, and of those more are wanted."""
+        return self.n['samples_nowhere' if square.endswith('|') else 'samples_enough']
     def keep_lost(self, net, o):
         id, gone, square, v = sample(o, self.n['samples'])
         game = v['game']
@@ -1163,11 +1167,11 @@ class Commons:
         with self.whole():
             if self.one('SELECT 1 FROM lost WHERE id=?', id): return
             had = self.one('SELECT count(*), coalesce(max(net=?),0) FROM lost WHERE game=? AND square=?', net, game, square)
-            if had[0] >= self.n['samples_enough'] or had[1]: raise No(409, 'enough')
+            if had[0] >= self.enough(square) or had[1]: raise No(409, 'enough')
             if self.lost_full(): raise No(507, 'room')
             put(self.lost_file(id), b)
             self.db.execute('INSERT INTO lost VALUES(?,?,?,?,?,?,?,?,1)', (id, game, square, net, v['why'], gone, len(b), self.now() // DAY))
-            if had[0] + 1 == self.n['samples_enough']: self.dirty.add(game)
+            if had[0] + 1 == self.enough(square): self.dirty.add(game)
 
     def drop_lost(self, id):
         """Gone from the disk too, and written down: a copy on the PC of whoever fetches them goes with the next fetching."""
@@ -1764,7 +1768,7 @@ class Commons:
             if l: index[name] = lay(dump(l))
         kept.update(n for l in (routes, maps) for o in l for s in o.get('says', []) if 'photo' in s for n in [s['photo']] + s.get('more', []))
         # Whether examples of moments in which somebody was lost are wanted, and of which squares there are enough.
-        with self.lock: full = [r[0] for r in self.all('SELECT square FROM lost WHERE game=? GROUP BY square HAVING count(*)>=? ORDER BY square', game, self.n['samples_enough'])]
+        with self.lock: full = [r[0] for r in self.all('SELECT square, count(*) FROM lost WHERE game=? GROUP BY square ORDER BY square', game) if r[1] >= self.enough(r[0])]
         index['lost'] = int(game in self.n['samples'] and not self.told('lost_full', False))
         if full: index['full'] = lay(dump(full))
         # Whoever walked one knows its id, and finds here how many it has led: he need not ask, and nobody learns which are his.

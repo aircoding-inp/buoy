@@ -195,16 +195,28 @@ impl<'a> Work<'a> {
 /// How small text may get before it is cut off instead.
 const SMALLEST: f32 = 0.6;
 
-/// `size`: of the game's picture.
-pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Sizes, own: &Own) -> Result<Laid> {
+/// How far along its area the point lies from which a panel grows, to the right and downwards.
+fn sides(p: &Panel) -> (f32, f32) {
     use Corner::*;
     let side = match p.at.origin { TopLeft | Left | BottomLeft => 0.0, Top | Middle | Bottom => 0.5, TopRight | Right | BottomRight => 1.0 };
     let down = match p.at.origin { _ if p.outline().is_some() => 1.0, TopLeft | Top | TopRight => 0.0, Left | Middle | Right => 0.5, BottomLeft | Bottom | BottomRight => 1.0 };
+    (side, down)
+}
+/// That point in the game's picture, where the plugin wants the panel: it stays there whatever the panel says and however large it is drawn.
+pub fn hang(p: &Panel, size: (u32, u32)) -> (f32, f32) {
+    let ((side, down), r) = (sides(p), picture::place(&p.at, size));
+    (r.x as f32 + r.w as f32 * side, r.y as f32 + r.h as f32 * down)
+}
+
+/// `size`: of the game's picture.
+pub fn panel(fonts: &Fonts, skin: &Skin, p: &Panel, size: (u32, u32), sizes: Sizes, own: &Own) -> Result<Laid> {
+    let (side, down) = sides(p);
     let r = picture::place(&p.at, size);
     let mut area = Spot { x: r.x as f32, y: r.y as f32, w: r.w as f32, h: r.h as f32 };
     // What points at something on the screen stays there.
+    let own = own.laid();
     let moved = own.look() != Own::default() && p.outline().is_none();
-    let own = if moved { *own } else { Own::default() };
+    let own = if moved { own } else { Own::default() };
     if moved {
         let (w, h, u) = ((area.w * own.size).round(), (area.h * own.size).round(), picture::unit(size));
         area = Spot { x: (area.x + (area.w - w) * side + own.x * u).round(), y: (area.y + (area.h - h) * down + own.y * u).round(), w, h };
@@ -337,6 +349,17 @@ mod tests {
         let l = moved(at, vec![text("1.2 千米", "number")], Own { x: 0.2, ..Own::default() });
         assert_eq!(l.pushed, (l.plate.unwrap().x - a.x - 216.0, 0.0));
         assert!(l.pushed.0 < -100.0);
+    }
+    /// Not with the game, it is laid where the plugin wants it, however far he had moved it before: only its window goes elsewhere. The
+    /// point that is kept on the screen is the one from which it grows.
+    #[test]
+    fn one_that_is_not_with_the_game_lies_where_it_hangs() {
+        let at = (Corner::TopRight, -0.5, 0.1, 0.4, 0.2);
+        let with = |own| moved(at, vec![text("1.2 千米", "number")], own).plate.unwrap();
+        let apart = Own { x: 0.3, y: -0.05, screen: Some([-900, 40]), ..Own::default() };
+        assert_eq!(with(apart), with(Own::default()));
+        let p = Panel { id: "p".into(), at: Area { origin: at.0, x: at.1, y: at.2, w: at.3, h: at.4 }, movable: true, pieces: vec![] };
+        for size in [1.0, 1.7] { let l = with(Own { size, ..apart }); assert_eq!((l.right(), l.y), hang(&p, (1920, 1080)), "drawn {size} times as large"); }
     }
     /// A photo that is higher than wide, and little room.
     #[test]

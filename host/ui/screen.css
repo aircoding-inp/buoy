@@ -19,6 +19,7 @@
 .wrp,.wing{position:absolute;font-weight:700;font-size:14.5px;line-height:1.35;transform-origin:0 0;animation:said .2s .1s backwards}@keyframes said{from{opacity:0;transform:translateY(var(--by,0px))}}
 .wing{display:flex;align-items:center;padding:0 14px;animation-name:fade}.wing.left{justify-content:flex-end}.left .swt{flex-direction:row-reverse}.left .swt i{margin:0 0 0 10px}
 .screen .hdr{display:flex;align-items:center;min-height:40px;white-space:nowrap}.screen .hdr h2{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:900;font-size:23px;line-height:1.3}.screen .hdr .swt{flex:none;min-height:0;margin-left:auto}.screen .sill .swt{margin-left:22px}
+.screen .hdr .re{margin-right:12px}.screen .sill .re{margin-right:0}.screen .hdr .coin{flex:none;height:34px;margin:0 6px 0 14px;padding:0;font-size:inherit}.screen .hdr .coin i{width:28px;height:28px;margin:0 7px 0 0}.screen .hdr .coin svg{width:16px;height:16px}
 .re{flex:none;height:36px;margin-left:14px;padding:0 15px;border-radius:18px;background:#fff;box-shadow:0 3px 10px rgb(var(--deep)/.22);font-weight:700}.re:hover{background:rgb(var(--pb))}
 /* the switch of stage.css, here with the sign of what it does, and a long name in two lines */
 .screen .swt{font-size:inherit;text-align:left;white-space:normal}.screen .hdr .swt{white-space:nowrap}.swt .shut{opacity:0}.swt.on .shut{opacity:1}

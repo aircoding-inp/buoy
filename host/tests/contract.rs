@@ -881,7 +881,7 @@ fn the_map_by_which_he_is_found_still_comes() {
     let here = h.got("silver");
     assert!(here > 0 && here < 90);
     h.map_weighs(Some(100));
-    let mut later = |h: &mut buoy::hub::Hub| { h.now += 1000; let now = h.now; h.advance(now); h.facts.get("loading@1").map(|f| f.payload.clone()) };
+    let later = |h: &mut buoy::hub::Hub| { h.now += 1000; let now = h.now; h.advance(now); h.facts.get("loading@1").map(|f| f.payload.clone()) };
     assert_eq!(later(&mut h), Some(format!(r#"{{"percent":{here}}}"#)));
     buoy::files::put(&mine[0].to, b"x").unwrap();
     h.fetched(&mine[0], Ok(()));

@@ -1,6 +1,6 @@
 id = "nikki"
 name = "无限暖暖"
-version = "0.1.7"
+version = "0.1.8"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1", "count@1"]

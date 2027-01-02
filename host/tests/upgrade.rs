@@ -458,7 +458,7 @@ fn keep() {
         ] }));
         let mine = map(&mut b, json!({ "what": "new", "name": "我的地图" }));
         map(&mut b, json!({ "what": "set", "id": mine, "of": [["places", "00000000000000d1", { "kind": "cat", "area": "tower", "chart": "surface", "x": 70, "y": 60 }]] }));
-        b.host.hub().put("collect", "guide", Some(Own { x: 0.125, y: -0.25, size: 1.25, shade: 0.5, locked: false })).unwrap();
+        b.host.hub().put("collect", "guide", Some(Own { x: 0.125, y: -0.25, size: 1.25, shade: 0.5, locked: false, screen: None })).unwrap();
         b.host.step(5000);
     }
     drop(guided(&state("there-collect"), "wuwa", "there", &city('W', 6)));

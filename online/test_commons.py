@@ -1,5 +1,5 @@
 """What commons.py promises. py -3 online/test_commons.py; nothing leaves this PC."""
-import base64, hashlib, hmac, http.client, json, math, os, pathlib, random, shutil, struct, subprocess, sys, tempfile, threading, time, unittest
+import base64, hashlib, hmac, http.client, io, json, math, os, pathlib, random, re, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
@@ -1264,9 +1264,15 @@ class Lost(Base):
         v = json.loads(pathlib.Path(self.dir, 'kept', 'lost', tag(1) + '.json').read_bytes())
         self.assertEqual(set(v), {'game', 'plugin', 'map', 'by', 'why', 'found', 'phone', 'size', 'drift', 'shots'}); self.assertEqual(v['shots'][0]['at'], ['g', 100.0, 0.0, .5])
         shots = self.one(1, 2)['shots']
-        for bad in ({'shots': shots[:2]}, {'shots': shots + shots}, {'shots': [s | {'jpg': b64(jpeg(1, 640, 360))} for s in shots]}, {'shots': [s | {'jpg': b64(jpeg(1, 200, 200, end=b'more'))} for s in shots]}, {'why': 'fun'}, {'game': 'x'}, {'gone': 'x'}, {'shots': shots[::-1]}):
+        for bad in ({'shots': shots[:2]}, {'shots': [s | {'t': k} for k, s in enumerate(shots * 13)]}, {'shots': [s | {'jpg': b64(jpeg(1, 640, 360))} for s in shots]}, {'shots': [s | {'jpg': b64(jpeg(1, 200, 200, end=b'more'))} for s in shots]}, {'why': 'fun'}, {'game': 'x'}, {'gone': 'x'}, {'shots': shots[::-1]}):
             self.assertEqual(self.send(1, 2, **bad)['ok'], 0, list(bad))
         self.assertEqual(self.there(), [tag(1) + '.json'])
+        self.assertEqual(self.send(2, 3, 900, shots=[s | {'t': k} for k, s in enumerate(shots * 13)][:C.SHOTS])['ok'], 1, 'a minute of it, a second apart')
+
+    def test_where_he_was_never_found_no_square_is_known_and_more_are_wanted(self):
+        bare = lambda n: self.send(n, n, why='never', found=False, shots=[{k: s[k] for k in ('t', 'jpg')} for s in self.one(n, n)['shots']])
+        self.assertEqual([bare(n)['ok'] for n in range(1, 6)], [1] * 5); self.assertNotIn('full', self.index())
+        self.assertEqual(json.loads(pathlib.Path(self.dir, 'kept', 'lost', tag(1) + '.json').read_bytes())['why'], 'never')
 
     def test_of_one_place_a_few_from_different_nets_are_enough(self):
         self.assertEqual([self.send(1, 1)['ok'], self.send(1, 2)['ok'], self.send(1, 3, 400)['ok'], self.send(2, 4)['ok']], [1, 0, 1, 1])
@@ -1299,12 +1305,16 @@ class Lost(Base):
         self.send(1, 1); self.send(2, 2, 900, why='jump')
         lost, to = pathlib.Path(self.dir, 'kept', 'lost'), pathlib.Path(self.dir, 'pc')
         class Here:
-            """The three things that are asked there."""
+            """The four things that are asked there."""
             def ask(_, line):
                 if line.startswith('find'): return ''.join(f'{C.sha(f.read_bytes())}  ./{f.name}\n' for f in lost.glob('*.json')).encode()
-                f = lost / line.split('./')[-1] if './' in line else lost / 'back.txt'
-                if line.startswith('rm'): f.unlink(); return b''
-                return f.read_bytes() if f.exists() else b''
+                named = [lost / n for n in re.findall(r'\./(\w+\.json)', line)]
+                if line.startswith('rm'): [f.unlink() for f in named]; return b''
+                if line.startswith('tar'):
+                    b = io.BytesIO()
+                    with tarfile.open(fileobj=b, mode='w') as t: [t.add(f, './' + f.name) for f in named]
+                    return b.getvalue()
+                return (lost / 'back.txt').read_bytes() if (lost / 'back.txt').exists() else b''
         self.assertEqual(fetch.fetch(Here(), to), (2, 0)); self.assertEqual(self.there(), [])
         self.assertEqual(sorted(p.name for p in (to / 'silver/jump' / tag(2)).iterdir()), ['0.jpg', '1.jpg', '2.jpg', '3.jpg', '4.jpg', 'about.json'])
         self.c.sweep(); self.assertEqual(self.c.lost(net(1), net(1), {'back': [{'id': tag(1), 'word': word(1, 1)}]})['back'][0], {'ok': 1})

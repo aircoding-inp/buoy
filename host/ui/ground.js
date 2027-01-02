@@ -1148,7 +1148,7 @@ export function ground({ tell, changed, beyond, tapped = () => false }) {
     const open = o => !signs.some(s => { const e = c.wide.get(s.a); return Math.max(Math.abs(o.x - e.x), Math.abs(o.y - e.y)) < e.wide / 2; });
     if (deep) for (const o of heaps) if (o.n > 1) for (const [q, x, y] of lie) if (Math.abs(o.to[0] - x) < q.half + 12 && Math.abs(o.to[1] - y) < 32) o.to[1] = o.to[1] < y ? y - 33 : y + 31;
     const up = raised(), own = up === null ? null : under_area(up), in_ = o => open(o) && (!own || own.has(by_near(o, c)));
-    if (!signs.length || !deep) texts(P, w, h, near, free, in_, deep && heaps);
+    if (!signs.length || !deep) texts(P, w, h, near, free, in_, deep ? heaps : null);
     if (near && !(deep && signs.length)) gates(P, w, h, c, in_);
     for (const o of clocks) { const [x, y] = P(o.x, o.y); if (x > -CLOCK && y > -CLOCK && x < w + CLOCK && y < h + CLOCK) { clock(x, y, o.l); seen.push([o, x, y]); } }
     const half = ICON / 2 + 6; let n = 0;

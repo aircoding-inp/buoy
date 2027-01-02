@@ -80,15 +80,20 @@ impl Panel {
 }
 
 /// What the player has made of a movable panel: moved so far, in units of `area`, drawn so large, its plate so strong; and whether it is to
-/// stay where it is while others are moved.
+/// stay where it is while others are moved. `screen`: it is not with the game; the point from which it grows lies there on the screen, in the
+/// screen's own pixels, wherever the game's window goes. Only on a PC.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Own { pub x: f32, pub y: f32, pub size: f32, pub shade: f32, #[serde(default)] pub locked: bool }
-impl Default for Own { fn default() -> Own { Own { x: 0.0, y: 0.0, size: 1.0, shade: 1.0, locked: false } } }
+pub struct Own { pub x: f32, pub y: f32, pub size: f32, pub shade: f32, #[serde(default)] pub locked: bool, #[serde(default, skip_serializing_if = "Option::is_none")] pub screen: Option<[i32; 2]> }
+/// No screen reaches further from the first one's corner.
+const FAR: i32 = 1 << 17;
+impl Default for Own { fn default() -> Own { Own { x: 0.0, y: 0.0, size: 1.0, shade: 1.0, locked: false, screen: None } } }
 impl Own {
     /// Within what can still be read and found.
-    pub fn sane(self) -> Own { let n = |v: f32, or: f32| if v.is_finite() { v } else { or }; Own { x: n(self.x, 0.0).clamp(-8.0, 8.0), y: n(self.y, 0.0).clamp(-8.0, 8.0), size: n(self.size, 1.0).clamp(0.6, 2.0), shade: n(self.shade, 1.0).clamp(0.0, 1.0), locked: self.locked } }
+    pub fn sane(self) -> Own { let n = |v: f32, or: f32| if v.is_finite() { v } else { or }; Own { x: n(self.x, 0.0).clamp(-8.0, 8.0), y: n(self.y, 0.0).clamp(-8.0, 8.0), size: n(self.size, 1.0).clamp(0.6, 2.0), shade: n(self.shade, 1.0).clamp(0.0, 1.0), locked: self.locked, screen: self.screen.map(|s| s.map(|v| v.clamp(-FAR, FAR))) } }
     /// Only how it looks.
     pub fn look(self) -> Own { Own { locked: false, ..self } }
+    /// As it is laid in the game's picture: one that is not with the game lies where the plugin wants it, and its window goes elsewhere.
+    pub fn laid(self) -> Own { if self.screen.is_some() { Own { x: 0.0, y: 0.0, screen: None, ..self } } else { self } }
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +144,8 @@ pub struct Scene {
     pub own: BTreeMap<(String, String), Own>,
     /// Those that are there.
     pub pictures: Arc<Pictures>,
+    /// He arranges the panels now: those that are not with the game can be taken with the mouse where they are on the screen.
+    pub arrange: bool,
 }
 
 impl Scene {

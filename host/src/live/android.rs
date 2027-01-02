@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub type Number = isize;
+/// Where the game's window lies on the screen: on a phone it is the screen.
+pub fn game_at() -> Option<Rect> { None }
 
 /// How the game lies on the screen, and whether what we draw is in the pictures.
 #[derive(Default)]

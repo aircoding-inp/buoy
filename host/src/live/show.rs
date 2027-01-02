@@ -4,7 +4,7 @@ use super::{Sight, pad::{Reader, new}, panes::Panes, watch::Watch};
 use crate::host::{Common, Shared};
 use crate::hub::Game;
 use crate::keys::Press;
-use crate::overlay::Scene;
+use crate::overlay::{Own, Scene};
 use crate::picture::Rect;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
@@ -64,6 +64,13 @@ struct Layer { panes: Option<Panes>, scene: Option<Scene>, shown: Option<(u64, R
 impl Layer {
     fn shows(&self) -> bool { self.scene.as_ref().is_some_and(|s| !s.panels.is_empty() || !s.views.is_empty()) }
     fn update(&mut self, s: &Shared, sight: &Arc<Sight>) {
+        // Where he has put one with the mouse is kept like what he does with it on the page, which hears of it.
+        for (plugin, id, to) in self.panes.as_mut().map(Panes::moved).unwrap_or_default() {
+            let mut h = s.hub();
+            let own = h.own(&plugin, &id);
+            if let Err(e) = h.put(&plugin, &id, Some(Own { screen: Some(to), ..own })) { h.report("", &e); }
+            s.bell.ring();
+        }
         { let h = s.hub(); if self.scene.as_ref().is_none_or(|s| s.serial != h.drawn) { self.scene = Some(h.scene()); } }
         let (Some(scene), Some((window, at))) = (&self.scene, sight.game()) else { self.panes = None; self.shown = None; return };
         if self.failed.is_some_and(|t| t.elapsed() < AGAIN) { return; }

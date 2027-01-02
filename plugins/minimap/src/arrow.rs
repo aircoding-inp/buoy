@@ -14,13 +14,18 @@ const LESS: f32 = 0.15;
 const CLEAR: f32 = 0.7;
 /// Two that are so close, in cells, are the same.
 const APART: f32 = 3.0;
+/// What looks like the arrow so many cells from where the arrow was while his place was proven is something else. On what players of seven
+/// games sent, 467 pictures, a sign on the arrow moved it by up to 4.2 and none of the 205 with a proven place by more; the banner of a region
+/// in 原神 had something 7.5 from it and two films 6 and more: all 17 there that were no minimap and yet had an arrow.
+const ELSEWHERE: f32 = 5.3;
 
 fn cell(look: &Look) -> f32 { look.arrow.reach * 2.0 / CELLS as f32 }
 pub fn drawn(look: &Look) -> Vec<Drawn> { look.arrow.shapes.iter().map(|s| Drawn::new(s, CELLS as usize, cell(look))).collect() }
-pub fn read(minimap: &Frame, look: &Look, drawn: &[Drawn]) -> Option<Found> {
+/// `known`: where its point was, in cells beside the middle, while his place was proven.
+pub fn read(minimap: &Frame, look: &Look, drawn: &[Drawn], known: Option<(f32, f32)>) -> Option<Found> {
     let px = middle(minimap, look);
     let faint = look.arrow.within.is_none_or(|w| px.iter().filter(|p| w(**p)).count() * FAINT >= px.len());
-    drawn.iter().filter(|d| faint || !d.points).find_map(|d| d.find(&px).first().copied().filter(Found::sure))
+    drawn.iter().filter(|d| faint || !d.points).find_map(|d| d.find(&px).first().copied().filter(|f| f.sure() && known.is_none_or(|k| (f.x - k.0).hypot(f.y - k.1) <= ELSEWHERE)))
 }
 
 /// For the log: how much what is there looks like the arrow, and how much of what the game draws around it there is, in square pixels of a

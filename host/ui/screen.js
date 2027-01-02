@@ -31,8 +31,10 @@ function stage() {
   const w = Math.min(S.W, room * wide), h = w / wide;
   return { x: (S.W - w) / 2, y: y + (room - h) / 2, w, h, u };
 }
+/** One that is not with the game may lie far beside the game's screen: here it is at the edge nearest to it. */
+const within = p => p.screen ? { ...p.at, x: clamp(p.at.x, 0, Math.max(0, p.at.wide - p.at.w)), y: clamp(p.at.y, 0, Math.max(0, p.at.high - p.at.h)) } : p.at;
 /** Where a panel lies on it, and the length that its own numbers are told in, see picture::unit. */
-const spot = (p, s) => { const k = s.w / p.at.wide; return { x: p.at.x * k, y: p.at.y * k, w: p.at.w * k, h: p.at.h * k }; }, unit = p => Math.min(p.at.high, p.at.wide * 9 / 16);
+const spot = (p, s) => { const a = within(p), k = s.w / a.wide; return { x: a.x * k, y: a.y * k, w: a.w * k, h: a.h * k }; }, unit = p => Math.min(p.at.high, p.at.wide * 9 / 16);
 /** What of the game's screen is in the window, as [left, top, right, bottom]. */
 const sight = s => [look - s.x + EDGE, -12, look - s.x + S.W - EDGE, S.H - s.y - EDGE];
 
@@ -128,8 +130,10 @@ function settings(p) {
   return q.settings.filter(s => s.panel ? s.id === p.id || first && !seen(s.id) : first);
 }
 const at = (p, s) => `data-act="set" data-in="${esc(p.in)}" data-plugin="${esc(p.plugin)}" data-id="${esc(s.id)}"`, yes = (p, s) => toggle(at(p, s), s.name, KNOB[s.id] ? s.id : 'tick', s.line);
-/** Its name and what belongs to every panel. */
-const head = p => `<div class="hdr"><h2 title="${esc(p.name)}">${esc(p.name)}</h2>${p.bare ? '' : `<button class="re" data-act="reset" hidden>恢复默认</button>${toggle('data-act="lock"', '固定位置', 'pin')}`}</div>`;
+/** With the game, or not: a coin that a press turns, with a window on one side and a screen on the other. `say` tells which side is up. */
+const SIDES = ['<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9.500h18"/>', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20.500h8M12 16v4.500"/>'].map(d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`);
+/** Its name and what belongs to every panel. On a phone the game is the screen. */
+const head = p => `<div class="hdr"><h2 title="${esc(p.name)}">${esc(p.name)}</h2>${p.bare ? '' : `${phone ? '' : '<button class="coin" data-act="follow" role="switch"><i></i><span></span></button>'}<button class="re" data-act="reset" hidden>恢复默认</button>${toggle('data-act="lock"', '固定位置', 'pin')}`}</div>`;
 function rest(p, l) {
   const two = l.filter(s => s.yes), told = S.tall || lying() ? two.filter(s => s.line) : [];
   return (two.length ? `<div class="duo">${two.map(s => yes(p, s)).join('')}</div>${told.map(s => `<p>${esc(s.line)}</p>`).join('')}` : '') + l.filter(s => !s.yes).map(s => s.choices.length
@@ -141,6 +145,12 @@ function rest(p, l) {
 function say(box, p) {
   const l = settings(p), of = e => l.find(s => s.id === e.dataset.id), mark = (e, how, v) => { e.classList.toggle('on', v); e.setAttribute(how, v); };
   for (const e of $$('.swt', box)) mark(e, 'aria-checked', e.dataset.act === 'lock' ? !!p.locked : of(e)?.value === 'true');
+  const c = $('.coin', box), apart = !!p.screen;
+  if (c && c.was !== apart) {
+    // Only a press turns it, not the first sight of it.
+    c.classList.remove('turn'); if (c.was !== undefined) { void c.offsetWidth; c.classList.add('turn'); } c.was = apart;
+    mark(c, 'aria-checked', apart); c.title = apart ? '改成跟随游戏' : '改成不跟随游戏'; $('i', c).innerHTML = SIDES[+apart]; $('span', c).textContent = apart ? '不跟随游戏' : '跟随游戏';
+  }
   for (const e of $$('.cho button', box)) { const s = of(e); mark(e, 'aria-checked', e.dataset.to === (s?.choices.find(c => c[0] === s.value) || s?.choices[0])?.[0]); }
   for (const e of $$('.txt', box)) if (e !== document.activeElement) e.value = of(e)?.value ?? '';
   const r = $('.re', box), g = $('.shd input', box); if (r) r.hidden = !p.own; if (g && !later.has(`shade ${key(p)}`)) g.value = Math.round(p.shade * 100);
@@ -162,7 +172,9 @@ function unfold(s, pic) {
     B = side === 'b' ? [x, F[3], x + w, F[3] + 34] : [x, F[1] - 34, x + w, F[1]]; box.style.cssText = `left:${x + 21}px;top:${side === 'b' ? F[3] - 8 : F[1] - 32}px`;
     for (const [e, x] of [[$('.left', t), A[0]], [$('.right', t), F[2]]]) if (e) e.style.cssText = `left:${x}px;top:${a.y}px;width:${F[0] - A[0]}px;height:${a.h}px`; if (l[1]) $('.right', t).style.width = `${A[2] - F[2]}px`;
   } else {
-    const fw = F[2] - F[0], w = Math.max(fw > 300 * u ? fw : 0, Math.min((touch ? 364 : 374) * u, vr - vl)), IN = 21 * u; box.style.cssText = `width:${(w - 2 * IN) / u}px;transform:scale(${u})`;
+    const fw = F[2] - F[0], IN = 21 * u, name = $('h2', box); let w = Math.max(fw > 300 * u ? fw : 0, Math.min((touch ? 364 : 374) * u, vr - vl)); box.style.cssText = `width:${(w - 2 * IN) / u}px;transform:scale(${u})`;
+    // Its name is not cut while the window has room for all that stands beside it: so much is missing for the name, and for the rest of its row.
+    const row = name.parentNode, cut = name.scrollWidth - name.clientWidth + row.scrollWidth - row.clientWidth; if (cut > 0 && w < vr - vl) { w = Math.min(vr - vl, w + (cut + 1) * u); box.style.width = `${(w - 2 * IN) / u}px`; }
     const r = box.getBoundingClientRect(), h = r.height / r.width * (w - 2 * IN) + 26 * u;
     side = F[3] + h <= vb ? 'b' : F[1] - h >= vt ? 'a' : F[2] + w <= vr ? 'r' : F[0] - w >= vl ? 'l' : 'b';
     // Along the edge that is nearer to that of the window, so that it reaches towards the middle.
@@ -175,7 +187,7 @@ function unfold(s, pic) {
   }
   const hole = p.free ? 13 : 5, [x0, y0] = paper($('canvas', t), A, B, side, [wings ? 32 : hole + m, wings ? 21 : 27 * u, 15 * u]);
   // On which sides of the panel the paper has something under the corner across from it.
-  t.dataset.at = side; t.wide = wings ? [false, false] : [F[0] - B[0] > 1, B[2] - F[2] > 1];
+  t.dataset.at = side; t.wide = [F[0] - B[0] > 1, B[2] - F[2] > 1];
   if (fresh) {
     // It begins as the thin frame, wherever that lies in it.
     const f = 4 * u, w = Math.max(A[2], B[2]) - Math.min(A[0], B[0]), h = Math.max(A[3], B[3]) - Math.min(A[1], B[1]), kx = (a.w + 2 * f) / w, ky = (a.h + 2 * f) / h;
@@ -242,16 +254,16 @@ function choose(k) { on = k; update(); }
 
 /* ---- the hand ---- */
 /** `of`: the key of another panel than the chosen one. */
-const put = (o, of) => { const p = chosen(of); if (!p || p.bare) return; Object.assign(p, { own: true }, o); tell({ do: 'put', in: p.in, plugin: p.plugin, id: p.id, x: p.x, y: p.y, size: p.size, shade: p.shade, locked: !!p.locked }); };
-/** Puts it there in the game's own pixels, as far as its screen goes. */
+const put = (o, of) => { const p = chosen(of); if (!p || p.bare) return; Object.assign(p, { own: true }, o); tell({ do: 'put', in: p.in, plugin: p.plugin, id: p.id, x: p.x, y: p.y, size: p.size, shade: p.shade, locked: !!p.locked, ...o.screen && { screen: o.screen } }); };
+/** Puts it there in the game's own pixels, as far as its screen goes. One that is not with the game goes as far on the screen, also beyond the game's. */
 function lay(p, x, y, o) {
-  const a = p.at, [dx, dy] = [clamp(x, 0, Math.max(0, a.wide - a.w)) - a.x, clamp(y, 0, Math.max(0, a.high - a.h)) - a.y]; if (!dx && !dy && !o) return;
-  a.x += dx; a.y += dy; put({ x: p.x + dx / unit(p), y: p.y + dy / unit(p), ...o }, key(p)); fix = { key: key(p), at: a, x: p.x, y: p.y, size: p.size, tries: fix?.tries || 0 };
+  const a = p.at, [dx, dy] = p.screen ? [Math.round(x - a.x), Math.round(y - a.y)] : [clamp(x, 0, Math.max(0, a.wide - a.w)) - a.x, clamp(y, 0, Math.max(0, a.high - a.h)) - a.y]; if (!dx && !dy && !o) return;
+  a.x += dx; a.y += dy; put(p.screen ? { screen: [p.screen[0] + dx, p.screen[1] + dy], ...o } : { x: p.x + dx / unit(p), y: p.y + dy / unit(p), ...o }, key(p)); fix = { key: key(p), at: a, x: p.x, y: p.y, size: p.size, screen: p.screen, tries: fix?.tries || 0 };
 }
 /** The host lets a panel grow from the point where it hangs, and pushes one back that would leave the screen. So what it answers may lie elsewhere than the hand has left it, and is told again. */
 function settle() {
   const p = fix && chosen(fix.key), f = fix; if (!p) { fix = null; return; }
-  if (p.at === f.at || ['x', 'y', 'size'].some(k => Math.abs(p[k] - f[k]) > .001)) return;
+  if (p.at === f.at || ['x', 'y', 'size'].some(k => Math.abs(p[k] - f[k]) > .001) || String(p.screen) !== String(f.screen)) return;
   if (f.tries > 5 || Math.abs(p.at.w - f.at.w) > f.at.w * .03 || Math.hypot(p.at.x - f.at.x, p.at.y - f.at.y) < 1.5) { fix = null; return; }
   f.tries++; lay(p, f.at.x, f.at.y);
 }
@@ -298,7 +310,7 @@ function up(e) {
   // It runs on a little, as the hand has left it.
   if (d.by === 'look') { if (e.timeStamp - d.t < 60) look -= d.v * 160; }
   else if (d.by === 'size') { if (d.size && d.size !== p.size) resize(p, d.size, d.corner); }
-  else if (d.dx || d.dy) { fix = null; lay(p, p.at.x + d.dx * k, p.at.y + d.dy * k); }
+  else if (d.dx || d.dy) { fix = null; const a = within(p); lay(p, a.x + d.dx * k, a.y + d.dy * k); }
   update();
 }
 /** The chosen one taken by a controller, which has no pointer: `by` carries it that many pixels of the window further, `drop` lets it go here, or where it was. */
@@ -328,5 +340,7 @@ export const DO = {
   pick: d => choose(d.key),
   set: d => { const s = part(d)?.settings.find(s => s.id === d.id); if (!s) return; s.value = s.yes ? String(s.value !== 'true') : d.to; tell({ do: 'set', in: d.in, plugin: d.plugin, id: d.id, value: s.value }); update(); },
   lock: () => { const p = chosen(); if (!p) return; put({ locked: !p.locked, own: p.own }); update(); },
+  // The host knows where the game is on the screen: it says where the panel is then.
+  follow: () => { const p = chosen(); if (!p || p.bare) return; fix = null; tell({ do: 'follow', in: p.in, plugin: p.plugin, id: p.id, on: !!p.screen }); },
   reset: () => { const p = chosen(); if (!p) return; p.own = p.locked = false; fix = null; tell({ do: 'put', in: p.in, plugin: p.plugin, id: p.id }); update(); },
 };

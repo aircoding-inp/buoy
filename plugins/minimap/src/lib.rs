@@ -278,6 +278,10 @@ pub struct Reader<G: Game> {
     home: f32,
     /// That was found out, now or another day.
     sided: bool,
+    /// Where in the minimap's middle the arrow's point is, in cells beside it: as it was while his place was proven, which a window's frame
+    /// moves but no walking, and as it was read last.
+    point: Option<(f32, f32)>,
+    spot: (f32, f32),
     /// Whether `slide` is about to look.
     sliding: bool,
     slid: Option<f32>,
@@ -394,7 +398,8 @@ impl<G: Game> buoy::Plugin for Reader<G> {
                 ("changed" | "timer", id, _) if id.starts_with(clues::CLUE) => self.clue(now, &id[clues::CLUE.len()..]),
                 ("timer", "again", _) => self.go(now),
                 ("timer", who::TIMER, _) => if self.who.look() { self.other_number() }
-                ("timer", "left", _) => { self.left = true; self.enters() }
+                // What comes after that may be the game in another window.
+                ("timer", "left", _) => { (self.left, self.point) = (true, None); self.enters() }
                 ("record", ..) => self.whose(),
                 ("timer", "aside", _) => self.slide(now),
                 ("timer", "rest", _) => self.rest(),
@@ -436,7 +441,7 @@ impl<G: Game> Reader<G> {
 
     /// As it begins, but for what the game has shown.
     fn fresh(settings: Settings) -> Self {
-        let mut s = Reader { charts: vec![], parts: vec![], small: None, pieces: Default::default(), stuck: false, cuts: vec![], far: vec![], shot: None, carry: None, carried: false, around: 0, fine: None, wide: vec![], resting: false, window: None, back: None, shown: None, narrow: false, form: 0, outdated: false, only: None, inside: Default::default(), tint: None, sided: false, tints: 0, tinted: None, mean: Default::default(), aside: 0.0, home: 0.0, sliding: false, slid: None, who: who::Reader::new(G::WHO), prints: None, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, drawn: arrow::drawn(&G::LOOK), maybe: [None; 2], coarse: false, fails: 0, began: 0, others: false, wait: 0, soon: 0, blind: false, gone: false, left: false, away: false, came: 0, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, alone: None, shapes: None, track: Default::default(), height: Default::default(), tally: Default::default(), tried: 0, reads: false, more: vec![], settings, or: vec![], top: 0.0, ground: 0.0, big: Default::default(), game: G::default(), known: Default::default(), unread: false };
+        let mut s = Reader { charts: vec![], parts: vec![], small: None, pieces: Default::default(), stuck: false, cuts: vec![], far: vec![], shot: None, carry: None, carried: false, around: 0, fine: None, wide: vec![], resting: false, window: None, back: None, shown: None, narrow: false, form: 0, outdated: false, only: None, inside: Default::default(), tint: None, sided: false, point: None, spot: (0.0, 0.0), tints: 0, tinted: None, mean: Default::default(), aside: 0.0, home: 0.0, sliding: false, slid: None, who: who::Reader::new(G::WHO), prints: None, seeing: false, covered: false, busy: Busy::No, stale: false, moved: 0, last: None, sure: None, following: false, proven: false, score: 0.0, good: 0.0, turn: 0.0, drawn: arrow::drawn(&G::LOOK), maybe: [None; 2], coarse: false, fails: 0, began: 0, others: false, wait: 0, soon: 0, blind: false, gone: false, left: false, away: false, came: 0, walks: false, stirs: 0, stirred: false, bare: false, told: None, printed: None, alone: None, shapes: None, track: Default::default(), height: Default::default(), tally: Default::default(), tried: 0, reads: false, more: vec![], settings, or: vec![], top: 0.0, ground: 0.0, big: Default::default(), game: G::default(), known: Default::default(), unread: false };
         // A name that is on no list yet, such as a room's, would have the host look for the lists themselves where the files come from.
         if !G::MORE.is_empty() { for (list, _) in [G::MORE, G::SMALL, G::LARGE, G::ICONS, G::PHOTOS].into_iter().flatten().filter(|l| store::get(l.0).is_none()) { keep(list, b""); } }
         s.take_in();
@@ -653,7 +658,9 @@ impl<G: Game> Reader<G> {
     }
     /// The minimap with its arrow. Without one it is covered, or this is another screen.
     fn arrow(&mut self) -> Option<(usize, capture::Frame, f32)> {
-        if let Some((form, frame, turn)) = Self::now(&self.drawn, self.form, self.sided) {
+        if let Some((form, frame, found)) = Self::now(&self.drawn, self.form, self.sided, self.point) {
+            let turn = found.turn;
+            self.spot = (found.x, found.y);
             if std::mem::take(&mut self.blind) { timer::cancel("blind"); }
             if std::mem::take(&mut self.gone) { timer::cancel("left"); }
             if std::mem::take(&mut self.left) { self.enters(); }
@@ -670,14 +677,14 @@ impl<G: Game> Reader<G> {
         None
     }
     /// In which form it has the arrow just now, at first that which it had last, and which way that points.
-    pub(crate) fn now(drawn: &[shape::Drawn], first: usize, sided: bool) -> Option<(usize, capture::Frame, Option<f32>)> {
+    pub(crate) fn now(drawn: &[shape::Drawn], first: usize, sided: bool, known: Option<(f32, f32)>) -> Option<(usize, capture::Frame, shape::Found)> {
         let forms = Self::forms().len();
         for form in (first..first + forms).map(|f| f % forms) {
             let frame = capture::look(Self::minimap(form))?;
-            let Some(found) = arrow::read(&frame, &G::LOOK, drawn) else { continue };
+            let Some(found) = arrow::read(&frame, &G::LOOK, drawn, known) else { continue };
             // As long as nobody knows where along the edge it is, something else there may look like it.
             if !sided && !G::PHONE.is_empty() && touch() && !arrow::within(&frame, &G::LOOK) { continue }
-            return Some((form, frame, found.turn));
+            return Some((form, frame, found));
         }
         None
     }
@@ -1230,6 +1237,8 @@ impl<G: Game> Reader<G> {
         if proven { (self.sure, self.carry) = (Some(s), self.shot.clone().map(|shot| carry::Carry::from(shot, s.x, s.y))); }
         self.follow(s);
         if !proven { return }
+        // A sign on the arrow moves what is read of it for a moment: it follows slowly.
+        self.point = Some(self.point.map_or(self.spot, |p| (p.0 + (self.spot.0 - p.0) / 4.0, p.1 + (self.spot.1 - p.1) / 4.0)));
         if self.sided && self.home != self.aside { self.home = self.aside; keep(SIDES, format!("{:.1}", self.home).as_bytes()); }
         self.lies_here(now, s);
         (self.back, self.shown) = (None, None);

@@ -16,13 +16,13 @@ mod shots;
 /// Unix time in milliseconds.
 pub fn now_ms() -> u64 { plaza::now_ms() }
 
-use crate::draw::{paint::Painter, skin::Skin};
+use crate::draw::{layout, paint::Painter, skin::Skin};
 use crate::files::{self, Files, Net, Where};
 use crate::host::{Common, Host, Overlay, Source, Told};
 use crate::hub::{Game, Hub, Options, Stage};
 use crate::journal::{self, Journal};
 use crate::keys::{Action, Before, Given, Keys};
-use crate::live::{Sight, show};
+use crate::live::{self, Sight, show};
 use crate::manifest::{Manifest, Window};
 use crate::me::{self, Me as MeFolder, Mended};
 use crate::origins::{Origin, Origins, Via};
@@ -274,7 +274,7 @@ pub struct Program {
     /// The page shows the panels.
     panels: bool,
     painter: Option<Painter>,
-    painted: BTreeMap<(String, String), (Arc<Panel>, Own, String, Value)>,
+    painted: BTreeMap<(String, String), (Arc<Panel>, Own, String, Value, (i32, i32))>,
     /// What the player presses, in all games.
     keys: Keys,
     /// Pictures of plugins that were found, and the numbers for new names.
@@ -388,7 +388,7 @@ impl Program {
                     self.window = on;
                     self.told.1.clear();
                     // The page may still be there, and show what it showed when it is seen again.
-                    if !on { self.unpaint(); self.told.0 = None; }
+                    if !on { self.unpaint(); self.told.0 = None; if let Some(o) = &open { arranged(o); } }
                 }
                 Some(Msg::Shop(n)) => {
                     let list = matches!(n, News::List(_));
@@ -1030,7 +1030,7 @@ impl Program {
     fn panels(&mut self, id: &str, s: &Seat) -> Vec<Value> {
         let Some(w) = self.whole(id) else { return vec![] };
         let h = &s.host;
-        let (scene, size, all) = {
+        let (scene, size, all, news) = {
             let mut hub = h.hub();
             // What was really seen is in the place of its sample.
             let there: BTreeMap<_, _> = s.samples.iter().chain(&s.seen).collect();
@@ -1039,24 +1039,39 @@ impl Program {
             let mut scene = hub.scene();
             let mut found = Pictures::new();
             for (plugin, panel, _) in &all { for i in panel.images() { if let Ok(at) = hub.file(plugin, i) { found.insert((plugin.clone(), i.into()), (0, at)); } } }
+            // Those that are not with the game are on the screen while he arranges them: there he takes them with the mouse.
+            let loose: Vec<(String, Arc<Panel>)> = all.iter().filter(|a| a.2.screen.is_some()).map(|a| (a.0.clone(), a.1.clone())).collect();
+            let theirs = found.iter().filter(|(k, _)| loose.iter().any(|l| l.0 == k.0 && l.1.images().any(|i| i == k.1.as_str()))).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let news = hub.arrange(Some((loose, theirs)));
             scene.pictures = Arc::new(found);
-            (scene, if hub.size.1 > 0 { hub.size } else { shape(&self.game_at(hub.options.game.as_deref().unwrap_or_default()).join(SEEN)).unwrap_or((2560, 1440)) }, all)
+            (scene, self.pixels(&hub), all, news)
         };
+        if news { h.wake(); }
         all.into_iter().filter_map(|(plugin, panel, own)| {
             let key = (format!("{id}/{plugin}"), panel.id.clone());
             let has = panel.images().filter(|i| scene.pictures.contains_key(&(plugin.clone(), i.to_string()))).count();
-            if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, own) || p.3["has"] != has || p.3["wide"] != size.0 || p.3["high"] != size.1) {
-                let (image, at) = match self.paint(&scene, &plugin, &panel, own, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
+            // Where on the screen one lies that is not with the game is not painted.
+            if self.painted.get(&key).is_none_or(|p| (&p.0, p.1) != (&panel, own.laid()) || p.3["has"] != has || p.3["wide"] != size.0 || p.3["high"] != size.1) {
+                let (image, at, pushed) = match self.paint(&scene, &plugin, &panel, own, size) { Ok(i) => i, Err(e) => { h.hub().report("", &format!("the preview: {e}")); return None } };
+                let hang = layout::hang(&panel, size);
                 let at = json!({ "x": at.x, "y": at.y, "w": at.w, "h": at.h, "wide": size.0, "high": size.1, "has": has });
                 let name = self.put(Where::Bytes(image.png().ok()?.into()), "");
-                if let Some(old) = self.painted.insert(key.clone(), (panel, own, name, at)) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
+                if let Some(old) = self.painted.insert(key.clone(), (panel, own.laid(), name, at, ((hang.0 + pushed.0).round() as i32, (hang.1 + pushed.1).round() as i32))) { self.world.shelf.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.2); }
             }
             let p = self.painted.get(&key)?;
+            // Such a one is told where it lies as seen from the game's picture, which may be far beside it.
+            let mut at = p.3.clone();
+            if let Some(to) = own.screen {
+                let game = live::game_at().map_or((0, 0), |g| (g.x, g.y));
+                for (k, by) in [("x", to[0] - p.4.0 - game.0), ("y", to[1] - p.4.1 - game.1)] { let there = at[k].as_i64().unwrap_or(0) + by as i64; at[k] = json!(there); }
+            }
             let name = self.whole(id).and_then(|w| w.part(&plugin)).and_then(|m| m.panel.iter().find(|n| n.id == key.1).map(|n| &n.name).or(Some(&m.name)));
-            Some(json!({ "plugin": plugin, "id": key.1, "name": name, "image": p.2, "at": p.3, "x": own.x, "y": own.y, "unit": size.1, "size": own.size, "shade": own.shade, "locked": own.locked, "free": p.0.free(), "own": own.look() != h.hub().first() }))
+            Some(json!({ "plugin": plugin, "id": key.1, "name": name, "image": p.2, "at": at, "x": own.x, "y": own.y, "unit": size.1, "size": own.size, "shade": own.shade, "locked": own.locked, "screen": own.screen, "free": p.0.free(), "own": own.look() != h.hub().first() }))
         }).collect()
     }
-    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Arc<Panel>, own: Own, size: (u32, u32)) -> crate::draw::canvas::Result<(Image, Rect)> {
+    /// As large as the game's picture is, or was when it was last seen.
+    fn pixels(&self, hub: &Hub) -> (u32, u32) { if hub.size.1 > 0 { hub.size } else { shape(&self.game_at(hub.options.game.as_deref().unwrap_or_default()).join(SEEN)).unwrap_or((2560, 1440)) } }
+    fn paint(&mut self, scene: &Scene, plugin: &str, panel: &Arc<Panel>, own: Own, size: (u32, u32)) -> crate::draw::canvas::Result<(Image, Rect, (f32, f32))> {
         let painter = match &mut self.painter { Some(p) => p, none => none.insert(Painter::new()?) };
         let mut scene = scene.clone();
         // Its pictures are those of what is in the scene, and nothing is while no game runs.
@@ -1072,7 +1087,7 @@ impl Program {
         let on = v["on"].as_bool().unwrap_or_default();
         match t("do") {
             // A new page knows nothing yet.
-            "hello" => { self.show_panels(false); self.told.1.clear(); return Ok(()) }
+            "hello" => { self.show_panels(false); if let Some(o) = open.as_ref() { arranged(o); } self.told.1.clear(); return Ok(()) }
             "healed" => { if t("text") == me::says(&self.mended) { self.mended.clear(); } return Ok(()) }
             "enter" => return self.enter(open, t("game")),
             "shots" => return self.shots_order(v),
@@ -1136,7 +1151,7 @@ impl Program {
                 o.common.wake();
                 return Ok(());
             }
-            "panels" => { self.show_panels(on); return Ok(()) }
+            "panels" => { self.show_panels(on); if !on { arranged(o); } return Ok(()) }
             _ => {}
         }
         // `in`: the plugin; `plugin`: which part of it.
@@ -1211,7 +1226,24 @@ impl Program {
                 let mut hub = host.hub();
                 let was = hub.own(plugin, id);
                 let n = |k: &str, or: f32| v[k].as_f64().map_or(or, |n| n as f32);
-                hub.put(plugin, id, v["size"].is_number().then(|| Own { x: n("x", was.x), y: n("y", was.y), size: n("size", was.size), shade: n("shade", was.shade), locked: v["locked"].as_bool().unwrap_or(was.locked) }))?;
+                // Where on the screen it lies the page only tells when it has moved it.
+                let screen = v["screen"].as_array().and_then(|a| Some([a.first()?.as_f64()?.round() as i32, a.get(1)?.as_f64()?.round() as i32])).or(was.screen);
+                hub.put(plugin, id, v["size"].is_number().then(|| Own { x: n("x", was.x), y: n("y", was.y), size: n("size", was.size), shade: n("shade", was.shade), locked: v["locked"].as_bool().unwrap_or(was.locked), screen }))?;
+            }
+            // With the game again, or no longer: then it stays on the screen where it lies now, wherever the game's window goes. Turned back,
+            // it is where it lies as far as the game's picture reaches.
+            "follow" if !self.world.phone => {
+                let which = (plugin.to_string(), id.to_string());
+                let panel = s.seen.get(&which).or_else(|| s.samples.get(&which)).ok_or("no such panel")?;
+                let mut hub = host.hub();
+                let (was, size) = (hub.own(plugin, id), self.pixels(&hub));
+                let (hang, unit, game) = (layout::hang(&hub.edged(panel), size), crate::picture::unit(size), live::game_at().map_or((0.0, 0.0), |g| (g.x as f32, g.y as f32)));
+                let to = match (on, was.screen) {
+                    (false, None) => Own { screen: Some([(game.0 + hang.0 + was.x * unit).round() as i32, (game.1 + hang.1 + was.y * unit).round() as i32]), ..was },
+                    (true, Some(at)) => Own { x: (at[0] as f32 - game.0 - hang.0) / unit, y: (at[1] as f32 - game.1 - hang.1) / unit, screen: None, ..was },
+                    _ => was,
+                };
+                hub.put(plugin, id, Some(to))?;
             }
             "fetch" => {
                 self.about(of).fetch = Some(on);
@@ -1317,6 +1349,8 @@ fn written(seen: &BTreeMap<(String, String), Arc<Panel>>) -> Vec<u8> {
     json!(seen.iter().map(|((plugin, _), p)| json!({ "plugin": plugin, "panel": **p })).collect::<Vec<_>>()).to_string().into_bytes()
 }
 /// Those that cannot be read are left out: they are only a preview.
+/// He no longer arranges the panels of this game: those that are not with it let the mouse through again, and are gone while nothing runs.
+fn arranged(o: &Open) { for s in o.seats.values() { if s.host.hub().arrange(None) { s.host.wake(); } } }
 fn panels(b: &[u8]) -> BTreeMap<(String, String), Arc<Panel>> {
     #[derive(Deserialize)]
     struct Of { plugin: String, panel: Panel }

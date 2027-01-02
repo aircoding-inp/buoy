@@ -300,8 +300,8 @@ impl Painter {
         })
     }
     /// One panel by itself with nothing behind it, as large as in a game's picture of this size, and where in that it lies. The
-    /// scene names its skin, its pictures and what the player made of it.
-    pub fn alone(&mut self, scene: &Scene, plugin: &str, p: &Panel, size: (u32, u32)) -> Result<(Image, Rect)> {
+    /// scene names its skin, its pictures and what the player made of it. Last, how far the picture's edge has pushed it.
+    pub fn alone(&mut self, scene: &Scene, plugin: &str, p: &Panel, size: (u32, u32)) -> Result<(Image, Rect, (f32, f32))> {
         self.take(scene, size);
         let own = scene.own(plugin, p);
         let l = self.lay(plugin, p, size, &own)?;
@@ -310,7 +310,7 @@ impl Painter {
         let mut px = vec![0; at.w as usize * at.h as usize * 4];
         self.easel.over(&mut px, at.w, at.h, |to| { to.begin_at(v(at.x as f32, at.y as f32)); self.panel(to, plugin, &l, own.shade, true) })?;
         for p in px.chunks_exact_mut(4) { let a = p[3].max(1) as u32; let m = |c: u8| (c as u32 * 255 / a).min(255) as u8; [p[0], p[1], p[2]] = [m(p[2]), m(p[1]), m(p[0])]; }
-        Ok((Image { w: at.w, h: at.h, rgba: px }, at))
+        Ok((Image { w: at.w, h: at.h, rgba: px }, at, l.pushed))
     }
     /// Lines with their distances from a corner in units of `area`, over the part of the game's picture that is to be read.
     pub fn grid(&self, to: &Canvas, corner: Corner, size: (u32, u32), part: &Rect) -> Result<()> {

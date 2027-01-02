@@ -71,7 +71,7 @@ Buoy 通过识别屏幕画面确定位置，所有操作由玩家本人完成。
 
 ### 地图数据
 
-点位、底图和图标由程序直接从原处下载到你的电脑，这个仓库里没有。感谢这些项目：
+点位、底图和图标由程序直接从原处下载到你的电脑，这个仓库里没有；放在 GitHub 上的那部分在原处连不上时，由 Buoy 的服务器原样转给你。感谢这些项目：
 
 - 白银之城：[Gucia Library](https://github.com/Mercynuonuo/gucia-library-map)、[寻迹图鉴](https://github.com/XinLinYu/silver-palace-map-companion)
 - 原神：官方大地图、[genshin-map-data](https://github.com/kxxoling/genshin-map-data)

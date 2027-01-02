@@ -1,6 +1,6 @@
 id = "nte"
 name = "异环"
-version = "0.1.3"
+version = "0.1.4"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
@@ -28,6 +28,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
 ]
 list = "places.txt"
 whole = true
@@ -40,6 +41,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
 ]
 list = "small.txt"
 whole = true
@@ -52,6 +54,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
 ]
 list = "large.txt"
 
@@ -63,6 +66,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
 ]
 list = "icons.txt"
 
@@ -75,6 +79,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-Map@3323855f7a7ecd8e7436e3f288ca42f638518fbc",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-Map/3323855f7a7ecd8e7436e3f288ca42f638518fbc",
 ]
 list = "photos.txt"
 
@@ -88,6 +93,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MapSource@a079e2848e08523d25189f7fa040515d101db8d2/tiles",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MapSource@a079e2848e08523d25189f7fa040515d101db8d2/tiles",
     "https://raw.githubusercontent.com/Maa-NTE/MapSource/a079e2848e08523d25189f7fa040515d101db8d2/tiles",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MapSource/a079e2848e08523d25189f7fa040515d101db8d2/tiles",
 ]
 list = "new-small.txt"
 whole = true
@@ -100,6 +106,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MapSource@a079e2848e08523d25189f7fa040515d101db8d2/tiles",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MapSource@a079e2848e08523d25189f7fa040515d101db8d2/tiles",
     "https://raw.githubusercontent.com/Maa-NTE/MapSource/a079e2848e08523d25189f7fa040515d101db8d2/tiles",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MapSource/a079e2848e08523d25189f7fa040515d101db8d2/tiles",
 ]
 list = "new-large.txt"
 
@@ -113,6 +120,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
 ]
 list = "warren.txt"
 
@@ -124,6 +132,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
 ]
 list = "warren-small.txt"
 
@@ -135,6 +144,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
 ]
 list = "warren-large.txt"
 
@@ -146,6 +156,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://fastly.jsdelivr.net/gh/Maa-NTE/MaaNTE-999@e3ef9e4b819f34b63806a24379f08c5b4af5e474",
     "https://raw.githubusercontent.com/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
+    "https://buoy.inprior.com/from/github/Maa-NTE/MaaNTE-999/e3ef9e4b819f34b63806a24379f08c5b4af5e474",
 ]
 list = "warren-icons.txt"
 

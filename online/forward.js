@@ -4,7 +4,7 @@
 // COMMONS (where the service is, ending with a slash) and COMMONS_KEY (what it is let in with) are secrets of that project; nothing is kept
 // or written down here.
 // Only against floods, in bytes: how large a map may be the service says itself (`map_kb` in numbers.json), and this lies above it.
-const LARGE = { '/commons/write': 4 * 1024 * 1024, '/commons/walk': 64 * 1024, '/commons/lost': 512 * 1024 };
+const LARGE = { '/commons/write': 4 * 1024 * 1024, '/commons/walk': 64 * 1024, '/commons/lost': 4 * 1024 * 1024 };
 const answer = (status, body = '{}') => new Response(body, { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 const hex = b => [...new Uint8Array(b)].map(n => n.toString(16).padStart(2, '0')).join('');
 

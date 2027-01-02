@@ -166,7 +166,7 @@ impl<G: Game> Reader<G> {
         let chart = self.sure.map(|s| self.charts[s.chart].known().to_string());
         let s = self.sure;
         let still = self.following && !self.carried && self.fails == 0 && !self.stale && !self.blind && self.busy == Busy::No;
-        let see = See { now, chart: chart.as_deref(), x: s.map_or(0.0, |s| s.x), y: s.map_or(0.0, |s| s.y), z: self.height.at(now), ago: s.map_or(u64::MAX, |s| if still { 0 } else { now.saturating_sub(s.at) }), metres: s.map_or(0.0, |s| s.metres), turn: self.turn, arrow: &|| Self::now(&self.drawn, self.form, self.sided).map(|n| Self::forms()[n.0]) };
+        let see = See { now, chart: chart.as_deref(), x: s.map_or(0.0, |s| s.x), y: s.map_or(0.0, |s| s.y), z: self.height.at(now), ago: s.map_or(u64::MAX, |s| if still { 0 } else { now.saturating_sub(s.at) }), metres: s.map_or(0.0, |s| s.metres), turn: self.turn, arrow: &|| Self::now(&self.drawn, self.form, self.sided, self.point).map(|n| Self::forms()[n.0]) };
         f(&mut self.game, &see)
     }
     /// He is on one of these charts, or no longer where he was: then he is looked for everywhere, at once.

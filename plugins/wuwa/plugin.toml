@@ -1,6 +1,6 @@
 id = "wuwa"
 name = "鸣潮"
-version = "0.1.10"
+version = "0.1.11"
 interface = "0.3.15"
 
 gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
@@ -80,6 +80,7 @@ from = [
     "https://gcore.jsdelivr.net/gh/kahvia-d/IMAO@d37387d429fb1f7df40c95e484b983bbc57d9e4d",
     "https://fastly.jsdelivr.net/gh/kahvia-d/IMAO@d37387d429fb1f7df40c95e484b983bbc57d9e4d",
     "https://raw.githubusercontent.com/kahvia-d/IMAO/d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+    "https://buoy.inprior.com/from/github/kahvia-d/IMAO/d37387d429fb1f7df40c95e484b983bbc57d9e4d",
 ]
 list = "heights.txt"
 whole = true
