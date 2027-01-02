@@ -1,0 +1,76 @@
+id = "endfield"
+name = "明日方舟：终末地"
+version = "0.1.7"
+interface = "0.3.15"
+
+gives = ["position@1", "walking@1", "places@1", "map@1", "count@1", "taken@1"]
+
+[game]
+id = "endfield"
+skin = "skin.toml"
+window = { class = "UnityWndClass", title = ["明日方舟：终末地", "Endfield", "Arknights: Endfield"], apps = ["com.hypergryph.endfield", "com.gryphline.endfield.gp"] }
+# Between the task list, the team and the chat; the number is at the edge below.
+photo = ["middle", -0.55, -0.31, 1.1, 0.62]
+
+[[screen]]
+id = "walking"
+fact = "walking@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Its places change without notice; its pictures have a version in their address,
+# and tiles.txt names those that are there.
+[[data]]
+id = "places"
+name = "地图"
+from = ["https://zonai.skland.com/web/v1/game/endfield", "https://zonai.skport.com/web/v1/game/endfield"]
+list = "places.txt"
+whole = true
+live = true
+
+# The same for maps that came after places.txt was written. The plugin makes the list.
+[[data]]
+id = "more"
+name = "地图"
+from = ["https://zonai.skland.com/web/v1/game/endfield", "https://zonai.skport.com/web/v1/game/endfield"]
+list = "more.txt"
+
+[[data]]
+id = "small"
+name = "地图"
+from = ["https://assets.skland.com/game-map/endfield", "https://assets.skport.com/game-map/endfield"]
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = ["https://assets.skland.com/game-map/endfield", "https://assets.skport.com/game-map/endfield"]
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://bbs.hycdn.cn"
+list = "icons.txt"
+
+# 像差, which the official map does not have: from Endfield-Map-CLS (https://github.com/Lemon-miaow/Endfield-Map-CLS, MIT). It is not in this
+# repository: each player fetches it from there, always the same version.
+[[data]]
+id = "valley"
+name = "像差地图"
+from = [
+    "https://cdn.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+    "https://gcore.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+    "https://fastly.jsdelivr.net/gh/Lemon-miaow/Endfield-Map-CLS@62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+    "https://raw.githubusercontent.com/Lemon-miaow/Endfield-Map-CLS/62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+    "https://buoy.inprior.com/from/github/Lemon-miaow/Endfield-Map-CLS/62d4e9019b3c92bc8f115f06343a0ee8cd83b239/source_images",
+]
+list = "valley.txt"
+whole = true
+spare = true
+
+[lines]
+taken = "已集齐的地区"

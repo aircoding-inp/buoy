@@ -1,0 +1,5 @@
+id = "promilia-collect"
+name = "全收集指引"
+version = "0.4.2"
+interface = "0.3.16"
+parts = ["promilia", "collect"]
