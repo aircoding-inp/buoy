@@ -231,6 +231,7 @@ struct Silver {
     /// Whose record holds, and what the minimap has shown of him; what was said of that last.
     account: String,
     his: His,
+    quick_skip: bool,
     said: String,
     /// What the log has about the signs, and when that was looked at last.
     told_signs: (u64, String),
@@ -243,7 +244,8 @@ struct Silver {
 buoy::plugin!(Silver);
 
 impl buoy::Plugin for Silver {
-    fn start(_: u64, _: Settings) -> Silver {
+    fn start(_: u64, settings: Settings) -> Silver {
+        let quick_skip = settings.on("quick_skip");
         let (account, sure) = buoy::playing();
         let (mut empty, mut known) = (empty(&account), known(&account));
         // What waited when the program ended is his as well once he is read, unless there are others.
@@ -251,7 +253,9 @@ impl buoy::Plugin for Silver {
             empty.extend(self::empty(WAITS));
             known.add(&self::known(WAITS));
         }
-        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, who: who::Reader::new(WHO), busy: Busy::No, stale: false, heard: 0, moved: 0, last: None, following: false, facing: 0.0, fixed: 0, kinds: 0..KINDS.len(), away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), inside: None, fresh: false, settled: false, carried: None, told: None, his: His::new(empty, known), account, said: String::new(), told_signs: (0, String::new()), colours: None, looked: 0, map: map::Map::default() };
+        let mut his = His::new(empty, known);
+        his.set_quick_skip(quick_skip);
+        let mut s = Silver { sheets: vec![], minimap: if touch() { ON_PHONE } else { ON_PC }, arrow: Arrow::new(), rim: Rim::new(), open: false, covered: false, seeing: false, who: who::Reader::new(WHO), busy: Busy::No, stale: false, heard: 0, moved: 0, last: None, following: false, facing: 0.0, fixed: 0, kinds: 0..KINDS.len(), away: false, what: None, fails: 0, again: 0, wait: 0, blind: false, lost: 0, near: 0.0, read: String::new(), tries: (0, 0), inside: None, fresh: false, settled: false, carried: None, told: None, his, quick_skip, account, said: String::new(), told_signs: (0, String::new()), colours: None, looked: 0, map: map::Map::default() };
         if sure { s.is_his(); } else { s.his.hold(); s.put_by(); }
         // The page waits for the places, and nobody yet for the map.
         s.places();
@@ -265,6 +269,14 @@ impl buoy::Plugin for Silver {
                 ("screen", MAP, v) => self.map.open(v == "open"),
                 ("game", _, "covered" | "gone") => { self.covered = true; self.sight(now) }
                 ("game", _, "front") => { self.covered = false; self.sight(now) }
+                ("setting", "quick_skip", v) => {
+                    let on = v == "true";
+                    if self.quick_skip != on {
+                        self.quick_skip = on;
+                        self.his.set_quick_skip(on);
+                        self.taken();
+                    }
+                }
                 ("changed", "minimap", _) => { self.changed(now); self.go(now) }
                 ("changed", "map", _) => self.map.moved(),
                 ("changed", "map-rests", _) => self.map.rests(&self.sheets),
@@ -605,8 +617,20 @@ impl Silver {
         let version = list.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
         let fact = json::json!({ "file": PLACES, "version": format!("{version:016x}") });
         let shown = store::get(SHOWN).and_then(|b| json::from_slice(&b).ok()).unwrap_or_default();
+        let quick_skip = self.quick_skip;
         // Before the places, on which others begin: what is said here is what was known before, not what he does now.
-        match json::from_slice(&list) { Ok(all) => { self.his.places(|empty| Signs::read(&all, &shown, &json::json!(empty))); self.taken(); self.ground(); } Err(e) => log(&format!("{PLACES}: {e}")) }
+        match json::from_slice(&list) {
+            Ok(all) => {
+                self.his.places(|empty| {
+                    let mut s = Signs::read(&all, &shown, &json::json!(empty));
+                    s.set_quick_skip(quick_skip);
+                    s
+                });
+                self.taken();
+                self.ground();
+            }
+            Err(e) => log(&format!("{PLACES}: {e}")),
+        }
         if let Err(e) = facts::publish("photos@1", (!made.photos.is_empty()).then_some("{}"), false) { log(&format!("publish: {e}")); }
         if let Err(e) = facts::publish("places@1", Some(&fact.to_string()), false) { log(&format!("publish: {e}")); }
     }
