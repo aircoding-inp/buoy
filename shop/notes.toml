@@ -6,6 +6,16 @@
 # with what it is `of`. `stock` refuses a new version that nothing here speaks of, on each of the two.
 
 [[note]]
+on = "pc"
+title = "更新不了时，重新下载一次"
+date = "2027-01-02"
+text = [
+    "更新失败或一直「重试」：到 buoy-shop.pages.dev 下载新版，解压后打开",
+    "0.3.6 和之后的版本：旧文件夹可以删，收集记录和设置都在",
+    "0.3.5 和之前的版本：记录在旧文件夹里，把新的 buoy.exe 放进去再打开",
+]
+
+[[note]]
 program = "0.4.3"
 on = "pc"
 title = "Buoy 0.4.3"
