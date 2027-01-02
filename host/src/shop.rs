@@ -398,7 +398,7 @@ fn unpacked(b: Vec<u8>, f: &File) -> Result<Vec<u8>, String> {
     Ok(all)
 }
 
-// ---- putting it in place, on the same disk, so that a name is all that changes
+// ---- putting it in place, so that a name is all that changes. Plugins lie on the disk of what is fetched; the program may lie on another.
 
 /// What has only just been written is often still held open by a virus scanner, for less than this.
 pub(crate) fn patient(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
@@ -418,9 +418,22 @@ pub fn put_folder(new: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 const OLD: &str = "old";
+const NEAR: &str = "new";
 /// Single files into a folder with others. Windows lets a running program be renamed, not written over; `clean` takes the old ones away
 /// when it no longer runs.
-pub fn put_files(new: &Path, names: &[String], into: &Path) -> Result<(), String> {
+pub fn put_files(new: &Path, names: &[String], into: &Path) -> Result<(), String> { place(new, names, into, |from, to| std::fs::rename(from, to)) }
+/// `rename` brings a file to the folder. Windows refuses that from one disk to another, and then the file is written there anew: all of
+/// them stand beside their places before one of those that are there is touched.
+fn place(new: &Path, names: &[String], into: &Path, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
+    let near = |n: &String| into.join(n).with_added_extension(NEAR);
+    let come = names.iter().try_for_each(|n| {
+        let (from, to) = (new.join(n), near(n));
+        match patient(|| rename(&from, &to)) {
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => std::fs::copy(&from, &to).and_then(|_| std::fs::OpenOptions::new().write(true).open(&to)?.sync_all()).map(|()| { let _ = std::fs::remove_file(&from); }),
+            r => r,
+        }.map_err(|e| format!("{}: {e}", into.join(n).display()))
+    });
+    if come.is_err() { for n in names { let _ = std::fs::remove_file(near(n)); } return come; }
     let mut moved: Vec<(PathBuf, PathBuf, bool)> = vec![];
     let done = names.iter().try_for_each(|n| {
         let (to, old) = (into.join(n), into.join(n).with_added_extension(OLD));
@@ -429,9 +442,12 @@ pub fn put_files(new: &Path, names: &[String], into: &Path) -> Result<(), String
         let had = to.exists();
         if had { patient(|| std::fs::rename(&to, &old)).map_err(say)?; }
         moved.push((to.clone(), old, had));
-        patient(|| std::fs::rename(new.join(n), &to)).map_err(say)
+        patient(|| std::fs::rename(near(n), &to)).map_err(say)
     });
-    if done.is_err() { for (to, old, had) in moved.iter().rev() { let _ = std::fs::remove_file(to); if *had { let _ = std::fs::rename(old, to); } } }
+    if done.is_err() {
+        for (to, old, had) in moved.iter().rev() { let _ = std::fs::remove_file(to); if *had { let _ = std::fs::rename(old, to); } }
+        for n in names { let _ = std::fs::remove_file(near(n)); }
+    }
     done
 }
 pub fn clean(folder: &Path) {
@@ -656,6 +672,31 @@ mod tests {
         std::fs::write(d.join("home/mine.old"), "not ours").unwrap();
         clean(&d.join("home"));
         assert!(!d.join("home/a.old").exists() && d.join("home/mine.old").exists() && d.join("home/keep").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A player's program lies on D while what is fetched lies on C: Windows moves no file from one disk to the other.
+    #[test]
+    fn files_come_from_another_disk() {
+        let d = folder("disks");
+        for (f, t) in [("home/a", "1"), ("new/a", "2"), ("new/b", "2")] { files::put(&d.join(f), t.as_bytes()).unwrap(); }
+        let names: Vec<String> = ["a", "b"].iter().map(|n| n.to_string()).collect();
+        let refused = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices));
+        place(&d.join("new"), &names, &d.join("home"), refused).unwrap();
+        assert!(std::fs::read(d.join("home/a")).unwrap() == b"2" && std::fs::read(d.join("home/b")).unwrap() == b"2" && std::fs::read(d.join("home/a.old")).unwrap() == b"1");
+        assert!(!d.join("home/a.new").exists() && !d.join("new/a").exists());
+        // One that does not arrive: the program stays whole, and nothing half lies beside it.
+        files::put(&d.join("new/a"), b"3").unwrap();
+        assert!(place(&d.join("new"), &names, &d.join("home"), refused).is_err());
+        assert!(std::fs::read(d.join("home/a")).unwrap() == b"2" && !d.join("home/a.new").exists());
+        // With Windows itself, where `BUOY_OTHER_DISK` names a folder on another disk than the tests' own.
+        if let Some(other) = std::env::var_os("BUOY_OTHER_DISK").map(|o| PathBuf::from(o).join(format!("buoy-disks-{}", std::process::id()))) {
+            for n in &names { files::put(&other.join(n), b"4").unwrap(); }
+            assert_eq!(std::fs::rename(other.join("a"), d.join("home/x")).unwrap_err().kind(), std::io::ErrorKind::CrossesDevices);
+            put_files(&other, &names, &d.join("home")).unwrap();
+            assert!(std::fs::read(d.join("home/a")).unwrap() == b"4" && std::fs::read(d.join("home/b")).unwrap() == b"4");
+            std::fs::remove_dir_all(other).unwrap();
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

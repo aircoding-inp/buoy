@@ -152,14 +152,17 @@ public final class Main extends Activity {
         }
     }
     private void pick(Intent i, int what) { startActivityForResult(i.addCategory(Intent.CATEGORY_OPENABLE), what); }
-    /** To draw over other programs, then to record the screen; each is asked for by Android itself. */
+    /** To draw over other programs, then to record the screen; each is asked for by Android itself. Where its words do not say what he is
+        to do, the page says it first and sends the order again with `told`. It guides without notifications, so they are not asked for. */
     private void allowed() {
-        if (!Settings.canDrawOverlays(this)) { startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())), OVER); return; }
-        // One question after the other: while a second one is open, Android keeps the answer to the first.
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, RECORD); else record();
+        String told = asked.optString("told");
+        // A list of all programs, in which he has to find this one.
+        if (!Settings.canDrawOverlays(this)) { if (told.equals("over")) startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())), OVER); else tells("over"); return; }
+        // From Android 14 on he chooses what is shared, among pictures without names; once it has worked he knows the way.
+        if (Build.VERSION.SDK_INT >= 34 && !told.equals("share") && !getPreferences(MODE_PRIVATE).getBoolean("shared", false)) { tells("share"); return; }
+        record();
     }
-    /** It guides without notifications too. */
-    @Override public void onRequestPermissionsResult(int what, String[] of, int[] answers) { if (what == RECORD && asked != null) record(); }
+    private void tells(String what) { asked = null; web.evaluateJavascript("window.sure && window.sure('" + what + "')", null); }
     private void record() {
         // Android offers one app alone, if it can, or the whole screen; `Guide` finds out which it became. Only of the game alone can
         // something be drawn on its maps, for in a picture of the whole screen that would lie over what is read there.
@@ -167,6 +170,8 @@ public final class Main extends Activity {
         startActivityForResult(Build.VERSION.SDK_INT >= 34 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice()) : m.createScreenCaptureIntent(), RECORD);
     }
     /** To the player. Of what went wrong only the kind goes into the log: Android's own words may name a file of his. */
+    /** What has begun or not, for a moment. */
+    private static void say(String text) { try { heard(new JSONObject().put("do", "say").put("text", text).put("ms", 3000).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); } }
     private static void say(String text, Exception e) { try { heard(new JSONObject().put("do", "say").put("text", text).put("why", e.getClass().getName()).toString()); } catch (Exception x) { android.util.Log.w("buoy", x); } }
 
     @Override protected void onActivityResult(int what, int code, Intent got) {
@@ -174,14 +179,19 @@ public final class Main extends Activity {
         if (what == SHOT) { if (shots != null) shots.onReceiveValue(chosen(code, got)); shots = null; return; }
         JSONObject v = asked;
         if (v == null) return;
-        if (what == OVER) { if (Settings.canDrawOverlays(this)) allowed(); return; }
+        if (what == OVER) { if (Settings.canDrawOverlays(this)) allowed(); else { asked = null; say("没有允许显示在其他应用上层，指引没有开始"); } return; }
         asked = null;
+        // Without his yes nothing has begun, and the page looks as if he had not pressed.
+        if (what == RECORD && (code != RESULT_OK || got == null)) { say("没有允许共享屏幕，指引没有开始"); return; }
         if (code != RESULT_OK || got == null) return;
         if (what == RECORD) {
             Guide.start(this, code, got);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("shared", true).apply();
+            v.remove("told");
             heard(v.toString());
             Intent game = Side.opens(Side.game);
-            if (game != null) startActivity(game);
+            // In the game he sees the guide itself; here he has to be told where it is.
+            if (game != null) startActivity(game); else say("指引已开始，进入游戏即可");
             return;
         }
         Uri at = got.getData();

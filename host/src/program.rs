@@ -293,7 +293,8 @@ pub struct Program {
     faced: Option<Instant>,
     turn: Option<String>,
     told: (Option<Instant>, String),
-    says: (u64, String),
+    /// The last, with its number, and for how many milliseconds it is shown if not for as long as others.
+    says: (u64, String, u64),
     /// The backups of the files that belong to no game.
     me: MeFolder,
     /// What was broken, until the page has shown it.
@@ -344,7 +345,7 @@ impl Program {
         let crashed = world.journal.crashed();
         let origins = Origins::read(&world.data);
         let me = MeFolder::of_all(&world.data);
-        let mut p = Program { origins, keys: Keys::default(), me, mended: vec![], unwritten: BTreeMap::new(), tried: Instant::now(), shut: BTreeSet::new(), world, line: line.clone(), account: Default::default(), shop: Default::default(), guests: Default::default(), mirror: Default::default(), feedback: Default::default(), commons: Default::default(), shots: Default::default(), inbox: Some(inbox), kept: Kept::default(), plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), maps: BTreeMap::new(), wants: Default::default(), names: 0, there: BTreeSet::new(), pad: None, looked: None, faced: None, turn: None, told: (None, String::new()), says: (0, String::new()), crashed, late: BTreeSet::new(), clock: Box::new(|| now_ms().saturating_add_signed(crate::machine::ahead_of_utc_ms())), day: 0, traffic };
+        let mut p = Program { origins, keys: Keys::default(), me, mended: vec![], unwritten: BTreeMap::new(), tried: Instant::now(), shut: BTreeSet::new(), world, line: line.clone(), account: Default::default(), shop: Default::default(), guests: Default::default(), mirror: Default::default(), feedback: Default::default(), commons: Default::default(), shots: Default::default(), inbox: Some(inbox), kept: Kept::default(), plugins: BTreeMap::new(), window: false, panels: false, painter: None, painted: BTreeMap::new(), images: BTreeMap::new(), maps: BTreeMap::new(), wants: Default::default(), names: 0, there: BTreeSet::new(), pad: None, looked: None, faced: None, turn: None, told: (None, String::new()), says: (0, String::new(), 0), crashed, late: BTreeSet::new(), clock: Box::new(|| now_ms().saturating_add_signed(crate::machine::ahead_of_utc_ms())), day: 0, traffic };
         // As it was before this program makes anything of it.
         p.back_up();
         p.day = (p.clock)() / me::DAY_MS;
@@ -470,7 +471,7 @@ impl Program {
     /// The same when his own words are in it, or where a file of his lies: `log` says it without them.
     fn say_but(&mut self, text: String, log: &str) {
         self.world.journal.say(|| format!("! said: {log}"));
-        self.says = (self.says.0 + 1, text);
+        self.says = (self.says.0 + 1, text, 0);
     }
     /// What the player does. Of what he has written or picked only that it was there.
     fn note_order(&self, v: &Value) {
@@ -830,7 +831,7 @@ impl Program {
         let games = self.games();
         // How many of them he has put in order himself: one, if he has only a favourite.
         let ordered = self.kept.order.iter().filter(|o| games.iter().any(|g| g["id"] == **o)).count();
-        let all = json!({ "games": games, "ordered": ordered, "last": self.kept.game, "open": open.map(|o| self.opened(o)), "weighed": self.weighed_state(), "keys": self.keys(open), "shop": self.plaza(), "guests": self.guests(), "says": [self.says.0, self.says.1], "healed": me::says(&self.mended), "crashed": self.crashed, "feedback": self.feedback_state(), "commons": self.commons_state(open.and_then(|o| o.land())), "notes": self.notes() }).to_string();
+        let all = json!({ "games": games, "ordered": ordered, "last": self.kept.game, "open": open.map(|o| self.opened(o)), "weighed": self.weighed_state(), "keys": self.keys(open), "shop": self.plaza(), "guests": self.guests(), "says": self.says, "healed": me::says(&self.mended), "crashed": self.crashed, "feedback": self.feedback_state(), "commons": self.commons_state(open.and_then(|o| o.land())), "notes": self.notes() }).to_string();
         if all != self.told.1 { (self.world.out)(all.clone()); self.told.1 = all; }
     }
 
@@ -1103,6 +1104,8 @@ impl Program {
                 let (log, why): (_, String) = (journal::unquoted(t("text")), journal::unquoted(t("why")).chars().take(400).map(|c| if c.is_control() { ' ' } else { c }).collect());
                 if !why.is_empty() { self.world.journal.say(|| format!("! {why}")); }
                 self.say_but(t("text").into(), &log);
+                // What only tells that something has begun goes again soon.
+                self.says.2 = v["ms"].as_u64().unwrap_or(0).min(20_000);
                 return Ok(());
             }
             "scan" => { self.scan_again(open); return Ok(()) }

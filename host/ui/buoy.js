@@ -20,6 +20,7 @@ function now() {
   if (p.new) {
     const free = ['free', '用默认下载源'], bad = m.cdk === 'wrong' || m.cdk === 'expired';
     if (p.fault && p.fault !== 'disk') return { says: p.why, main: free };
+    if (p.why?.startsWith('not put')) return { says: '没装上', main: [p.by === 'mirror' ? 'renew' : 'free', '重试'] };
     if (p.why) return { says: p.fault || p.by === 'mirror' ? p.why : '没下完', main: [p.by === 'mirror' ? 'renew' : 'free', '重试'] };
     return m.on && bad ? { says: m.why, main: free } : { says: p.says || '', main: ['renew', `更新到 ${p.new}`] };
   }

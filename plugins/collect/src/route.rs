@@ -878,12 +878,16 @@ impl Route {
 
     /// Files that may be needed soon: what is told of the next places.
     pub fn files(&self, count: usize) -> Vec<String> {
-        self.ahead().filter_map(|g| self.d.lamp(g)).map(|l| &l.photo).chain(self.order.iter().take(count).flat_map(|&i| [&self.d.places[i].photo, &self.d.places[i].told])).filter(|p| !p.is_empty()).cloned().collect()
+        self.ahead().filter_map(|g| self.d.lamp(g)).map(|l| &l.photo).chain(self.order.iter().take(count).flat_map(|&i| { let p = &self.d.places[i]; [&p.photo, &p.told].into_iter().chain(p.more.iter().map(|m| &m.0)) })).filter(|p| !p.is_empty()).cloned().collect()
     }
 
-    /// The map's picture of what he looks for now: before a door that is the door.
-    pub fn photo(&self, v: &View) -> Option<&str> {
-        match v.gate { Some(g) => self.d.lamp(g).map(|l| l.photo.as_str()), None => v.target.map(|t| self.d.places[t].photo.as_str()) }.filter(|p| !p.is_empty())
+    /// The map's pictures of what he looks for now, each with what is said of it alone: before a door that is the door.
+    pub fn leaves(&self, v: &View) -> Vec<(&str, &str)> {
+        let all: Vec<(&str, &str)> = match v.gate {
+            Some(g) => self.d.lamp(g).map(|l| (l.photo.as_str(), "")).into_iter().collect(),
+            None => v.target.map(|t| &self.d.places[t]).into_iter().flat_map(|p| [(p.photo.as_str(), "")].into_iter().chain(p.more.iter().map(|m| (m.0.as_str(), m.1.as_str())))).collect(),
+        };
+        all.into_iter().filter(|l| !l.0.is_empty()).collect()
     }
 
     /// The next moment at which something changes by itself.
@@ -1431,7 +1435,7 @@ mod tests {
 
     #[test]
     fn down_into_a_sewer_and_up_again() {
-        let mut p = town(&[below("s", 80.0, 60.0, "b2"), below("t", 120.0, 60.0, "b1")]);
+        let mut p = town(&[with(below("s", 80.0, 60.0, "b2"), json!({ "photos": [{ "file": "s-2.jpg", "text": "在红框里" }, { "text": "only words" }] })), below("t", 120.0, 60.0, "b1")]);
         p.at(200.0, 40.0);
         let v = p.view();
         assert_eq!((v.gate, v.metres, v.turn), (Some(0), 160.0, 270.0));
@@ -1439,7 +1443,7 @@ mod tests {
         p.at(50.0, 40.0);
         assert_eq!((p.view().tips.len(), p.view().arrived), (2, false));
         // Before the way down he is shown the way down, not the thing below.
-        assert_eq!(p.r.photo(&p.view()), Some("E1.jpg"));
+        assert_eq!(p.r.leaves(&p.view()), [("E1.jpg", "")]);
         assert_eq!(p.marks("street"), [(40.0, 40.0, true)]);
         assert!(p.marks("b1").contains(&(120.0, 60.0, false)));
         // Below, one floor too high.
@@ -1450,7 +1454,8 @@ mod tests {
         assert!(p.marks("b1").contains(&(80.0, 60.0, false)), "he sees below him what he looks for");
         p.go("b2", 78.0, 60.0);
         assert!(p.view().arrived);
-        assert_eq!(p.r.photo(&p.view()), Some("s.jpg"), "and beside it the thing itself");
+        assert_eq!(p.r.leaves(&p.view()), [("s.jpg", ""), ("s-2.jpg", "在红框里")], "and beside it the thing itself, with all that the map shows of it");
+        assert!(p.r.files(2).contains(&"s-2.jpg".to_string()));
         p.collect();
         assert_eq!((p.target(), p.view().floors), ("t", -1));
         p.go("b1", 119.0, 60.0).collect();

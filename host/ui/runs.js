@@ -2,7 +2,7 @@
 // While it is open an area that he touches on the map is put to them or taken away.
 import { $, $$, I, S, esc, oneof, round, sign } from './base.js';
 import { collect, collects, land, there } from './land.js';
-import { again, both, bulkable, image, offer, pale, regions, update } from './city.js';
+import { again, both, bulkable, clearable, image, offer, pale, regions, update } from './city.js';
 import * as net from './commons.js';
 
 /** The area whose kinds are seen, '' for all of the map; whether areas are chosen from a list now. */
@@ -18,6 +18,8 @@ export const wants = id => id === '*' ? picks().length ? new Set(picks()[0].kind
 /** What is there of each kind; areas of their own are not counted in the one around them. */
 const counts = id => { if (id === '*') return picks().length ? picks().map(p => counts(p.area)).reduce((s, l) => s.map((c, i) => [c[0] + l[i][0], c[1] + l[i][1]])) : counts(''); if (!id) return land.tally(null); const a = index(id); return land.tally(a, picks().map(p => index(p.area)).filter(b => b !== a && b >= 0 && land.under(a).includes(b))); };
 const left = c => c[1] - c[0];
+/** Whether there is anything at all of what he has chosen, collected or not, of the sort that he sees now: a kind of which nothing lies there is not seen. */
+export const any = () => { const want = wants('*'), sum = counts('*'); return land.all().kinds.some(k => !!k.again === again() && want.has(k.id) && sum[k.i][1] > 0); };
 
 /** The grid of kinds, as it is where he says what a mark is, and how many are left at each. */
 export function grid(id, gs = groups(), want = wants(id), sum = counts(id)) {
@@ -29,8 +31,10 @@ export function grid(id, gs = groups(), want = wants(id), sum = counts(id)) {
 /** One area: its name and what is left there, and its kinds, or only their pictures. */
 function row(id, gs) {
   const want = wants(id), sum = counts(id), l = gs.flatMap(g => g.kinds).filter(k => want.has(k.id)), n = l.reduce((n, k) => n + left(sum[k.of.i]), 0), here = id === open, a = id ? index(id) : null, name = id ? plain(land.all().areas[a].name) : '整张地图';
-  const less = (there().choice.areas.find(x => x.id === id)?.differs || []).reduce((n, d) => n + Math.max(0, d.game - d.here), 0), all = bulkable(a), shows = l.filter(k => left(sum[k.of.i]));
-  return `<section class="dst ${here ? 'open' : ''}"><div><button data-act="unfold" data-in="${esc(id)}" aria-expanded="${here}"><b>${esc(name)}</b><span class="num">${n ? `${again() ? '已刷新' : '还剩'} ${n}` : again() ? '' : '收集完了'}${less ? `　漏标 ${less}` : ''}</span>${id || picks().length ? sign(I.open, 18, 3.2) : ''}</button>${here && all ? round('bulk', I.all, `${all.name} 全部标为已收集`, `data-in="${esc(id)}"`) : ''}${here && id ? round('drop', I.bin, '不跑这个区了', `data-in="${esc(id)}"`) : ''}</div>`
+  const less = (there().choice.areas.find(x => x.id === id)?.differs || []).reduce((n, d) => n + Math.max(0, d.game - d.here), 0), all = here && bulkable(a), had = here && id && clearable(a), shows = l.filter(k => left(sum[k.of.i]));
+  // What is done to his record of the area is written out: as signs they were taken for something else.
+  const to = (act, word) => `<button data-act="${act}" data-in="${esc(id)}">${word}</button>`;
+  return `<section class="dst ${here ? 'open' : ''}"><div><button data-act="unfold" data-in="${esc(id)}" aria-expanded="${here}"><b>${esc(name)}</b><span class="num">${n ? `${again() ? '已刷新' : '还剩'} ${n}` : again() ? '' : '收集完了'}${less ? `　漏标 ${less}` : ''}${had ? `　已收集 ${had.number}` : ''}</span>${id || picks().length ? sign(I.open, 18, 3.2) : ''}</button>${here && id ? round('drop', I.less, '移除区域', `data-in="${esc(id)}"`) : ''}</div>${all || had ? `<p class="dsa">${all ? to('bulk', `${id ? '' : esc(all.name)}全部标为已收集`) : ''}${had ? to('clear', '重新收集') : ''}</p>` : ''}`
     + (here ? grid(id, gs, want, sum) : shows.length ? `<button class="fws" data-act="unfold" data-in="${esc(id)}" tabindex="-1" aria-hidden="true">${shows.slice(0, 7).map(k => `<i>${image(k.image, k.name)}</i>`).join('')}${shows.length > 7 ? `<em class="num">+${shows.length - 7}</em>` : ''}</button>` : '') + '</section>';
 }
 /** How many are left in an area of what he wants, of the sort that he sees now. */

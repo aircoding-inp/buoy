@@ -45,7 +45,8 @@ pub struct Place {
     /// The place in words, how to get there, how it is done here, how its like are done.
     pub words: String, pub way: String, pub tip: String, pub skill: String, /// A file with a word on it.
     pub told: String, /// A file with a picture of it, as the map has it.
-    pub photo: String,
+    pub photo: String, /// Further pictures of it, each with what is said of it.
+    pub more: Vec<(String, String)>,
     pub code: Vec<String>,
     /// How many things it is, and ids that single ones of them once had: all of those collected mean this one is.
     pub count: u32, pub of: Vec<String>,
@@ -221,7 +222,7 @@ impl Data {
             d.areas[area].used = true;
             d.places.push(Place {
                 id: text(p, "id"), kind, area, name, at, words: text(p, "at"), way: text(p, "way"), tip: text(p, "tip"), skill: text(p, "skill"), told: text(p, "told"),
-                code: texts(p, "code"), photo: text(p, "photo"), count: p["count"].as_u64().unwrap_or(1).max(1) as u32, of: texts(p, "of"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), maybe: p["maybe"] == true, gone: p["gone"] == true, lies, high, opened_by: None, opens,
+                code: texts(p, "code"), photo: text(p, "photo"), more: list(p, "photos").iter().map(|o| (text(o, "file"), text(o, "text"))).filter(|o| !o.0.is_empty()).collect(), count: p["count"].as_u64().unwrap_or(1).max(1) as u32, of: texts(p, "of"), within: p["within"].as_f64().unwrap_or(0.0).max(0.0), maybe: p["maybe"] == true, gone: p["gone"] == true, lies, high, opened_by: None, opens,
             });
         }
         if places.len() != d.places.len() { return Err("two places have the same id".into()); }

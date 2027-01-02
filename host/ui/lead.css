@@ -2,6 +2,9 @@
 
 /* two parts with a hinge between them, one edge and one shadow under both; no name and no state makes them wider */
 .l-box{position:absolute;right:27px;bottom:30px;display:flex;height:72px;filter:drop-shadow(0 11px 11px rgb(var(--deep)/.32))}.l-box.off{display:none}
+.l-say{position:absolute;right:0;bottom:calc(100% + 10px);padding:8px 15px;border-radius:12px;background:rgb(var(--in));color:#fff;font-weight:700;font-size:15px;line-height:1.4;white-space:nowrap;pointer-events:none;animation:fade .2s}.l-box.day .l-say{display:none}
+/* Beside the map the tools for it stand above the button: there it keeps to the left, and beside a folded plate. */
+.city .l-say{right:auto;left:0}.city .l-box.shut .l-say{left:auto;right:calc(100% + 12px);bottom:50%;transform:translateY(50%)}
 /* What slides in is cut off at the hinge, its edge below is not. */
 .l-clip{position:relative;flex:none;width:361px;clip-path:inset(-10px 0 -10px -10px);transition:width .24s var(--e)}.l-clip::after{content:"";position:absolute;right:0;top:3px;bottom:-6px;width:5px;background:rgb(var(--side))}
 .l-way{position:relative;display:flex;align-items:center;width:356px;height:72px;padding:0 16px 0 46px;border-radius:25px 5px 5px 25px;background:linear-gradient(170deg,#fff 55%,rgb(var(--pb)));box-shadow:0 6px 0 rgb(var(--side))}.l-way>*{transition:opacity .16s,visibility 0s}

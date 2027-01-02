@@ -130,7 +130,7 @@ function choose(id) { S.game = id; S.plugin = ''; asked = id; if (M.open?.game !
 const note = (text, ms = 6000) => { S.note = text; clearTimeout(noted); noted = setTimeout(() => { S.note = ''; above(); }, ms); };
 function take(m) {
   const first = !S.view, bare = !M.games.length; know(m); sign_.heard();
-  if (m.says[0] > said) { said = m.says[0]; if (!first && m.says[1]) note(m.says[1]); asked = ''; }
+  if (m.says[0] > said) { said = m.says[0]; if (!first && m.says[1]) note(m.says[1], m.says[2] || undefined); asked = ''; }
   // Also when the window has just been opened: it was found at the start.
   if (m.healed) { note(m.healed, 12000); tell({ do: 'healed', text: m.healed }); }
   if (m.open?.game === asked) asked = '';
@@ -208,6 +208,9 @@ window.leave = leave;
 const called = { n: 0 };
 const sets = () => S.of === 'set' && ['backdrop', 'sign', 'store', 'buoy'].includes(S.view);
 const came = () => { came.at = [['mark', 'route', 'edit'].includes(S.view) ? 'map' : S.view, S.of]; S.of = 'set'; };
+/** On a phone, before Android asks in words that do not say what he is to do: with his yes the order goes again, with what he was told. */
+const ASKS = { over: ['允许 Buoy 显示在游戏上', '在接下来的列表里找到 Buoy，打开开关后返回', '去打开'], share: ['共享游戏画面', '接下来选「单个应用」，再选游戏', '继续'] };
+window.sure = what => { const a = ASKS[what]; if (!a || S.sure) return; S.sure = { text: a[0], small: a[1], word: a[2], tell: { do: 'start', on: true, told: what } }; above(); };
 /** How much of the window a phone's camera takes at the left and at the right. */
 window.cut = (l, r) => { if (`${size.cut}` !== `${[l, r]}`) { size.cut = [l, r]; size(); } };
 

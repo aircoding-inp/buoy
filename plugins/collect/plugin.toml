@@ -1,6 +1,6 @@
 id = "collect"
 name = "全收集指引"
-version = "0.2.19"
+version = "0.2.20"
 interface = "0.3.16"
 
 needs = ["position@1", "places@1"]

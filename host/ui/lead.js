@@ -8,7 +8,7 @@ import { again, lands, regions, update } from './city.js';
 import { count, take, uses, whole } from './routes.js';
 export { whole };
 import { measure } from './trace.js';
-import { rests } from './runs.js';
+import { any, rests } from './runs.js';
 import { show } from './route.js';
 
 /** `quick`: what is open to be chosen, 'routes', 'areas' or ''; `folded`: whether only the right part is seen; `due`: what waits until the order is
@@ -85,7 +85,7 @@ export function lay(root, on, seen, past) {
   put($('.l-way', e), `<button class="l-see ${seen ? 'on' : ''}" data-act="way" aria-pressed="${seen}" title="在地图上看" aria-label="在地图上看"></button><button class="l-nm" data-act="quick" data-to="routes" title="换路线" aria-expanded="${is('routes')}">${called(own)}${sign(I.open, 18, 3.2)}</button>`
     + `${none ? '<small>已收集完</small>' : due || t && !t.places.length ? '<small>正在规划</small>' : ''}<span>${round('lock', locked ? I.lock : I.unlock, own ? locked ? '只走待收集' : '走完整条' : locked ? '解除锁定' : '锁定路线', `aria-pressed="${locked}" ${!own && none && !locked ? 'disabled' : ''}`, locked ? 'on' : '')}${round('alter', I.pen, '修改路线', !own && none ? 'disabled' : '')}</span>`);
   const f = $('.l-fold', e), word = folded ? '展开路线' : '收起路线'; f.title = word; f.setAttribute('aria-label', word); f.setAttribute('aria-expanded', !folded); put(f, sign(folded ? I.back : I.next, 17, 3.6));
-  button($('.l-go', e), leads());
+  button($('.l-go', e), leads()); told(e);
   choices(root);
 }
 
@@ -125,13 +125,19 @@ export function key(e) {
 
 /** On a phone it is also what lets Buoy see the screen and what ends that: Android asks him each time. */
 const button = (go, run) => { go.classList.toggle('on', run); put(go, run ? `${sign(I.pause, 24, 5)}<span>${phone ? '停止指引' : '暂停指引'}</span>` : `${sign(I.play, 24, 2.6)}<span>开始指引</span>`); };
+/** On a PC he is led and the game is not there: why nothing is seen of it stands at the button as long as that is so. */
+const waits = () => !phone && leads() && M.open?.state === 'gone';
+function told(e) {
+  let p = $('.l-say', e); if (!waits()) return p?.remove();
+  if (!p) { p = document.createElement('p'); p.className = 'l-say'; p.setAttribute('role', 'status'); p.textContent = '没找到游戏，打开后自动开始'; e.append(p); }
+}
 /** The plate on the page without a map: the same button, and the whole of the other part is the route. `n`: how many places there are for it. */
 export function simple(root, n) {
   const e = $('.l-box', root), r = followed(), own = r && routes()[r]; if (due) wait();
   if (!e.firstChild) e.innerHTML = '<div class="l-clip"><div class="l-way"></div></div><button class="l-go" data-act="lead"></button>';
   if (own) n = ahead(own);
-  put($('.l-way', e), `<button class="l-nm" data-act="quick" data-to="routes" title="换路线" aria-expanded="${is('routes')}">${called(own)}${due ? '<small>正在规划</small>' : n ? '' : '<small>已收集完</small>'}${sign(I.open, 18, 3.2)}</button>`);
-  const go = $('.l-go', e); go.disabled = !n && !leads(); button(go, leads()); choices(root);
+  put($('.l-way', e), `<button class="l-nm" data-act="quick" data-to="routes" title="换路线" aria-expanded="${is('routes')}">${called(own)}${due ? '<small>正在规划</small>' : n || !any() ? '' : '<small>已收集完</small>'}${sign(I.open, 18, 3.2)}</button>`);
+  const go = $('.l-go', e), no = !n && !leads(); go.classList.toggle('no', no); go.setAttribute('aria-disabled', no); button(go, leads()); told(e); choices(root);
 }
 /** On a route of his, above what is to be collected: whether that counts for it. */
 export const extent = () => followed() ? `<button class="swt ${entire() ? '' : 'on'}" data-act="extent" role="switch" aria-checked="${!entire()}"><i>${sign(I.tick, 16, 3.5)}</i>只走待收集</button>` : '';
@@ -143,7 +149,12 @@ export function choose(key) {
 export const DO = {
   quick: d => { quick = quick === d.to ? '' : d.to; renew(); }, unquick: () => { quick = ''; renew(); },
   fold: () => { folded = !folded; quick = ''; renew(); },
-  lead: () => { const on = !leads(); guide(on); if (phone && on === off()) tell({ do: 'start', on }); renew(); },
+  // On a PC nothing else tells that it has begun: the guide is seen in the game alone. A phone says it itself once Android has asked him.
+  lead: (d, e) => {
+    // With nothing to lead to it says why, and what he does about it.
+    if (e?.target?.closest?.('.l-go.no')) return tip('.l-go', any() ? '已收集完，换个区域或种类' : '先选要收集的');
+    const on = !leads(); guide(on); if (phone && on === off()) tell({ do: 'start', on }); renew(); if (on && !phone && !waits()) tip('.l-go', '指引已开始，进入游戏即可');
+  },
   lock: () => {
     const own = !!followed(), on = own ? !entire() : due !== 'lock' && !there().way?.locked; if (own) wholly(on); else if (!on && due === 'lock') due = null; else if (on) due = 'lock'; else lock(false);
     renew(); tip('.l-way [data-act=lock]', own ? on ? '走完整条路线，包括已收集的' : '跳过已收集的，只走待收集的' : on ? '已固定路线，收集时不会更新' : '自动路线会随收集进度更新');

@@ -12,6 +12,8 @@ const STALE: Duration = Duration::from_secs(300);
 const SELF: &str = "";
 /// Its folder beside those of the plugins, while it is being fetched.
 const PROGRAM: &str = "program";
+/// Begins what is said of a new program that has come and could not take the old one's place; the page knows it.
+const UNPLACED: &str = "not put: ";
 
 #[derive(Default)]
 pub(super) struct Shop {
@@ -319,7 +321,8 @@ impl Program {
     fn replace(&mut self, new: &Path) -> Result<(), String> {
         let into = self.world.program.clone().ok_or("no program")?;
         let names: Vec<String> = self.own().files.iter().map(|f| f.name.clone()).collect();
-        shop::put_files(new, &names, &into)?;
+        // It has come whole: what fails now is not the line.
+        shop::put_files(new, &names, &into).map_err(|e| format!("{UNPLACED}{e}"))?;
         (self.world.again)()
     }
     fn settle(&mut self, open: &mut Option<Open>, id: &str, version: &str, new: &Path) -> Result<(), String> {

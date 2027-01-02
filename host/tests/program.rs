@@ -560,7 +560,7 @@ fn what_could_not_be_written_is_tried_again() {
     let (stands, file) = (home.0.join("data/keys.new"), home.0.join("data/keys.json"));
     std::fs::create_dir_all(&stands).unwrap();
     p.tell(json!({ "do": "key", "plugin": "every", "id": "go", "press": "F6" }));
-    p.until("it holds", |v| press(v, "every", "go") == "F6" && v["says"] == json!([1, buoy::files::FULL]));
+    p.until("it holds", |v| press(v, "every", "go") == "F6" && v["says"] == json!([1, buoy::files::FULL, 0]));
     let there = || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("F6"));
     assert!(!there());
     std::fs::remove_dir(&stands).unwrap();
@@ -1350,7 +1350,7 @@ fn what_happened_can_be_sent() {
     p.tell(json!({ "do": "again", "plugin": "nothing" }));
     p.tell(json!({ "do": "ground", "game": "nowhere", "how": "own", "file": "C:/Users/somebody/me.png" }));
     // Why is in the log, in English; to him it says nothing.
-    p.until("three mistakes", |v| v["says"] == json!([3, ""]));
+    p.until("three mistakes", |v| v["says"] == json!([3, "", 0]));
     p.tell(json!({ "do": "calm" }));
     p.tell(json!({ "do": "pack" }));
     p.until("packed", |v| v["crashed"] == false && v["says"][1].as_str().unwrap().contains("QQ"));

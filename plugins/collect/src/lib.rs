@@ -56,6 +56,8 @@ const TEXT_MS: u64 = 240;
 const ARROW: [f64; 2] = [2.0, 6.0];
 /// Who has been away, in a menu or so, is not on the move: so long a position is waited for then.
 const WAIT_MS: u64 = 1500;
+/// So long he walks without a position before he reads that it is the place: what is only covered or loading is back before that.
+const UNKNOWN_MS: u64 = 8000;
 const DONE_MS: u64 = 6000;
 /// After each that is collected the player is told for so long how many are left.
 const COUNT_MS: u64 = 3000;
@@ -66,6 +68,8 @@ const STAYS_MS: u64 = 2000;
 /// Stops drawn while walking; on the open map all of the district.
 const STOPS: usize = 4;
 const PHOTOS: usize = 3;
+/// A place with several pictures shows each for so long, one after the other.
+const LEAF_MS: u64 = 6000;
 /// So many of the stops to come the page is told.
 const AHEAD: usize = 120;
 /// So many the page lists: his log, in which he also takes back those that he has not collected after all.
@@ -191,9 +195,13 @@ struct Collect {
     on_map: bool,
     /// When the position was last known, or began to be waited for.
     seen: u64,
+    /// Since when he walks, the map is here and nobody knows where he is.
+    blind: Option<u64>,
     done: Option<u64>,
     bar: Option<(Bar, u64)>,
     card: Card,
+    /// What the card is about, and since when.
+    leafs: (Option<usize>, Option<usize>, u64),
     /// How many are collected, and until when he is told what is left.
     count: (usize, u64),
     marks: BTreeMap<usize, Vec<Mark>>,
@@ -237,12 +245,17 @@ fn word(b: &[u8], at: &str) -> Option<String> {
     let end = |of: &[char]| part.char_indices().filter(|(_, c)| of.contains(c)).last().map(|(i, _)| i).filter(|i| *i > part.len() / 3);
     Some(match end(&['。', '；', '！', '？']).or_else(|| end(&['，', '、'])) { Some(i) => part[..i].into(), None => format!("{part}…") })
 }
+/// How the record has these places now: what the undo of a change to all of them together puts back.
+fn as_now<'a>(name: &str, ids: impl Iterator<Item = &'a str>) -> Value {
+    let before: Value = json::from_str(&keeping::all()).unwrap_or_default();
+    let places: Vec<Value> = ids.map(|id| {
+        let s = before["places"][id].as_array().and_then(|all| all.last());
+        json!({ "place": id, "state": s.and_then(|s| s[0].as_str()).unwrap_or("none"), "at": s.and_then(|s| s[1].as_u64()).unwrap_or(0), "grounds": s.and_then(|s| s[2].as_str()).unwrap_or("bulk") })
+    }).collect();
+    json!({ "name": name, "places": places, "account": before["account"], "sure": before["sure"] })
+}
 /// What a fact says now.
 fn said(fact: &str) -> Option<Value> { json::from_str(&facts::read(fact)?.payload).ok() }
-/// Why nobody knows yet where he is: the map itself may still be on its way, and then so much of it is here.
-fn sought() -> String {
-    match said(LOADING) { None => "正在定位".into(), Some(v) => v["percent"].as_u64().map_or("正在下载地图".into(), |p| format!("正在下载地图 {p}%")) }
-}
 fn save(key: &str, v: Value) { if let Err(e) = store::set(key, Some(v.to_string().as_bytes())) { log(&format!("store {key}: {e}")); } }
 fn forget(key: &str) { if let Err(e) = store::set(key, None) { log(&format!("store {key}: {e}")); } }
 fn show(form: &str, v: &Value) { if let Err(e) = page::show(form, &v.to_string()) { log(&format!("{form}: {e}")); } }
@@ -256,7 +269,7 @@ impl buoy::Plugin for Collect {
         let mut c = Collect {
             payload: String::new(), file: Default::default(), account: String::new(), sure: true, undoes: false, aim: stored("aim").as_str().map(String::from), spot: Some(stored(SPOT)).filter(|s| s["chart"].is_string()), way: Value::Null, sorted: Value::Null, route: Route::new(ways.clone()), ways, joins: String::new(), led: Value::Null, leads_said: false, data, marked: Marked::default(), got: vec![], when: BTreeMap::new(), anew: BTreeSet::new(), had: vec![], round: Round::read(&stored(ROUND)), over: None, grown: u64::MAX, kept: BTreeMap::new(), now, began: now, last: json!({ "last": [] }), later: BTreeSet::new(), doubt: words(&stored("doubt")).collect(),
             returned: BTreeSet::new(), recent: BTreeSet::new(), game: Shown::default(), heard: BTreeSet::new(), before: BTreeSet::new(), first: BTreeSet::new(),
-            picks: stored(PICKS).as_array().into_iter().flatten().filter_map(Pick::read).collect(), kinds: switches(stored("kinds")), marks_itself: s.on("taken"), leading: false, offer: None, walking: false, on_map: false, seen: (now + WAIT_MS).saturating_sub(LOST_MS), done: None, bar: None, card: Card::default(), count: (0, 0),
+            picks: stored(PICKS).as_array().into_iter().flatten().filter_map(Pick::read).collect(), kinds: switches(stored("kinds")), marks_itself: s.on("taken"), leading: false, offer: None, walking: false, on_map: false, blind: None, seen: (now + WAIT_MS).saturating_sub(LOST_MS), done: None, bar: None, card: Card::default(), leafs: (None, None, 0), count: (0, 0),
             marks: BTreeMap::new(), sight: Default::default(), prepared: BTreeSet::new(), said: BTreeMap::new(), ground: None, high: BTreeMap::new(), differs: BTreeMap::new(), refused: BTreeMap::new(), aimed: None, veil: stored(VEIL) != json!(false), veiled: None, stale: false, visit: None,
         };
         c.take_over_old();
@@ -310,6 +323,7 @@ impl buoy::Plugin for Collect {
                 ("page", "mark", v) => self.set(now, v),
                 ("page", "round", v) => self.begin_round(v),
                 ("page", "bulk", v) => self.bulk(now, v),
+                ("page", "clear", v) => self.clear(v),
                 ("page", "bulk-undo", _) => self.bulk_undo(),
                 ("page", "veil", v) => if let Some(on) = json::from_str::<Value>(v).ok().and_then(|v| v["on"].as_bool()) { self.cover_or_not(on) },
                 ("page", "import", v) => self.take_over(v),
@@ -460,18 +474,31 @@ impl Collect {
         if !again.is_empty() { self.take(now, again.into_iter().map(|i| d.places[i].id.clone()).collect()); self.marked(); }
         if places.is_empty() { return }
 
-        let before: Value = json::from_str(&keeping::all()).unwrap_or_default();
-        let previous: Vec<Value> = places.iter().map(|&i| {
-            let id = &d.places[i].id;
-            let s = before["places"][id].as_array().and_then(|all| all.last());
-            json!({ "place": id, "state": s.and_then(|s| s[0].as_str()).unwrap_or("none"), "at": s.and_then(|s| s[1].as_u64()).unwrap_or(0), "grounds": s.and_then(|s| s[2].as_str()).unwrap_or("bulk") })
-        }).collect();
+        let undo = as_now(name, places.iter().map(|&i| d.places[i].id.as_str()));
         let marks: Vec<_> = places.iter().map(|&i| keeping::Step { place: d.places[i].id.clone(), state: "got".into(), at: now, grounds: "bulk".into() }).collect();
         if let Err(e) = keeping::mark(&marks) { return log(&format!("record bulk: {e}")) }
         log(&format!("bulk marked {} places", places.len()));
-        save(BULK_UNDO, json!({ "name": name, "places": previous, "account": before["account"], "sure": before["sure"] }));
+        save(BULK_UNDO, undo);
         self.take(now, places.into_iter().map(|i| d.places[i].id.clone()).collect());
         self.marked();
+    }
+    /// What he has collected of the chosen places is not collected any more, as if he had said so of each one on the map: he is led there again,
+    /// whatever the game shows. One record change, and the undo is that of marking them together.
+    fn clear(&mut self, value: &str) {
+        let v: Value = json::from_str(value).unwrap_or_default();
+        let d = self.data.clone();
+        let Some((name, own)) = d.part(&v) else { return log(&format!("page clear: {value}")) };
+        let kinds: BTreeSet<String> = words(&v["kinds"]).collect();
+        let (wants, got): (_, BTreeSet<&str>) = (self.chosen(), self.got.iter().map(String::as_str).collect());
+        let ids: BTreeSet<String> = d.places.iter().enumerate().filter(|(i, p)| got.contains(p.id.as_str()) && own[*i] && kinds.contains(&d.kinds[p.kind].id) && wants.has(p.area, p.kind)).map(|(_, p)| p.id.clone()).collect();
+        if ids.is_empty() { return }
+        let undo = as_now(name, ids.iter().map(String::as_str));
+        self.got.retain(|g| !ids.contains(g));
+        log(&format!("cleared {} places", ids.len()));
+        self.doubt.extend(ids);
+        self.keep("player");
+        save(BULK_UNDO, undo);
+        self.stale = true;
     }
     /// The record is another one, or he has changed it in the window.
     fn other_record(&mut self) {
@@ -1065,6 +1092,7 @@ impl Collect {
     fn go(&mut self, now: u64, at_once: bool) {
         let pose = self.pose();
         if pose.is_some() || self.route.stood(now) { self.seen = now; }
+        self.blind = if pose.is_some() || !self.walking || said(LOADING).is_some() { None } else { self.blind.or(Some(now)) };
         self.put_back(now, pose.as_ref().map(|p| &p.0));
         // Without a position there is nothing to lead to; a moment without one is no matter.
         let (unseen, lost) = (pose.is_none(), pose.is_none() && (now >= self.seen + LOST_MS || self.route.by_hand()));
@@ -1086,6 +1114,7 @@ impl Collect {
         if let Some(since) = self.game.signs.values().min().filter(|s| *s + STAYS_MS > now) { wake(since + STAYS_MS); }
 
         if unseen && !lost && self.walking { wake((self.seen + LOST_MS).min(now + TEXT_MS)); }
+        if let Some(b) = self.blind.filter(|b| now < b + UNKNOWN_MS) { wake(b + UNKNOWN_MS); }
         let view = if !self.leading { None } else { self.route.view(now, &self.marked) };
         if let Some(t) = view.as_ref().and_then(|v| v.told.as_ref()) && !self.said.contains_key(t) {
             // Not here yet: a `file` event tells when it is.
@@ -1102,7 +1131,7 @@ impl Collect {
         } else {
             match &view {
                 Some(v) => { self.done = None; Some(self.lead(v, lost, now)) }
-                None if self.route.here.is_none() => lost.then(|| Bar::says(sought())),
+                None if self.route.here.is_none() => lost.then(|| Bar::says(self.sought())),
                 None => {
                     let until = *self.done.get_or_insert(now) + DONE_MS;
                     if now < until { wake(until); }
@@ -1112,7 +1141,9 @@ impl Collect {
         };
         if let Some(at) = self.show(bar, now, at_once) { wake(at); }
 
-        let card = view.as_ref().filter(|_| self.walking && !self.on_map).map(|v| self.about(v)).unwrap_or_default();
+        if let Some(v) = &view && (v.gate, v.target) != (self.leafs.0, self.leafs.1) { self.leafs = (v.gate, v.target, now); }
+        let card = view.as_ref().filter(|_| self.walking && !self.on_map).map(|v| self.about(v, now)).unwrap_or_default();
+        if card.photo.is_some() && view.as_ref().is_some_and(|v| self.route.leaves(v).len() > 1) { wake(self.leafs.2 + (now.saturating_sub(self.leafs.2) / LEAF_MS + 1) * LEAF_MS); }
         if card != self.card {
             if card == Card::default() { overlay::hide("photo"); } else {
                 let p = Panel::new("photo", if touch() { PHOTO_ON_PHONE } else { PHOTO }, true);
@@ -1145,11 +1176,15 @@ impl Collect {
         if some(&|i| m.left(i)) || !some(&|i| !m.off[i]) { "还没选收集物".into() } else { "选的都收集完了".into() }
     }
 
-    fn about(&self, v: &View) -> Card {
+    fn about(&self, v: &View, now: u64) -> Card {
         if !v.close { return Card::default() }
         let said = v.told.as_ref().and_then(|t| self.said.get(t)).filter(|t| !t.is_empty());
-        let photo = self.route.photo(v).map(String::from);
-        let card = Card { photo, code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).cloned().collect(), by: String::new() };
+        let leaves = self.route.leaves(v);
+        // Several pictures take turns; what is said of one alone stands below it.
+        let turns = now.saturating_sub(self.leafs.2) / LEAF_MS;
+        let leaf = leaves.get(turns as usize % leaves.len().max(1));
+        let own = leaf.map(|l| l.1.to_string()).filter(|t| !t.is_empty());
+        let card = Card { photo: leaf.map(|l| l.0.to_string()), code: v.target.map_or(String::new(), |t| self.data.places[t].code.join(" / ")), tips: v.tips.iter().chain(said).chain(&own).cloned().collect(), by: String::new() };
         if card == Card::default() { card } else { Card { by: self.data.by.clone(), ..card } }
     }
 
@@ -1170,8 +1205,17 @@ impl Collect {
         Bar { turn: (!lost && !v.apart && !v.blind).then_some(v.turn), metres: if lost { v.by_hand.clone().unwrap_or_default() } else if v.apart || v.blind { String::new() } else { format!("{}{:.0} 米", if self.data.rough { "约 " } else { "" }, v.metres) }, name, place: area, line, arrived: false, lock: v.locked,
             next: if lost { v.by_hand.is_some() } else { v.blind }, start: false }
     }
+    /// Why nobody knows yet where he is: the map itself may still be on its way, and then so much of it is here. After a while it is the place
+    /// that cannot be known, a house or a region that no map has, and only another one helps.
+    fn sought(&self) -> String {
+        match said(LOADING) {
+            Some(v) => v["percent"].as_u64().map_or("正在下载地图".into(), |p| format!("正在下载地图 {p}%")),
+            None if self.blind.is_some_and(|b| self.now >= b + UNKNOWN_MS) => "这里认不出位置，换个地方会自动接上".into(),
+            None => "正在定位".into(),
+        }
+    }
     /// Without a position: what is said of the step that he is at stands where else the metres do.
-    fn unseen(&self, v: &View) -> String { match v.by_hand.as_deref() { None => sought(), Some("") => "就在附近".into(), Some(_) => String::new() } }
+    fn unseen(&self, v: &View) -> String { match v.by_hand.as_deref() { None => self.sought(), Some("") => "就在附近".into(), Some(_) => String::new() } }
     /// Of the place below or above the ground that he is in, or if nothing is left there of the area.
     fn still(&self, left: usize) -> String {
         let d = &self.data;
@@ -1268,7 +1312,7 @@ impl Collect {
         p.end();
         p.row("plain");
         // Where he touches it, the key itself says what it does.
-        if new.arrived { p.key("collect"); if !touch() { p.text("已收集", "text"); } } else if !new.metres.is_empty() { p.text(&new.metres, "number"); }
+        if new.arrived { p.key("collect"); if !touch() { p.text("已收集", "text"); } p.key("later"); if !touch() { p.text("稍后再去", "text"); } } else if !new.metres.is_empty() { p.text(&new.metres, "number"); }
         if !new.line.is_empty() { p.text(&new.line, "text"); }
         if new.next { p.key("next"); if !touch() { p.text("下一步", "text"); } }
         p.end();

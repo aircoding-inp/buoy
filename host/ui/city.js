@@ -46,13 +46,16 @@ const pictures = () => new Map(there().choice.groups.flatMap(g => g.kinds).map(k
 /** A kind as it is seen everywhere: its picture, or its first character. */
 export const image = (src, name) => src ? `<img src="shelf/${encodeURI(src)}" alt="">` : `<u class="ini">${esc([...name][0])}</u>`;
 const tick = (on, act, word, more = '') => `<button class="swt ${on ? 'on' : ''}" data-act="${act}" role="switch" aria-checked="${on}"><i>${sign(I.tick, 14, 4.4)}</i>${word}${more}</button>`;
-/** What is left to mark in an area, by the same rule as `part` in data.rs of plugins/collect: with what lies on its floors, or on a floor that he looks at
-    all that lie there. null: where he is now. */
-export function bulkable(of = null) {
+/** What is left to mark in an area, or with `had` what is marked there, by the same rule as `part` in data.rs of plugins/collect: with what lies on its
+    floors, or on a floor that he looks at all that lie there. null: where he is now. */
+function those(of, had) {
   const all = land.all(), hall = of === null ? land.pile() : null, a = hall ? hall.charts[0].of : of ?? land.area(); if (!hall && a === null) return null;
-  const ids = a === null ? new Set() : new Set(land.under(a)), l = all.places.filter(p => { const c = all.charts[p.on[0]]; return !p.cut && !p.maybe && (ids.has(p.area) || a !== null && c.of === a || hall && c.pile === hall) && !!all.kinds[p.kind].again === back && land.wants(p) && !land.got(p.i); });
+  const ids = a === null ? new Set() : new Set(land.under(a)), l = all.places.filter(p => { const c = all.charts[p.on[0]]; return !p.cut && (had || !p.maybe) && (ids.has(p.area) || a !== null && c.of === a || hall && c.pile === hall) && !!all.kinds[p.kind].again === back && land.wants(p) && land.got(p.i) === had; });
   return l.length ? { of: hall ? { chart: hall.charts[0].id } : { area: all.areas[a].id }, name: hall ? hall.name : plain(all.areas[a].name), number: l.length, kinds: [...new Set(l.map(p => all.kinds[p.kind].id))] } : null;
 }
+export const bulkable = (of = null) => those(of, false);
+/** What grows again comes back by itself: only what is collected for good can be collected anew. */
+export const clearable = of => back ? null : those(of, true);
 
 /** The chart as which plugins know this one. */
 const ground = id => { const all = land.all(); return all.charts[all.chart.get(id)]?.under || id; };
@@ -198,7 +201,7 @@ function words(p, now, code) {
 function said(here, pin) {
   const answer = !here && !more && !undo ? net.answered().map(of => land.all().place.get(of.replace('@', '')) || land.all().place.get(Object.entries(net.his().things).find(([, t]) => t.id === of)?.[0].slice(5))).find(Boolean) : null;
   const r = (!here || here === 'way') && there().way?.round, k = r && land.all().kinds.find(k => k.id === r.kind);
-  put('tsts', pin || here === 'worlds' || here === 'floors' ? '' : more ? `<div class="tst" role="status"><span>${esc(more.name)} 已收集 ${more.got} 处</span><button data-act="round">再走一遍</button></div>` : undo ? `<div class="tst" role="status"><span>${undo.bulk ? `已收集 ${esc(undo.name)}` : undo.full ? `「${esc(undo.full)}」集齐了` : `已收集「${esc(undo.name)}」`}</span><button data-act="takeback">撤回</button></div>` : answer ? `<div class="tst" role="status"><span>有人回答了「${esc(answer.name || land.all().kinds[answer.kind].name)}」</span><button data-act="answer_" data-id="${esc(answer.id)}">查看</button></div>` : k ? `<div class="tst"><span>${esc(k.name)} 还剩 <b class="num">${r.left}</b> 处</span><button data-act="unround">不走了</button></div>` : '');
+  put('tsts', pin || here === 'worlds' || here === 'floors' ? '' : more ? `<div class="tst" role="status"><span>${esc(more.name)} 已收集 ${more.got} 处</span><button data-act="round">再走一遍</button></div>` : undo ? `<div class="tst" role="status"><span>${undo.clear ? `已清空 ${esc(undo.name)}的记录` : undo.bulk ? `已收集 ${esc(undo.name)}` : undo.full ? `「${esc(undo.full)}」集齐了` : `已收集「${esc(undo.name)}」`}</span><button data-act="takeback">撤回</button></div>` : answer ? `<div class="tst" role="status"><span>有人回答了「${esc(answer.name || land.all().kinds[answer.kind].name)}」</span><button data-act="answer_" data-id="${esc(answer.id)}">查看</button></div>` : k ? `<div class="tst"><span>${esc(k.name)} 还剩 <b class="num">${r.left}</b> 处</span><button data-act="unround">不走了</button></div>` : '');
 }
 
 /** Of a kind that is all marked here, or of which the game counts fewer than he has: he can go to all of them once more, and find the one. */
@@ -445,6 +448,13 @@ export const DO = {
   /** The route on the map, or the map without it again. */
   way: () => { if (sub === 'way') sub = ''; else { sub = 'way'; past = false; land.choose(null); land.unpin(); lead.look(); } update(); },
   take: d => { lead.choose(d.key); sub = 'way'; past = false; land.unpin(); update(); },
-  bulk: (d, e, go) => { const b = bulkable(d.in ? land.all().areas.findIndex(a => a.id === d.in) : null); if (!b) return; clearTimeout(DO.t); undo = more = null; S.sure = { text: `${b.name} ${b.number} 处`, small: '', word: '标为已收集', tell: { do: 'page', plugin: there().id, id: 'bulk', value: JSON.stringify({ ...b.of, kinds: b.kinds }) }, done: () => { undo = { bulk: true, name: `${b.name} ${b.number} 处` }; DO.t = setTimeout(() => { undo = null; if (root?.isConnected) update(); }, 6000); update(); } }; go(); },
+  bulk: (d, e, go) => together(d, go, bulkable, 'bulk', '标为已收集'),
+  // His record of the area is emptied, and he is led to all of it again.
+  clear: (d, e, go) => together(d, go, clearable, 'clear', '清空记录'),
 };
+/** All places of an area at once, after he has said yes; it can be taken back like one. */
+function together(d, go, which, id, word) {
+  const b = which(d.in ? land.all().areas.findIndex(a => a.id === d.in) : null), name = b && `${b.name} ${b.number} 处`; if (!b) return; clearTimeout(DO.t); undo = more = null;
+  S.sure = { text: name, small: '', word, red: id === 'clear', tell: { do: 'page', plugin: there().id, id, value: JSON.stringify({ ...b.of, kinds: b.kinds }) }, done: () => { undo = { bulk: true, clear: id === 'clear', name }; DO.t = setTimeout(() => { undo = null; if (root?.isConnected) update(); }, 6000); update(); } }; go();
+}
 export { wheel_ as wheel };

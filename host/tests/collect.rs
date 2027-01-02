@@ -501,6 +501,28 @@ fn what_was_marked_by_mistake() {
     assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
 }
 
+/// He wants to go through an area once more: what he has there is to be collected again, also where the game shows it as taken, and what he has
+/// elsewhere stays his. One press takes it back.
+#[test]
+fn an_area_is_collected_anew() {
+    let state = Folder::new("state-anew");
+    let mut l = life(&state, Player { x: 38.0, y: 34.0, turn: 0.0, below: false });
+    let page = |l: &mut Life, id: &str, v: Value| { l.b.host.hub().page("collect", id, &v.to_string()).unwrap(); l.b.host.step(400); };
+    let harbour = json!({ "area": "harbour", "kinds": KINDS.iter().map(|k| k.0).collect::<Vec<_>>() });
+    l.enters("1", 4);
+    page(&mut l, "mark", json!({ "id": "P001", "got": true }));
+    page(&mut l, "bulk", harbour.clone());
+    assert_eq!(l.are("got").len(), 11);
+    page(&mut l, "clear", harbour);
+    assert_eq!((l.are("got"), l.are("left").len()), (vec!["P001".to_string()], 10));
+    l.b.fact("city", "taken@1", Some(json!({ "left": [], "taken": ["P013", "P014"] })));
+    l.b.host.step(400);
+    assert_eq!(l.are("got"), ["P001"], "the game shows two of them as taken, and he goes there all the same");
+    page(&mut l, "bulk-undo", json!({}));
+    assert_eq!((l.are("got").len(), l.are("left").len()), (11, 0));
+    assert!(l.b.host.hub().reports.is_empty(), "{}", l.b.host.summary());
+}
+
 /// He marks a whole area, and then he plays with his other account: there nothing of it is taken back, and with the first one it still can be.
 #[test]
 fn a_bulk_mark_is_undone_only_for_the_account_that_has_it() {
@@ -1794,8 +1816,14 @@ fn not_found_while_the_map_still_comes() {
     for _ in 0..20 { l.b.host.step(100); }
     assert!(has(&l, "正在下载地图 50%"), "{:?}", texts(&l));
     l.b.web.1.store(true, std::sync::atomic::Ordering::Relaxed);
-    for _ in 0..90 { l.b.host.step(1000); }
+    for _ in 0..90 { l.b.host.step(1000); if !has(&l, "正在下载地图") { break } }
     assert!(has(&l, "正在定位") && !has(&l, "正在下载地图"), "{:?}", texts(&l));
+    // With all of the map here he is still not found after a while: then it is the place, and he reads what helps. The time of the download
+    // does not count for that.
+    for _ in 0..5 { l.b.host.step(1000); }
+    assert!(has(&l, "正在定位") && !has(&l, "认不出"), "{:?}", texts(&l));
+    for _ in 0..5 { l.b.host.step(1000); }
+    assert!(has(&l, "这里认不出位置，换个地方会自动接上") && !has(&l, "正在定位"), "{:?}", texts(&l));
 }
 
 /// Where nobody sees him any more, in a house, he is told what comes next on that way, and says himself when he has done it.
