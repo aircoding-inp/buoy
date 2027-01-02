@@ -1,0 +1,90 @@
+id = "wuwa"
+name = "鸣潮"
+version = "0.1.12"
+interface = "0.3.15"
+
+gives = ["position@1", "walking@1", "places@1", "map@1", "taken@1", "photos@1"]
+
+[game]
+id = "wuwa"
+skin = "skin.toml"
+window = { class = "UnrealWindow", title = ["鸣潮", "鳴潮", "Wuthering Waves"], apps = ["com.kurogame.mingchao", "com.kurogame.wutheringwaves.global"] }
+# Between the task list, the team and the chat; the number is at the edge below.
+photo = ["middle", -0.55, -0.31, 1.1, 0.62]
+
+[[screen]]
+id = "walking"
+fact = "walking@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The official map of the game's own community site. Nothing on it stays as it is: with each new version of its pictures the old ones are gone.
+[[data]]
+id = "index"
+name = "地图"
+from = "https://api.kurobbs.com/map/core"
+list = "index.txt"
+whole = true
+live = true
+
+[[data]]
+id = "places"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap"
+list = "places.txt"
+whole = true
+live = true
+
+# The same: what kinds there are, the floors, the names of the ground. Where they lie only the index says, so the plugin makes the list.
+[[data]]
+id = "more"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap"
+list = "more.txt"
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap/tiles"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://web-static.kurobbs.com/mcmap/tiles"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://web-static.kurobbs.com"
+list = "icons.txt"
+
+# Each when it is first needed; the plugin makes the list.
+[[data]]
+id = "photos"
+name = "实景照片"
+from = "https://prod-alicdn-community.kurobbs.com/forum"
+list = "photos.txt"
+
+# How high the places are, and which chests the game's own detector never shows: from IMAO (https://github.com/kahvia-d/IMAO, GPL-3.0), whose author has
+# put it together. It is not in this repository: each player fetches it from there, always the same version.
+[[data]]
+id = "heights"
+name = "点位高度"
+from = [
+    "https://cdn.jsdelivr.net/gh/kahvia-d/IMAO@d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+    "https://gcore.jsdelivr.net/gh/kahvia-d/IMAO@d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+    "https://fastly.jsdelivr.net/gh/kahvia-d/IMAO@d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+    "https://raw.githubusercontent.com/kahvia-d/IMAO/d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+    "https://buoy.inprior.com/from/github/kahvia-d/IMAO/d37387d429fb1f7df40c95e484b983bbc57d9e4d",
+]
+list = "heights.txt"
+whole = true
+spare = true
+
+[lines]
+taken = "宝箱"

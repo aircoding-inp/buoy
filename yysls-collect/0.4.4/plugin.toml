@@ -1,0 +1,5 @@
+id = "yysls-collect"
+name = "全收集指引"
+version = "0.4.4"
+interface = "0.3.17"
+parts = ["yysls", "collect"]

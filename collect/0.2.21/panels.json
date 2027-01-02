@@ -1,0 +1,7 @@
+[
+  { "panel": { "id": "guide", "at": ["top", -0.21, 0.02, 0.42, 0.18], "movable": true, "pieces": [["row", "", "free"], ["arrow", "38", "arrow"], ["column", "", "plain"], ["row", "", "plain"], ["text", "宝箱", "title"], ["end", "", ""], ["row", "", "plain"], ["text", "36 米", "number"], ["text", "上方 5 米", "text"], ["end", "", ""], ["end", "", ""], ["end", "", ""]] } },
+  { "phone": false, "panel": { "id": "photo", "at": ["top-right", -0.333, 0.14, 0.28, 0.34], "movable": true, "pieces": [["said", "", "2 2"]] } },
+  { "phone": true, "panel": { "id": "photo", "at": ["top-left", 0.43, 0.165, 0.32, 0.34], "movable": true, "pieces": [["said", "", "2 2"]] } },
+  { "with": "photos@1", "phone": false, "panel": { "id": "photo", "at": ["top-right", -0.333, 0.14, 0.28, 0.34], "movable": true, "pieces": [["image", "sample.png", "photo"], ["text", "石阶左边的草地上", "text"], ["said", "", "2 2"]] } },
+  { "with": "photos@1", "phone": true, "panel": { "id": "photo", "at": ["top-left", 0.43, 0.165, 0.32, 0.34], "movable": true, "pieces": [["image", "sample.png", "photo"], ["text", "石阶左边的草地上", "text"], ["said", "", "2 2"]] } }
+]

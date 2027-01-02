@@ -1,0 +1,70 @@
+id = "nikki"
+name = "无限暖暖"
+version = "0.1.9"
+interface = "0.3.15"
+
+gives = ["position@1", "walking@1", "places@1", "map@1", "photos@1", "taken@1", "count@1"]
+
+[game]
+id = "nikki"
+skin = "skin.toml"
+window = { class = "UnrealWindow", title = ["无限暖暖", "Infinity Nikki"] }
+
+[[screen]]
+id = "walking"
+fact = "walking@1"
+
+[[screen]]
+id = "map"
+fact = "map@1"
+
+# The game's own map. It answers only with the number its page uses: the owner of this project decided to send that.
+[[data]]
+id = "places"
+name = "地图"
+from = "https://myl-api.nuanpaper.com/v1/strategy/map"
+list = "places.txt"
+whole = true
+live = true
+
+# The same for maps that came into the game after places.txt was written. The plugin makes the list.
+[[data]]
+id = "more"
+name = "地图"
+from = "https://myl-api.nuanpaper.com/v1/strategy/map"
+list = "more.txt"
+
+[[data]]
+id = "small"
+name = "地图"
+from = "https://assets.papegames.com"
+list = "small.txt"
+whole = true
+
+[[data]]
+id = "large"
+name = "地图"
+from = "https://assets.papegames.com"
+list = "large.txt"
+
+[[data]]
+id = "icons"
+name = "图标"
+from = "https://webstatic.papegames.com"
+list = "icons.txt"
+
+# Each when it is first needed; the plugin makes the list.
+[[data]]
+id = "told"
+name = "拿法"
+from = "https://myl-api.nuanpaper.com"
+list = "told.txt"
+
+[[data]]
+id = "photos"
+name = "实景照片"
+from = "https://material.papegames.com"
+list = "photos.txt"
+
+[lines]
+taken = "奇想星、灵感露珠、宝箱"
